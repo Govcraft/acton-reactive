@@ -109,11 +109,16 @@ plain enum. Implement `Actor` directly for scoped or thread-local models.
 | --- | --- |
 | Default | Use caller-provided storage and run on Acton or another executor. |
 | `alloc` | `channel::<M, N>()` creates owned endpoints. `handle.ask(request)` allocates a fresh reply slot. |
-| `tokio` | Yield through Tokio's scheduler. Requires `std`. |
+
+An `inbox.run(&mut model)` future yields cooperatively on any executor.
+Acton 11 removes the `tokio` feature. If you already have a Tokio or
+Embassy task host, run the future there directly. For existing host
+channels, see [acton-tokio](../acton-tokio/README.md) and
+[acton-embassy](../acton-embassy/README.md).
 
 In a managed application, enable the `portable` feature on
 `acton-reactive`. It exposes this API under `acton_reactive::portable`
-with both `alloc` and `tokio` enabled. See the
+with `alloc` enabled. See the
 [managed actor integration test](../acton-reactive/tests/portable_tests.rs).
 
 ## Run the same temperature check on each host
@@ -128,13 +133,14 @@ A successful run reports `6 samples, 2 alarms, peak 34 C`.
 
 The [standalone entry point](examples/standalone/main.rs) runs the workload
 twice to verify that both mailboxes, the reply slot and the scheduler can
-be reused. The [Embassy and Tokio entry points](examples/temperature/main.rs)
+be reused. The [Embassy](../acton-embassy/examples/temperature_embassy/main.rs)
+and [Tokio](../acton-tokio/examples/temperature_tokio/main.rs) entry points
 run the same application futures on an existing runtime.
 
 ```sh
 cargo run --locked -p acton-core --no-default-features --example standalone
-cargo run --locked -p acton-core --example temperature
-cargo run --locked -p acton-core --example temperature --features tokio
+cargo run --locked -p acton-embassy --example temperature_embassy
+cargo run --locked -p acton-tokio --example temperature_tokio
 ```
 
 ### Cortex-M4 in QEMU

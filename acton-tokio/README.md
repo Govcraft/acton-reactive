@@ -75,6 +75,6 @@ Run the portable temperature actors on Tokio or try a local socket
 exchange between Acton tasks from the workspace root.
 
 ```sh
-cargo run --locked -p acton-tokio --example temperature
+cargo run --locked -p acton-tokio --example temperature_tokio
 cargo run --locked -p acton-tokio --example context
 ```

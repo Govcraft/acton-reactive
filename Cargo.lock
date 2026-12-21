@@ -11,17 +11,12 @@ dependencies = [
  "avr-device",
  "cortex-m",
  "cortex-m-rt",
- "critical-section",
- "embassy-executor",
- "embassy-futures",
  "heapless",
  "maitake-sync",
  "panic-halt",
  "portable-atomic",
  "portable-atomic-util",
  "semihosting",
- "static_cell",
- "tokio",
 ]
 
 [[package]]
@@ -55,20 +50,11 @@ dependencies = [
 name = "acton-executor"
 version = "11.0.0"
 dependencies = [
- "acton-macro",
  "async-channel",
  "cocorico",
- "cortex-m",
- "cortex-m-rt",
- "critical-section",
- "embassy-executor",
- "embassy-sync",
  "event-listener",
  "pin-project-lite",
  "portable-atomic",
- "semihosting",
- "static_cell",
- "tokio",
 ]
 
 [[package]]

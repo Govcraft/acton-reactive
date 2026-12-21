@@ -9,8 +9,8 @@
 //! a multithreaded runtime.
 //!
 //! By default all storage is supplied by the caller. The `alloc` feature adds
-//! owned mailboxes and a fresh reply slot per ask. The optional `tokio` feature
-//! uses Tokio's deferred yield. Bare-metal applications supply a critical section.
+//! owned mailboxes and a fresh reply slot per ask. Actors yield cooperatively
+//! on their host. Bare-metal applications supply a critical section.
 //!
 //! ```
 //! use acton_core::executor::{Scheduler, Task};

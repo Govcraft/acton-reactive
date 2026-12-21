@@ -21,12 +21,12 @@ acton-ern = "4"
 mti = { version = "2", optional = true }
 acton-macro = { version = "11.0.0", path = "../acton-macro" }
 acton-executor = { version = "11.0.0", path = "../acton-executor", features = ["std"] }
-acton-core = { version = "11.0.0", path = "../acton-core", features = ["alloc", "tokio"], optional = true }
 futures-util = { version = "0.3.34", features = ["io"] }
 async-io = { version = "2.7.0", optional = true }
 async-lock = { version = "3.5.0", optional = true }
 futures-channel = { version = "0.3.34", optional = true }
 event-listener = { version = "5.4.2", optional = true }
+acton-core = { version = "11.0.0", path = "../acton-core", features = ["alloc"], optional = true }
 
 [dev-dependencies]
 crossterm.workspace = true

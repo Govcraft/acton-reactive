@@ -6,8 +6,9 @@ use crate::{run, Driver, Turn, TurnBudget};
 
 /// A typed source of messages for one actor.
 ///
-/// Enable `tokio` for a bounded Tokio MPSC receiver or `embassy-sync` for an
-/// Embassy channel receiver. Other transports can implement this trait directly.
+/// Use `acton_tokio::TokioInbox` for a bounded Tokio MPSC receiver or
+/// `acton_embassy::EmbassyInbox` for an Embassy channel receiver. Other
+/// transports can implement this trait directly.
 pub trait Inbox {
     /// The message type delivered to the handler.
     type Message;
@@ -20,31 +21,6 @@ pub trait Inbox {
     /// requeuing the task until other work has had a chance to run.
     fn yield_now(&mut self) -> impl Future<Output = ()> {
         crate::yield_once()
-    }
-}
-
-#[cfg(feature = "tokio")]
-impl<T> Inbox for tokio::sync::mpsc::Receiver<T> {
-    type Message = T;
-
-    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
-        self.poll_recv(cx)
-    }
-
-    fn yield_now(&mut self) -> impl Future<Output = ()> {
-        tokio::task::yield_now()
-    }
-}
-
-#[cfg(feature = "embassy-sync")]
-impl<M, T, const N: usize> Inbox for embassy_sync::channel::Receiver<'_, M, T, N>
-where
-    M: embassy_sync::blocking_mutex::raw::RawMutex,
-{
-    type Message = T;
-
-    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
-        self.poll_receive(cx).map(Some)
     }
 }
 

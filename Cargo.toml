@@ -13,9 +13,6 @@ repository = "https://github.com/Govcraft/acton-reactive"
 
 # Centralized dependencies
 [workspace.dependencies]
-
-# Async runtime
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 async-trait = "0.1.80"
 
 # Error handling

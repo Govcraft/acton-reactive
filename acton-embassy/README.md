@@ -51,7 +51,7 @@ Both actors drain before the example exits.
 
 ```sh
 cargo run --locked -p acton-embassy --example embassy
-cargo run --locked -p acton-embassy --example temperature
+cargo run --locked -p acton-embassy --example temperature_embassy
 ```
 
 ## Run on an emulated Cortex-M4
@@ -63,7 +63,7 @@ memory map. Both examples use semihosting for output and exit.
 rustup target add thumbv7em-none-eabi
 RUSTFLAGS="-L $PWD/acton-executor/examples/mps2-an386 -C link-arg=-Tlink.x" \
   cargo build --locked --release -p acton-embassy --examples --target thumbv7em-none-eabi
-for example in embassy temperature; do
+for example in embassy temperature_embassy; do
   qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
     -kernel target/thumbv7em-none-eabi/release/examples/"$example"
 done

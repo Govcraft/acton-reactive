@@ -92,11 +92,6 @@ impl<A: Actor, const N: usize> Driver for Task<'_, '_, A, N> {
     async fn close(&mut self, _reason: &Exit) {
         self.begin_stop().await;
     }
-
-    #[cfg(feature = "tokio")]
-    fn yield_now(&mut self) -> impl Future<Output = ()> {
-        tokio::task::yield_now()
-    }
 }
 
 impl<M, const N: usize> Inbox<'_, M, N> {

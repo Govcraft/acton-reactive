@@ -49,88 +49,47 @@ For graceful shutdown, close actor mailboxes and keep running until all
 cleanup hooks finish. The [standalone example](../acton-core/examples/temperature/standalone.rs)
 runs a client and two actors twice with the same storage.
 
-## Hosted actors
+## Run owned tasks with `std`
 
-If you already use `acton-reactive`, your managed actors use this loop
-automatically. Set a per-actor limit with `ActorConfig::with_turn_budget`.
-The full framework still requires Tokio and `std`.
+Enable the `std` feature for owned tasks, deadlines, channels, task
+tracking and cancellation. Choose a current-thread runtime to drive tasks
+inside `block_on`, or use `Builder::new_multi_thread()` for a worker pool
+that also progresses between calls.
+
+```rust
+use acton_executor::runtime::{self, Builder};
+
+let runtime = Builder::new_current_thread().build().unwrap();
+let output = runtime.block_on(async {
+    let worker = runtime::spawn(async { 6 * 7 });
+    worker.await.unwrap()
+});
+assert_eq!(output, 42);
+```
+
+Dropping a task's join handle detaches it. Use `abort` to cancel the
+task, or let it finish and await the handle. Dropping the runtime stops
+its workers and cancels unfinished work. Complete graceful shutdown first.
 
 ## Pick a mailbox
 
-| Cargo feature | Input to `run_mailbox` | When reception ends |
-| --- | --- | --- |
-| None | Any implementation of `Inbox` | `poll_next` returns `Ready(None)` |
-| `tokio` | Bounded `tokio::sync::mpsc::Receiver<T>` | Senders disconnect and the backlog is empty |
-| `embassy-sync` | `embassy_sync::channel::Receiver<'_, M, T, N>` | The channel stays open. Send an explicit stop message. |
-
 `run_mailbox` passes one typed message at a time to an async handler.
-`Continue(())` receives more mail. `Break(value)` stops immediately and
-returns `Some(value)`. A disconnect returns `None`. On a shared Embassy
-channel, later messages stay queued. Drain or clear stale messages before
-reusing a channel for a different actor.
+Return `ControlFlow::Continue(())` to receive more mail or
+`ControlFlow::Break(value)` to stop immediately with `Some(value)`.
+A disconnect returns `None`.
 
-### Tokio
+Acton 11 moves the former `tokio` and `embassy-sync` features into separate
+crates. Wrap an existing receiver when passing it to `run_mailbox`.
 
-```rust
-use acton_executor::{run_mailbox, TurnBudget};
-use core::ops::ControlFlow;
-use tokio::sync::mpsc;
+| Source | Input to `run_mailbox` | When reception ends |
+| --- | --- | --- |
+| Custom transport | Any implementation of `Inbox` | `poll_next` returns `Ready(None)` |
+| [Tokio bounded MPSC](../acton-tokio/README.md) | `acton_tokio::TokioInbox::new(receiver)` | The closed channel drains its backlog |
+| [Embassy channel](../acton-embassy/README.md) | `acton_embassy::EmbassyInbox::new(channel.receiver())` | Send an explicit stop message |
 
-#[tokio::main]
-async fn main() {
-    let (tx, inbox) = mpsc::channel::<u32>(4);
-    let mut sum = 0;
-    let actor = tokio::spawn(run_mailbox(
-        inbox,
-        TurnBudget::default(),
-        async move |value| {
-            if value == 0 {
-                return ControlFlow::Break(sum);
-            }
-            sum += value;
-            ControlFlow::Continue(())
-        },
-    ));
-    for value in [2, 3, 0] {
-        tx.send(value).await.unwrap();
-    }
-    assert_eq!(actor.await.unwrap(), Some(5));
-}
-```
-
-Use `async move` to put state inside a spawned handler. The portable API
-allows borrowing and thread-local state. Tokio checks `Send + 'static` when
-you call `spawn`.
-
-### Embassy
-
-The [counter example](examples/embassy.rs) uses Acton's macros, a static
-four-message mailbox, and two Embassy tasks. A producer sends ten additions
-and a stop message. The counter yields every two ready turns and reports 55.
-The example's semihosting output and exit are specific to the emulator.
-On hardware, use the board's startup, critical section and output facilities.
-
-Run these commands from the workspace root. For a host run, use
-
-```sh
-cargo run --locked -p acton-executor --features embassy-sync --example embassy
-```
-
-For a bare-metal Cortex-M4 run, install `qemu-system-arm` and use
-
-```sh
-rustup target add thumbv7em-none-eabi
-RUSTFLAGS="-L $PWD/acton-executor/examples/mps2-an386 -C link-arg=-Tlink.x" \
-  cargo build --locked -p acton-executor --features embassy-sync \
-  --target thumbv7em-none-eabi --example embassy
-qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
-  -kernel target/thumbv7em-none-eabi/debug/examples/embassy
-```
-
-The `embassy-sync` feature only enables the receiver adapter. The application
-chooses its task executor, platform, channel capacity and task pool size.
-A full channel applies backpressure. An exhausted task pool prevents a new
-instance from starting, even if a mailbox has space.
+For Tokio-backed I/O, install `acton_tokio::TokioContext` with
+`Builder::thread_context`. Acton polls the tasks while the application's
+Tokio runtime drives its I/O and timer services.
 
 ## Scheduling and shutdown
 
@@ -157,5 +116,6 @@ cross-compile the library, use the following commands.
 ```sh
 cargo nextest run --locked -p acton-executor --all-features
 cargo check --locked -p acton-executor --lib --no-default-features --target wasm32v1-none
-cargo check --locked -p acton-executor --lib --features embassy-sync --target riscv32imac-unknown-none-elf
+cargo nextest run --locked -p acton-tokio -p acton-embassy
+cargo check --locked -p acton-embassy --lib --no-default-features --target riscv32imac-unknown-none-elf
 ```
