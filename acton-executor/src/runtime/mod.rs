@@ -4,6 +4,10 @@
 //! [`block_on`] and [`spawn`] also work in synchronous programs and in
 //! foreign executors through a lazy process-wide runtime. The portable
 //! [`crate::Scheduler`] remains available without this feature.
+//!
+//! A WebAssembly module without threads has no workers and no timer thread.
+//! Its tasks and timers make progress only while a thread drives the
+//! runtime, for example inside [`block_on`].
 
 use core::cell::{Cell, RefCell};
 use core::future::Future;
@@ -179,9 +183,15 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Constructs a worker pool with default settings.
+    /// Constructs a runtime with default settings. It has a worker pool
+    /// sized to available parallelism. On a target without threads it runs
+    /// tasks on the thread that drives it, as [`Builder::new_current_thread`] does.
     pub fn new() -> io::Result<Self> {
-        Builder::new_multi_thread().build()
+        if THREADS {
+            Builder::new_multi_thread().build()
+        } else {
+            Builder::new_current_thread().build()
+        }
     }
 
     /// Returns a handle for submitting work from any thread.
