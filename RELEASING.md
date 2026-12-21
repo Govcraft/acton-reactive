@@ -13,7 +13,14 @@ skill and examples together with the workspace version. Run the
 Use a separate output directory for each set of worker counts. For v11
 the target is at least 10% less median time per case and no slower pairs.
 
+Use a separate Cargo target directory for each candidate commit. When
+two commits share a version, Cargo can reuse the first commit's unpacked
+sources while verifying dependencies from its temporary workspace registry.
+The following commands keep those sources separate without clearing any
+other build caches.
+
 ```sh
+export CARGO_TARGET_DIR="$PWD/target/release-checks/$(git rev-parse HEAD)"
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-features --all-targets -- -D warnings
 cargo nextest run --workspace --locked --all-features --run-ignored all
