@@ -16,7 +16,6 @@
 use std::fmt::{self, Debug, Display};
 use std::io::{stdout, Stdout, Write};
 
-use ansi_term::Color::RGB;
 use crossterm::{
     cursor,
     execute,
@@ -26,6 +25,7 @@ use crossterm::{
 };
 use dashmap::DashMap;
 use mti::prelude::MagicTypeId;
+use nu_ansi_term::Color::Rgb;
 use tracing::{error, trace};
 
 use acton_reactive::prelude::*;
@@ -138,24 +138,24 @@ impl From<DisplayItem> for FormattedItem {
                 let name = item.name().clone();
                 Self(format!(
                     "{}({}) @ {} {} {:>5}",
-                    RGB(COLOR_LIGHT_BLUE.0, COLOR_LIGHT_BLUE.1, COLOR_LIGHT_BLUE.2).paint(name),
-                    RGB(
+                    Rgb(COLOR_LIGHT_BLUE.0, COLOR_LIGHT_BLUE.1, COLOR_LIGHT_BLUE.2).paint(name),
+                    Rgb(
                         COLOR_MEDIUM_BLUE.0,
                         COLOR_MEDIUM_BLUE.1,
                         COLOR_MEDIUM_BLUE.2,
                     )
                     .paint(item.quantity().to_string()),
                     MoneyFmt(**item.cost()), // Format cost
-                    RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
-                    RGB(COLOR_GREEN.0, COLOR_GREEN.1, COLOR_GREEN.2)
+                    Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
+                    Rgb(COLOR_GREEN.0, COLOR_GREEN.1, COLOR_GREEN.2)
                         .paint(MoneyFmt(item.price()).to_string()) // Format total price
                 ))
             }
             DisplayItem::Loader(what) => Self(format!(
                 "{}( ) @ {} {} {:>5}",
-                RGB(COLOR_LOADER.0, COLOR_LOADER.1, COLOR_LOADER.2).paint(what),
+                Rgb(COLOR_LOADER.0, COLOR_LOADER.1, COLOR_LOADER.2).paint(what),
                 MoneyFmt(0), // Format zero cost
-                RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
+                Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
                 MoneyFmt(0) // Format zero price
             )),
             DisplayItem::Startup => Self(String::default()), // Empty for startup
@@ -349,7 +349,7 @@ impl Printer {
         let top = PAD_TOP;
 
         // Draw top border.
-        let header_border = RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
+        let header_border = Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
             .paint("─".repeat(COLS as usize + 1))
             .to_string();
         queue!(stdout, cursor::MoveTo(PAD_LEFT, top))?;
@@ -362,7 +362,7 @@ impl Printer {
         queue!(stdout, Print(&centered_text))?; // Use Print command
 
         // Draw separator line below header text.
-        let separator = RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
+        let separator = Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
             .paint(format!(
                 "{}{}{}",
                 "─".repeat((COLS - 11) as usize),
@@ -461,7 +461,7 @@ impl Printer {
         let items_count = u16::try_from(printer.items.len()).unwrap_or(u16::MAX);
         let top = PAD_TOP + HEADER_HEIGHT + items_count; // Position below items
                                                          // Draw separator line above totals.
-        let separator = RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
+        let separator = Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
             .paint(format!(
                 "{}{}{}",
                 "─".repeat((COLS - 11) as usize),
@@ -497,15 +497,15 @@ impl Printer {
             format!(
                 "{:<11}{} {}",
                 DUE_LABEL,
-                RGB(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2,)
+                Rgb(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2,)
                     .paint(MoneyFmt(total_due).to_string()),
-                RGB(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2,).paint(STARTED)
+                Rgb(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2,).paint(STARTED)
             )
         } else {
             format!(
                 "{:<11}{}",
                 DUE_LABEL,
-                RGB(
+                Rgb(
                     TOTAL_DUE_COLOR_NOT_LOADED.0,
                     TOTAL_DUE_COLOR_NOT_LOADED.1,
                     TOTAL_DUE_COLOR_NOT_LOADED.2,
@@ -578,7 +578,7 @@ impl Printer {
         queue!(
             stdout,
             Print(
-                RGB(COLOR_HELP_TEXT.0, COLOR_HELP_TEXT.1, COLOR_HELP_TEXT.2,)
+                Rgb(COLOR_HELP_TEXT.0, COLOR_HELP_TEXT.1, COLOR_HELP_TEXT.2,)
                     .paint(help_msg)
                     .to_string()
             )

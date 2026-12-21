@@ -46,12 +46,12 @@ use acton_reactive::ipc::{
 };
 use acton_reactive::prelude::acton_main;
 use acton_reactive::runtime::time::timeout;
-use ansi_term::Color::RGB;
 use crossterm::{
     cursor, execute, queue,
     style::Print,
     terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
 };
+use nu_ansi_term::Color::Rgb;
 use serde::{Deserialize, Serialize};
 
 /// Default server name to connect to.
@@ -238,7 +238,7 @@ fn print_header(stdout: &mut Stdout) -> anyhow::Result<()> {
     let top = PAD_TOP;
 
     // Top border
-    let header_border = RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
+    let header_border = Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
         .paint("─".repeat(COLS as usize + 1))
         .to_string();
     queue!(stdout, cursor::MoveTo(PAD_LEFT, top))?;
@@ -251,7 +251,7 @@ fn print_header(stdout: &mut Stdout) -> anyhow::Result<()> {
     queue!(stdout, Print(&centered_text))?;
 
     // Separator
-    let separator = RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
+    let separator = Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
         .paint(format!(
             "{}{}{}",
             "─".repeat((COLS - 11) as usize),
@@ -295,25 +295,25 @@ fn print_items(stdout: &mut Stdout, state: &DisplayState) -> anyhow::Result<()> 
                 let total_price = item.total_price.unwrap();
                 format!(
                     "{}({}) @ {} {} {:>5}",
-                    RGB(COLOR_LIGHT_BLUE.0, COLOR_LIGHT_BLUE.1, COLOR_LIGHT_BLUE.2)
+                    Rgb(COLOR_LIGHT_BLUE.0, COLOR_LIGHT_BLUE.1, COLOR_LIGHT_BLUE.2)
                         .paint(&item.name),
-                    RGB(
+                    Rgb(
                         COLOR_MEDIUM_BLUE.0,
                         COLOR_MEDIUM_BLUE.1,
                         COLOR_MEDIUM_BLUE.2
                     )
                     .paint(item.quantity.to_string()),
                     format_money(unit_price),
-                    RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
-                    RGB(COLOR_GREEN.0, COLOR_GREEN.1, COLOR_GREEN.2)
+                    Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
+                    Rgb(COLOR_GREEN.0, COLOR_GREEN.1, COLOR_GREEN.2)
                         .paint(format_money(total_price))
                 )
             } else {
                 format!(
                     "{}( ) @ {} {} {:>5}",
-                    RGB(COLOR_LOADER.0, COLOR_LOADER.1, COLOR_LOADER.2).paint(&item.name),
+                    Rgb(COLOR_LOADER.0, COLOR_LOADER.1, COLOR_LOADER.2).paint(&item.name),
                     format_money(0),
-                    RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
+                    Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2).paint("│"),
                     format_money(0)
                 )
             };
@@ -362,7 +362,7 @@ fn print_totals(stdout: &mut Stdout, state: &DisplayState) -> anyhow::Result<()>
     let top = PAD_TOP + HEADER_HEIGHT + items_count;
 
     // Separator
-    let separator = RGB(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
+    let separator = Rgb(COLOR_DARK_GREY.0, COLOR_DARK_GREY.1, COLOR_DARK_GREY.2)
         .paint(format!(
             "{}{}{}",
             "─".repeat((COLS - 11) as usize),
@@ -389,15 +389,15 @@ fn print_totals(stdout: &mut Stdout, state: &DisplayState) -> anyhow::Result<()>
         format!(
             "{:<11}{} {}",
             DUE_LABEL,
-            RGB(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2)
+            Rgb(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2)
                 .paint(format_money(total_due)),
-            RGB(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2).paint(CHECKMARK)
+            Rgb(CHECK_MARK_COLOR.0, CHECK_MARK_COLOR.1, CHECK_MARK_COLOR.2).paint(CHECKMARK)
         )
     } else {
         format!(
             "{:<11}{}",
             DUE_LABEL,
-            RGB(
+            Rgb(
                 TOTAL_DUE_COLOR_NOT_LOADED.0,
                 TOTAL_DUE_COLOR_NOT_LOADED.1,
                 TOTAL_DUE_COLOR_NOT_LOADED.2
@@ -461,7 +461,7 @@ fn print_help(stdout: &mut Stdout, state: &DisplayState) -> anyhow::Result<()> {
     queue!(
         stdout,
         Print(
-            RGB(COLOR_HELP_TEXT.0, COLOR_HELP_TEXT.1, COLOR_HELP_TEXT.2)
+            Rgb(COLOR_HELP_TEXT.0, COLOR_HELP_TEXT.1, COLOR_HELP_TEXT.2)
                 .paint(help_msg)
                 .to_string()
         )

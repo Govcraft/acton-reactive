@@ -53,6 +53,7 @@ use std::collections::HashMap;
 use std::io::{stdout, Write};
 use std::sync::Arc;
 use std::time::Duration;
+use time::OffsetDateTime;
 
 use acton_reactive::ipc::{socket_exists, IpcConfig, IpcListenerStats};
 use acton_reactive::prelude::*;
@@ -165,7 +166,10 @@ impl DashboardState {
     }
 
     fn add_activity(&mut self, message: String) {
-        let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
+        let (hour, minute, second) = OffsetDateTime::now_local()
+            .unwrap_or_else(|_| OffsetDateTime::now_utc())
+            .to_hms();
+        let timestamp = format!("{hour:02}:{minute:02}:{second:02}");
         self.activity_log.push(ActivityEntry { timestamp, message });
         // Keep only last 10 entries
         if self.activity_log.len() > 10 {

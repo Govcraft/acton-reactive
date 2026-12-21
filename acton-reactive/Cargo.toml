@@ -45,8 +45,6 @@ base64 = { version = "0.23.1", optional = true }
 [dev-dependencies]
 crossterm.workspace = true
 zerocopy.workspace = true
-ansi_term.workspace = true
-chrono = "0.4.42"
 scopeguard = "1.2.0"
 divan = "0.1"
 rand.workspace = true
@@ -60,6 +58,8 @@ rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"
 wat = { version = "1.264.0", default-features = false }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 tempfile = "3.27.0"
+nu-ansi-term = "0.50.3"
+time = { version = "0.3.55", features = ["local-offset"] }
 
 [features]
 default = ["catch-handler-panics"]

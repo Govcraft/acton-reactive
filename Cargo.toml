@@ -39,7 +39,6 @@ rand = "0.9.1"
 # Dev/test dependencies
 crossterm = { version = "0.28.1", features = ["event-stream"] }
 zerocopy = "0.8.24"
-ansi_term = "0.12.1"
 
 # Shared lints
 [workspace.lints.rust]
