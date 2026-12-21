@@ -34,6 +34,7 @@ logs/
 # Ignore potentially sensitive file types by default
 *.sh
 !/scripts/check-standalone.sh
+!/scripts/check-wasi.sh
 *.txt
 *.old
 *.log

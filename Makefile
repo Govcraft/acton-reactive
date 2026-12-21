@@ -1,4 +1,5 @@
 .PHONY: prepare-release package-release check-scheduler check-distributed check-edge check-esp32c6 emulate-esp32c6
+.PHONY: check-wasi
 .PHONY: publish-all publish-test publish-macro publish-reactive publish-force
 
 # The default target only builds and verifies local release artifacts.
@@ -35,6 +36,16 @@ check-distributed:
 	cargo run --locked -p acton-reactive --no-default-features --features ordered --example ordered_failover
 	cargo run --locked -p acton-reactive --no-default-features --features crdt --example offline_counter
 	cargo run --locked -p acton-reactive --no-default-features --features wasm --example mobile_counter
+
+# Requires the wasm32-wasip1 target and wasmtime, or another runtime named
+# by WASI_RUNNER. The target has no threads, so one caller drives everything.
+check-wasi: export CARGO_TARGET_WASM32_WASIP1_RUNNER ?= $(or $(WASI_RUNNER),wasmtime)
+check-wasi:
+	cargo clippy --locked -p acton-executor --features std --lib --target wasm32-wasip1 -- -D warnings
+	cargo clippy --locked -p acton-reactive --features portable --lib --target wasm32-wasip1 -- -D warnings
+	cargo test --locked -p acton-executor --features std --target wasm32-wasip1 --test single_thread
+	cargo test --locked -p acton_test --target wasm32-wasip1 --test harness -- returns_a_result owns_the_calling_thread
+	scripts/check-wasi.sh
 
 # Host-only checks never access a serial port or Wi-Fi credentials.
 check-edge:
