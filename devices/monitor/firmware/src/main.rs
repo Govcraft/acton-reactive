@@ -6,7 +6,7 @@ mod radio;
 mod setup;
 
 use acton_core::{executor::Scheduler, link::datagram::MAX_PACKET_LEN};
-use acton_monitor::{Backlog, Tick, Transport, drive};
+use acton_monitor::{Backlog, Execution, RadioCalls, Response, Tick, Transport, drive_routed};
 use esp_hal::{
     clock::CpuClock,
     main,
@@ -58,7 +58,7 @@ fn main() -> ! {
         channel: setup.channel,
         host: setup.host,
         retry: 0,
-        ready: false,
+        session: None,
     };
     let radio = Radio::default();
     // Only drive an LED when the board's wiring is known.
@@ -78,7 +78,7 @@ struct Network {
     channel: Transport,
     host: IpEndpoint,
     retry: u64,
-    ready: bool,
+    session: Option<u32>,
 }
 
 impl Network {
@@ -86,6 +86,7 @@ impl Network {
         &mut self,
         socket: &mut udp::Socket<'_>,
         radio: &Radio,
+        calls: &RadioCalls,
         backlog: &mut Backlog,
         time: u64,
         uart: &mut Serial,
@@ -93,14 +94,27 @@ impl Network {
         let mut packet = [0; MAX_PACKET_LEN];
         if let Ok((size, source)) = socket.recv_slice(&mut packet)
             && source.endpoint == self.host
-            && let Ok(ack) = self.channel.accept(&mut packet[..size], backlog)
+            && let Ok(response) = self.channel.accept_packet(&mut packet[..size], backlog)
         {
-            self.retry = 0;
-            if ack.disconnect {
-                note(uart, b"ACTON PAUSE\n");
-                radio.pause.set(true);
-                return;
+            match response {
+                Response::Rpc(reply) => {
+                    let _ = calls.reply(reply);
+                }
+                Response::Recorded(ack) => {
+                    self.retry = 0;
+                    if ack.disconnect {
+                        note(uart, b"ACTON PAUSE\n");
+                        radio.pause.set(true);
+                        calls.advance(time, None);
+                        return;
+                    }
+                }
             }
+        }
+        if socket.can_send()
+            && let Ok(Some(data)) = calls.next_packet(&mut self.channel, &mut packet)
+        {
+            let _ = socket.send_slice(data, self.host);
         }
         if time >= self.retry
             && socket.can_send()
@@ -124,14 +138,13 @@ impl Network {
                 if let Some(router) = config.router {
                     iface.routes_mut().add_default_ipv4_route(router).unwrap();
                 }
-                if !self.ready {
-                    self.channel.connected().unwrap();
-                    self.ready = true;
+                if self.session.is_none() {
+                    self.session = Some(self.channel.connected().unwrap());
                     note(uart, b"ACTON DHCP\n");
                 }
             }
             Some(dhcpv4::Event::Deconfigured) => {
-                self.ready = false;
+                self.session = None;
                 iface.update_ip_addrs(|addrs| addrs.clear());
                 iface.routes_mut().remove_default_ipv4_route();
             }
@@ -170,10 +183,10 @@ fn run(
     let mut next = now();
     let thread = CurrentThreadHandle::get();
     let terminal = core::cell::RefCell::new(uart);
-    drive(
+    drive_routed(
         &SCHEDULER,
         radio.manage(wifi),
-        |backlog| {
+        |backlog, calls| {
             thread.delay(Duration::from_millis(4));
             let time = now();
             let mut serial = terminal.borrow_mut();
@@ -189,16 +202,24 @@ fn run(
                     &mut sockets,
                 );
                 net.address(&mut iface, sockets.get_mut(dhcp), &mut serial);
-                if net.ready {
-                    net.exchange(sockets.get_mut(udp), radio, backlog, time, &mut serial);
-                }
             } else if online {
                 note(&mut serial, b"ACTON OFFLINE\n");
                 online = false;
-                net.ready = false;
+                net.session = None;
                 sockets.get_mut::<dhcpv4::Socket>(dhcp).reset();
                 iface.update_ip_addrs(|addrs| addrs.clear());
                 iface.routes_mut().remove_default_ipv4_route();
+            }
+            calls.advance(time, net.session);
+            if net.session.is_some() {
+                net.exchange(
+                    sockets.get_mut(udp),
+                    radio,
+                    calls,
+                    backlog,
+                    time,
+                    &mut serial,
+                );
             }
             if time < next {
                 return Tick::Idle;
@@ -206,10 +227,18 @@ fn run(
             next = time + 500;
             Tick::Sample(signal)
         },
-        |reading| {
+        |reading, execution| {
             indicate(reading.alarm);
+            let mut serial = terminal.borrow_mut();
             note(
-                &mut terminal.borrow_mut(),
+                &mut serial,
+                match execution {
+                    Execution::Board => b"ACTON BOARD\n",
+                    Execution::Gateway => b"ACTON GATEWAY\n",
+                },
+            );
+            note(
+                &mut serial,
                 if reading.alarm {
                     b"ACTON HOT\n"
                 } else {
