@@ -508,3 +508,93 @@ fn operation_number_exhaustion_never_wraps_the_log_or_heartbeat() {
         }]
     );
 }
+
+#[test]
+fn a_lost_recovery_snapshot_must_not_let_an_empty_replica_vote() {
+    let (mut target, _) = Replica::<u8>::cold_start_corrupt(config(), C, 42).unwrap();
+    let report = |primary: bool| Message::RecoveryResponse {
+        view: 0,
+        nonce: 42,
+        log_start: primary.then_some(2),
+        log: primary.then_some(vec![(3, 3), (4, 4)]),
+        op_number: primary.then_some(4),
+        commit_number: primary.then_some(3),
+    };
+    let _ = target.on_message(B, report(false));
+    let request = target.on_message(A, report(true));
+    assert_eq!(
+        request,
+        [Effect::Send {
+            to: A,
+            message: Message::GetState {
+                view: 0,
+                op_number: 0
+            }
+        }]
+    );
+
+    // Lose the requested snapshot, receive a stale one, then time out.
+    assert_eq!(
+        target.on_message(B, Message::StartViewChange { view: 1 }),
+        []
+    );
+    assert_eq!(target.on_message(A, checkpoint(1)), []);
+    assert!(target.is_recovering());
+    for _ in 1..config().primary_timeout_pulses() {
+        assert_eq!(target.on_pulse(), []);
+    }
+    assert_eq!(
+        target.on_pulse(),
+        [Effect::Broadcast {
+            message: Message::Recovery { nonce: 42 }
+        }]
+    );
+    let _ = target.on_message(B, report(false));
+    assert_eq!(target.on_message(A, report(true)), request);
+    let _ = target.on_message(A, checkpoint(2));
+    assert!(target.is_normal());
+    assert_eq!(target.log(), &[(3, 3), (4, 4)]);
+    assert_eq!(target.commit_number(), 3);
+}
+
+#[test]
+fn a_new_recovery_quorum_supersedes_an_outstanding_snapshot() {
+    let (mut target, _) = Replica::<u8>::cold_start_corrupt(config(), C, 42).unwrap();
+    let backup = |view| Message::RecoveryResponse {
+        view,
+        nonce: 42,
+        log_start: None,
+        log: None,
+        op_number: None,
+        commit_number: None,
+    };
+    let _ = target.on_message(B, backup(0));
+    let _ = target.on_message(
+        A,
+        Message::RecoveryResponse {
+            view: 0,
+            nonce: 42,
+            log_start: Some(2),
+            log: Some(vec![(3, 3)]),
+            op_number: Some(3),
+            commit_number: Some(3),
+        },
+    );
+    let _ = target.on_message(A, backup(1));
+    assert_eq!(target.on_message(A, checkpoint(2)), []);
+    assert!(target.is_recovering());
+    let _ = target.on_message(
+        B,
+        Message::RecoveryResponse {
+            view: 1,
+            nonce: 42,
+            log_start: Some(0),
+            log: Some(vec![(1, 1), (2, 2), (3, 3)]),
+            op_number: Some(3),
+            commit_number: Some(3),
+        },
+    );
+    assert!(target.is_normal());
+    assert_eq!(target.view(), 1);
+    assert_eq!(target.commit_number(), 3);
+}

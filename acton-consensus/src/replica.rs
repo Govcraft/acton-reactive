@@ -48,6 +48,21 @@ struct RecoveryEntry<O> {
     commit_number: Option<u64>,
 }
 
+// Minimum positions attested by the primary of a recovery quorum. A delayed
+// snapshot from before that response cannot complete the recovery.
+#[derive(Clone, Copy, Debug)]
+struct RecoverySnapshot {
+    boundary: u64,
+    head: u64,
+    committed: u64,
+}
+
+impl RecoverySnapshot {
+    const fn accepts(self, boundary: u64, head: u64, committed: u64) -> bool {
+        boundary >= self.boundary && head >= self.head && committed >= self.committed
+    }
+}
+
 /// A single deterministic replica of an ordered operation log.
 ///
 /// Operations have absolute, one-based positions. The snapshot covers the
@@ -70,6 +85,7 @@ pub struct Replica<O> {
     do_view_change_sent: BTreeSet<u64>,
     do_view_change: BTreeMap<u64, BTreeMap<ReplicaId, DvcEntry<O>>>,
     recovery_nonce: Option<u64>,
+    recovery_snapshot: Option<RecoverySnapshot>,
     recovery_responses: BTreeMap<ReplicaId, RecoveryEntry<O>>,
     idle_pulses: u32,
     failed_view_changes: u32,
@@ -106,6 +122,7 @@ where
             do_view_change_sent: BTreeSet::new(),
             do_view_change: BTreeMap::new(),
             recovery_nonce: None,
+            recovery_snapshot: None,
             recovery_responses: BTreeMap::new(),
             idle_pulses: 0,
             failed_view_changes: 0,
@@ -198,7 +215,7 @@ where
         self.status == Status::Normal
     }
 
-    /// Whether this member is collecting recovery responses.
+    /// Whether this member is awaiting a recovery quorum or its snapshot.
     #[must_use]
     pub fn is_recovering(&self) -> bool {
         self.status == Status::Recovering
@@ -634,6 +651,7 @@ where
         self.do_view_change_sent.clear();
         self.do_view_change.clear();
         self.recovery_nonce = Some(nonce);
+        self.recovery_snapshot = None;
         self.recovery_responses.clear();
         self.idle_pulses = 0;
         self.failed_view_changes = 0;
@@ -863,8 +881,24 @@ where
         op_number: u64,
         commit_number: u64,
     ) -> Effects<O> {
-        if self.status == Status::Recovering || view < self.view || boundary <= self.commit_number {
+        if view < self.view || boundary <= self.commit_number {
             return Vec::new();
+        }
+        if self.status == Status::Recovering {
+            if view != self.view
+                || self
+                    .recovery_responses
+                    .values()
+                    .any(|entry| entry.view > view)
+                || !self
+                    .recovery_snapshot
+                    .is_some_and(|expected| expected.accepts(boundary, op_number, commit_number))
+            {
+                return Vec::new();
+            }
+            self.recovery_nonce = None;
+            self.recovery_snapshot = None;
+            self.recovery_responses.clear();
         }
         if self.status == Status::Normal
             && view == self.view
@@ -1215,7 +1249,10 @@ where
         nonce: u64,
         entry: RecoveryEntry<O>,
     ) -> Effects<O> {
-        if self.status != Status::Recovering || self.recovery_nonce != Some(nonce) {
+        if self.status != Status::Recovering
+            || self.recovery_nonce != Some(nonce)
+            || entry.view < self.view
+        {
             return Vec::new();
         }
         if self
@@ -1250,17 +1287,30 @@ where
             return Vec::new();
         };
 
-        self.recovery_nonce = None;
+        let head = log.last().map_or(log_start, |(number, _)| *number);
+        if self.recovery_snapshot.is_some_and(|expected| {
+            commit_number < expected.committed
+                || latest_view == self.view && !expected.accepts(log_start, head, commit_number)
+        }) {
+            return Vec::new();
+        }
         self.recovery_responses.clear();
         self.idle_pulses = 0;
         self.view = latest_view;
 
         if log_start > 0 {
-            self.status = Status::ViewChange;
-            self.prepare_ok.clear();
+            // Keep the nonce and stay non-voting. If this request is lost,
+            // the recovery timer will solicit a fresh quorum.
+            self.recovery_snapshot = Some(RecoverySnapshot {
+                boundary: log_start,
+                head,
+                committed: commit_number,
+            });
             return self.ask_state(primary_of_latest, latest_view, self.op_number());
         }
 
+        self.recovery_nonce = None;
+        self.recovery_snapshot = None;
         self.log = log;
         self.log_replaced();
         self.commit_number = commit_number;
