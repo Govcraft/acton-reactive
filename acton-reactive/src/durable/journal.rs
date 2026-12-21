@@ -21,7 +21,7 @@ pub(super) struct Journal {
     path: PathBuf,
     directory: File,
     // Locking the data inode would release exclusion on the first rename.
-    _lease: File,
+    lease: File,
     poisoned: bool,
 }
 
@@ -46,24 +46,25 @@ impl Journal {
             }
             create(&lock)?
         } else {
+            // Only the creator can acquire the lock before the initial
+            // image is published. A missing image must never imply genesis.
+            if !regular_file(&path)? {
+                return Err(invalid("missing journal image"));
+            }
             OpenOptions::new().read(true).write(true).open(&lock)?
         };
         lease.try_lock()?;
-        if fresh {
-            // Persist the marker first. A crash before genesis can require
-            // recovery, but losing an existing image can never start a new log.
-            lease.sync_all()?;
-            directory.sync_all()?;
-        } else if lease.metadata()?.len() != 0 || !regular_file(&path)? {
-            return Err(invalid("invalid journal lock or missing journal image"));
-        }
         let journal = Self {
             path,
             directory,
-            _lease: lease,
+            lease,
             poisoned: false,
         };
+        journal.verify_lease()?;
         let previous = if fresh {
+            // Persist the marker before publishing the initial image.
+            journal.lease.sync_all()?;
+            journal.directory.sync_all()?;
             journal.replace(FRESH, &[])?;
             None
         } else {
@@ -94,11 +95,28 @@ impl Journal {
             ));
         }
         self.poisoned = true;
-        if !regular_file(&self.path)? || !regular_file(&self.path.with_added_extension("lock"))? {
-            return Err(invalid("journal image or lock disappeared"));
+        self.verify_lease()?;
+        if !regular_file(&self.path)? {
+            return Err(invalid("journal image disappeared"));
         }
         self.replace(IMAGE, bytes)?;
         self.poisoned = false;
+        Ok(())
+    }
+
+    fn verify_lease(&self) -> io::Result<()> {
+        let held = self.lease.metadata()?;
+        let named = fs::symlink_metadata(self.path.with_added_extension("lock"))?;
+        if !named.is_file() || held.len() != 0 || named.len() != 0 {
+            return Err(invalid("invalid journal lock"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if held.dev() != named.dev() || held.ino() != named.ino() {
+                return Err(invalid("journal lock was replaced"));
+            }
+        }
         Ok(())
     }
 
@@ -229,4 +247,184 @@ mod tests {
         drop(writer);
         assert_eq!(Journal::open(&path).unwrap().1, Some(Vec::new()));
     }
+
+    #[test]
+    fn simultaneous_initialization_has_one_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node");
+        let gate = std::sync::Barrier::new(8);
+        let opened = std::thread::scope(|scope| {
+            let workers = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        Journal::open(&path)
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(opened.iter().filter(|item| item.is_ok()).count(), 1);
+        drop(opened);
+        assert_eq!(Journal::open(&path).unwrap().1, None);
+    }
+
+    #[test]
+    fn a_replaced_lock_invalidates_the_old_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node");
+        let (mut stale, _) = Journal::open(&path).unwrap();
+        let lock = path.with_added_extension("lock");
+        fs::remove_file(&lock).unwrap();
+        fs::write(lock, []).unwrap();
+        let (mut current, _) = Journal::open(&path).unwrap();
+        current.commit(b"current").unwrap();
+        assert!(stale.commit(b"stale").is_err());
+        drop(current);
+        assert_eq!(Journal::open(&path).unwrap().1.unwrap(), b"current");
+    }
+
+    #[test]
+    fn missing_image_or_lock_cannot_reinitialize_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["image", "marker"] {
+            let path = dir.path().join(name);
+            Journal::open(&path).unwrap().0.commit(b"data").unwrap();
+            let lost = if name == "image" {
+                path.clone()
+            } else {
+                path.with_added_extension("lock")
+            };
+            fs::remove_file(&lost).unwrap();
+            assert_eq!(
+                Journal::open(&path).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+            assert!(!lost.exists());
+        }
+    }
+
+    #[test]
+    fn interrupted_replacement_keeps_the_previous_image_and_poisons_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node");
+        let staged = path.with_added_extension("tmp");
+        let (mut writer, _) = Journal::open(&path).unwrap();
+        writer.commit(b"old").unwrap();
+        fs::write(&staged, b"incomplete").unwrap();
+        assert_eq!(
+            writer.commit(b"lost").unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        fs::remove_file(&staged).unwrap();
+        assert!(writer.commit(b"invalid retry").is_err());
+        drop(writer);
+
+        // Even an intact candidate with a valid checksum was never renamed.
+        let other = dir.path().join("other");
+        Journal::open(&other).unwrap().0.commit(b"staged").unwrap();
+        fs::copy(other, &staged).unwrap();
+        let (mut recovered, image) = Journal::open(&path).unwrap();
+        assert_eq!(image.unwrap(), b"old");
+        assert!(!staged.exists());
+        recovered.commit(b"recovered").unwrap();
+    }
+
+    #[test]
+    fn a_directory_sync_failure_after_rename_also_requires_reopening() {
+        use std::os::fd::OwnedFd;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node");
+        let (mut writer, _) = Journal::open(&path).unwrap();
+        writer.commit(b"old").unwrap();
+        // A pipe rejects fsync, leaving a complete but unacknowledged rename.
+        let (pipe, _sender) = io::pipe().unwrap();
+        writer.directory = File::from(OwnedFd::from(pipe));
+        assert!(writer.commit(b"new").is_err());
+        assert!(writer.commit(b"invalid retry").is_err());
+        drop(writer);
+        assert_eq!(Journal::open(&path).unwrap().1.unwrap(), b"new");
+    }
+
+    #[test]
+    fn corrupt_images_are_never_repaired_from_staged_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node");
+        Journal::open(&path).unwrap().0.commit(b"ok").unwrap();
+        let valid = fs::read(&path).unwrap();
+        let staged = path.with_added_extension("tmp");
+        fs::write(&staged, &valid).unwrap();
+        let reject = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                Journal::open(&path).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(staged.exists());
+        };
+        for n in [0, HEADER - 1, HEADER, valid.len() - 1] {
+            reject(&valid[..n]);
+        }
+        for offset in [0, 7, 8, HEADER] {
+            let mut corrupt = valid.clone();
+            corrupt[offset] ^= 1;
+            reject(&corrupt);
+        }
+        let mut extra = valid;
+        extra.push(0);
+        reject(&extra);
+        // Unknown versions and nonempty genesis records remain invalid even
+        // when the checksum matches the altered tag.
+        for tag in [*b"ACTONJ\x02\x01", FRESH] {
+            let mut bytes = tag.to_vec();
+            bytes.extend_from_slice(&checksum(tag, b"x"));
+            bytes.push(b'x');
+            reject(&bytes);
+        }
+    }
+
+    #[test]
+    fn size_limits_apply_before_read_allocation_or_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node");
+        let (mut writer, _) = Journal::open(&path).unwrap();
+        let bytes = vec![42; MAX_IMAGE + 1];
+        assert_eq!(
+            writer.commit(&bytes).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert!(!path.with_added_extension("tmp").exists());
+        writer.commit(&bytes[..512 * 1024]).unwrap();
+        drop(writer);
+        assert_eq!(
+            Journal::open(&path).unwrap().1.unwrap(),
+            bytes[..512 * 1024]
+        );
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(u64::try_from(MAX_IMAGE + HEADER + 1).unwrap())
+            .unwrap();
+        assert_eq!(
+            Journal::open(&path).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+#[test]
+fn unsupported_directory_sync_never_creates_a_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("node");
+    assert_eq!(
+        Journal::open(&path).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert!(!path.exists());
 }
