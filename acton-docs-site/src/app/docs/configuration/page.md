@@ -80,6 +80,55 @@ dummy_channel_size = 1
 | `actor_inbox_capacity` | `usize` | `512` | Buffer size for actor message queues (backpressure threshold) |
 | `dummy_channel_size` | `usize` | `1` | Size for internal placeholder channels |
 
+#### Set the scheduling budget for an actor
+
+A busy actor yields to Tokio after 64 consecutive ready turns by default.
+To change the limit, pass a `TurnBudget` to `ActorConfig` when creating the
+actor. This example lets the inbox hold 256 messages and yields after eight
+ready turns.
+
+```rust
+use acton_reactive::prelude::*;
+
+#[acton_actor]
+struct Worker;
+
+fn worker(runtime: &mut ActorRuntime) -> ManagedActor<Idle, Worker> {
+    let budget = TurnBudget::new(8).expect("positive turn limit");
+    let config = ActorConfig::new_with_name("worker")
+        .expect("valid actor name")
+        .with_inbox_capacity(256)
+        .with_turn_budget(budget);
+    runtime.new_actor_with_config(config)
+}
+```
+
+Every envelope counts, including internal and unhandled messages. Waiting for
+mail or suspending inside a handler refreshes the budget. Yielding lets Tokio
+schedule other work without forcing an early flush of concurrent reads.
+A long synchronous handler still runs to completion. `TurnBudget::new(0)`
+returns `None`.
+
+#### Configure a portable actor
+
+For a device without an allocator, use `acton-core` directly.
+`Mailbox::<Command, 4>::new()` reserves four message slots. Call `open()`
+to get one cloneable handle and one inbox, then call
+`inbox.with_turn_budget(budget).run(&mut model).await` on a host task.
+The capacity bounds queued messages. The budget limits consecutive ready
+turns. Neither setting changes the other.
+
+Use `try_send` when a producer cannot wait. A full mailbox returns the
+message so the producer can retry it. The asynchronous `send` waits for
+space. Closing a handle stops new admissions and lets the actor process
+accepted messages. Old handles remain closed when the mailbox is reused.
+
+On a desktop, enable the `portable` feature of `acton-reactive` to access
+the same types under `acton_reactive::portable`. This feature enables
+owned channels and Tokio scheduling. The full runtime still requires
+`std`. The [temperature example](https://github.com/Govcraft/acton-reactive/tree/main/acton-core/examples/temperature)
+shows both actors and the host startup code.
+
 #### Understanding Handler Limits
 
 Read-only handlers (`act_on`) can execute concurrently. The `concurrent_handlers_high_water_mark` prevents unbounded concurrency:

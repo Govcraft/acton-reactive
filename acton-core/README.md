@@ -1,0 +1,165 @@
+# acton-core
+
+Write a typed actor once and run it on a microcontroller or a desktop.
+The default build uses `no_std` and requires no allocator. The host runs
+the futures and provides I/O. On bare metal the platform must also supply
+a `critical-section` implementation appropriate for the device.
+
+This is the portable API in the 10.1 workspace. It has a different API
+from the historical `acton-core` 5.x crate.
+
+## Run an actor
+
+A mailbox holds a fixed number of messages. Open it to get a cloneable
+producer and a single inbox. The inbox borrows the model for the duration
+of the run, so you can inspect its state after shutdown.
+
+```rust
+use acton_core::prelude::*;
+use core::future::{ready, Future};
+
+#[acton_actor]
+struct Counter(u32);
+
+impl Actor for Counter {
+    type Message = u32;
+
+    fn handle(&mut self, delta: u32) -> impl Future<Output = Control> {
+        self.0 += delta;
+        ready(Control::Continue)
+    }
+}
+
+async fn count() {
+    let mailbox = Mailbox::<u32, 2>::new();
+    let (handle, inbox) = mailbox.open().unwrap();
+    handle.try_send(2).unwrap();
+    handle.try_send(3).unwrap();
+    handle.close();
+
+    let mut counter = Counter::default();
+    assert_eq!(inbox.run(&mut counter).await, Exit::Drained);
+    assert_eq!(counter.0, 5);
+}
+```
+
+Call `count().await` on a host task. For ongoing traffic, poll the inbox
+and the producers concurrently. The [temperature example](examples/temperature/model.rs)
+joins two actors and a client in one task.
+
+- **Storage.** Put a mailbox on the stack or declare it as a `static`.
+  Capacity must be positive. A second `open()` returns `OpenError::Busy`
+  until the previous inbox is released. Old handles stay closed after reuse.
+- **Backpressure.** `try_send` returns the original message on `Full` or
+  `Closed`. `send(message).await` waits for space and returns the message
+  if admission closes first. Accepted messages are processed in FIFO order.
+- **Scheduling.** An actor handles one message at a time. Use an
+  `async fn handle` to await I/O while borrowing the model. The default
+  budget yields after 64 ready turns. Set `inbox.with_turn_budget(budget)`
+  to change the budget independently of mailbox capacity.
+- **Shutdown.** `on_start` runs once. Calling `close()`, dropping the last
+  handle or returning `Control::Drain` closes admission. The actor calls
+  `before_stop`, drains accepted work, then calls `after_stop(Exit::Drained)`.
+  Returning `Control::Stop` discards the backlog and ends with `Exit::Stopped`.
+  A separate task can call `handle.stop().await` to close and wait for
+  cleanup. An actor waiting for its own shutdown would deadlock. Dropping
+  the running future releases the inbox and queued requests without
+  completing asynchronous cleanup hooks.
+
+## Ask for a typed response
+
+Implement `Request` with an associated `Response` type. For a single
+request type, use `Call<'static, Read>` as the message and provide a
+static reply slot. For multiple commands, add a variant to an enum and
+implement `From<Call<'static, Read>>` for it. The actor can forward the
+call or answer it once with `call.responder.reply(value)`.
+
+```rust
+use acton_core::prelude::*;
+
+#[acton_message]
+struct Read;
+
+impl Request for Read {
+    type Response = u32;
+}
+
+async fn read(handle: &ActorHandle<'_, Call<'static, Read>, 2>) -> Result<u32, AskError> {
+    static SLOT: ReplySlot<u32> = ReplySlot::new();
+    handle.ask_in(Read, &SLOT).await
+}
+```
+
+Each outstanding request needs its own slot. Reusing a busy slot returns
+`AskError::Busy`. A closed mailbox returns `Closed` before admission.
+Dropping an accepted request's responder returns `NoReply`. To impose a
+deadline, wrap the entire ask in the host's timeout. Cancellation frees
+the slot immediately. Work already accepted can still run, and a late
+reply returns its value to the responder without affecting a new caller.
+
+The optional `#[acton_actor]` and `#[acton_message]` macros add the usual
+Acton derives and thread-safety checks. Keep a move-only responder in a
+plain enum. Implement `Actor` directly for scoped or thread-local models.
+
+## Choose a host
+
+| Feature | Effect |
+| --- | --- |
+| Default | Use caller-provided mailboxes and reply slots. The host polls the actor future. |
+| `alloc` | `channel::<M, N>()` creates owned endpoints. `handle.ask(request)` allocates a fresh reply slot. |
+| `tokio` | Yield through Tokio's scheduler. Requires `std`. |
+
+In a managed application, enable the `portable` feature on
+`acton-reactive`. It exposes this API under `acton_reactive::portable`
+with both `alloc` and `tokio` enabled. See the
+[managed actor integration test](../acton-reactive/tests/portable_tests.rs).
+
+## Run the same temperature check on each host
+
+Run these commands from the workspace root. A sensor actor forwards six
+simulated readings to a threshold actor. The test fills a mailbox, retries
+the rejected reading, requests a report and waits for both actors to drain.
+An alarm counts each transition from below 30 °C to at least 30 °C.
+A successful run prints `Acton OK: 6 samples, 2 alarms, peak 34 C`.
+
+### Desktop
+
+Run the [Embassy and Tokio entry points](examples/temperature/main.rs)
+with the same model.
+
+```sh
+cargo run --locked -p acton-core --example temperature
+cargo run --locked -p acton-core --example temperature --features tokio
+```
+
+### Cortex-M4 in QEMU
+
+Install `qemu-system-arm` and use the MPS2-AN386 memory map from
+`acton-executor`. This build uses semihosting for output and exit.
+
+```sh
+rustup target add thumbv7em-none-eabi
+RUSTFLAGS="-L $PWD/acton-executor/examples/mps2-an386 -C link-arg=-Tlink.x" \
+  cargo build --locked --release -p acton-core --example temperature --target thumbv7em-none-eabi
+qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
+  -kernel target/thumbv7em-none-eabi/release/examples/temperature
+```
+
+### ATmega328P at 16 MHz
+
+The [AVR entry point](examples/temperature/avr.rs) polls the finite
+workload with `embassy_futures::block_on` and uses only USART0 TX at
+9600 baud, 8N1. It reads no physical sensor. Install `avr-gcc`,
+`avr-libc` and `simavr` for a local simulation.
+
+```sh
+rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-src
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_STRIP=none \
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 RUSTFLAGS="-C target-cpu=atmega328p -C panic=abort" \
+  cargo +nightly-2026-08-21 build -Zbuild-std=core --locked --release --target avr-none \
+  -p acton-core --no-default-features --example temperature
+simavr -m atmega328p -f 16000000 target/avr-none/release/examples/temperature.elf
+```
+
+The firmware idles after reporting. Press Ctrl+C to exit the simulator.
+These commands leave any attached board untouched.

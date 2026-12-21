@@ -5,6 +5,28 @@ All notable changes to `acton-reactive` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `ActorConfig::with_turn_budget` sets a cooperative scheduling limit per actor.
+  The default is 64 consecutive ready turns. A suspension restores the budget.
+  `TurnBudget` is available from the prelude.
+- The new `acton-executor` crate runs typed mailboxes without an allocator.
+  It supports bounded Tokio and Embassy receivers through optional features.
+- `acton-core` provides portable actors, fixed-capacity mailboxes, and typed
+  request/reply. It supports caller-provided storage by default and offers
+  owned handles and reply slots through `alloc`. The portable API is separate
+  from the historical `acton-core` 5.x API.
+- The optional `portable` feature re-exports the portable API under
+  `acton_reactive::portable`. The managed actor prelude stays unchanged.
+
+### Changed
+
+- Managed actors use the portable driver for scheduling and shutdown.
+  Tokio still provides task execution, cancellation, and timers.
+  Yielding preserves the existing read barrier and graceful shutdown contract.
+
 ## [10.0.0] - 2026-09-29
 
 ### Changed
