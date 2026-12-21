@@ -53,9 +53,13 @@ impl Request for RequestMessage {
 let response = handle.ask(RequestMessage).await?;
 ```
 
-The handler is unchanged: it still answers through the reply envelope, and an actor cannot tell an `ask` from a `send`. Because inboxes are FIFO, a completed `ask` also proves everything sent to that actor beforehand has been processed, which is what makes it the right replacement for a sleep.
+The handler answers through its reply envelope. To wait for earlier
+handler futures on this actor, send a `mutate_on` query. Two read-only
+handlers can reply out of order.
 
-**Do not `ask` from inside a `mutate_on` handler** — mutable handlers are awaited inline on the message loop, so waiting for a reply stops the actor from producing it.
+A mutable handler can ask a peer that can answer independently. Asking
+its own handle or waiting on a peer that needs a response from this
+actor creates a circular wait. See [Request-Response](/docs/building-apps/request-response).
 
 ---
 

@@ -49,9 +49,9 @@ body still reaches the Rust test harness.
 
 ## The main barrier: ask
 
-`ask` sends a request and waits for the actor's reply. Because inboxes are FIFO, **a completed `ask` proves every message sent to that actor beforehand has been processed.**
-
-That single property replaces most sleeps in test code:
+The counter below handles `Increment` with `mutate_on`. The actor
+finishes each increment before reading the count. Awaiting `ask(GetCount)`
+therefore gives the test an exact value to assert.
 
 ```rust
 #[acton_test]
@@ -366,7 +366,7 @@ Run the mutation, not just the suite.
 ## Summary
 
 - Use `#[acton_test]` for async tests; it reports handler panics properly
-- **`ask` is the barrier.** A reply proves the handler ran, and everything queued before it was processed
+- A `mutate_on` query waits for earlier handler futures on the same actor. Concurrent `act_on` replies can arrive out of order.
 - **One ask speaks for one actor.** Fan-out needs one per actor
 - **`mutate_on` awaits its future inline; `act_on` does not**
 - **Broadcasts need `broker.ask(FlushBroadcasts)`** for delivery, then an `ask` on a subscriber for completion

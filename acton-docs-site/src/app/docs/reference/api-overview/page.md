@@ -169,21 +169,25 @@ impl Request for GetCount {
 let count = handle.ask(GetCount).await?;
 ```
 
-Because inboxes are FIFO, a completed `ask` also proves every message sent to that actor beforehand has been processed. Handlers are unchanged: they answer through the reply envelope, and an actor cannot tell an `ask` from a `send`.
+The handler answers through its reply envelope. A `mutate_on` query
+waits for earlier handler futures on that actor. Two `act_on` futures
+can finish out of order.
 
 `ask` always finishes, backed by a 30-second `DEFAULT_ASK_TIMEOUT`. Outcomes come back as `AskError`, which is `#[non_exhaustive]`:
 
 | Variant | Meaning |
 |---|---|
 | `NoReply` | Delivered, but no answer is coming |
-| `TimedOut { after }` | The reply address is still live; the deadline expired |
+| `TimedOut { after }` | The deadline expired during delivery or while waiting for a reply |
 | `Undeliverable` | The inbox was already closed |
 | `Cancelled` | Delivery was abandoned during shutdown |
 | `UnexpectedReply` | The handler answered with a type the request does not declare |
 | `PeerRejected { code, detail }` | *(IPC)* The peer refused before dispatch; a retry is safe |
 | `TransportFailed { detail }` | *(IPC)* The connection failed; whether it was processed is unknown |
 
-**Do not `ask` from inside a `mutate_on` handler.** Mutable handlers are awaited inline on the message loop, so waiting for a reply stops the actor from processing the message that would produce it.
+A `mutate_on` handler can ask an independent peer. Its own actor
+cannot take another message while it waits. Avoid cycles, including
+requests to your own handle.
 
 ### SupervisedChild
 

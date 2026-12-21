@@ -207,13 +207,9 @@ async fn ask_returns_the_reply_the_handler_sent() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The reason `ask` exists. Messages sent before an `ask` are guaranteed processed by
-/// the time it resolves, because the actor's inbox is a FIFO and the reply is sent from
-/// the handler. That is the happens-before the examples currently fake with a sleep.
-///
-/// Deliberately many messages: a single one could be processed in time by luck.
+/// Mutable increments and a mutable query share one FIFO mailbox.
 #[acton_test]
-async fn ask_proves_every_earlier_message_was_processed() -> anyhow::Result<()> {
+async fn a_mutable_query_observes_all_earlier_increments() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let handle = start_counter(&mut runtime, unused_signal()).await;
 
@@ -229,11 +225,42 @@ async fn ask_proves_every_earlier_message_was_processed() -> anyhow::Result<()> 
 
     assert_eq!(
         count.value, 500,
-        "ask must not resolve until everything queued ahead of it has been processed"
+        "the query must observe every increment ahead of it"
     );
 
     runtime.shutdown_all().await?;
     Ok(())
+}
+
+/// Flushing an earlier read-only future must finish dispatching its message
+/// before a mutable query asks the independent recipient for the result.
+#[acton_test(flavor = "current_thread")]
+async fn a_mutable_query_can_ask_a_peer_after_draining_prior_reads() -> anyhow::Result<()> {
+    let mut runtime = ActonApp::launch_async().await;
+    let counter = start_counter(&mut runtime, unused_signal()).await;
+    let recipient = counter.clone();
+    let mut relay = runtime.new_actor::<Counter>();
+    relay.act_on::<Increment>(move |_, _| {
+        let recipient = recipient.clone();
+        Reply::pending(async move {
+            runtime::task::yield_now().await;
+            recipient.send(Increment).await;
+        })
+    });
+    relay.mutate_on::<GetCount>(move |_, ctx| {
+        let reply = ctx.reply_envelope();
+        let counter = counter.clone();
+        Reply::pending(async move {
+            let count = counter.ask_with_timeout(GetCount, PATIENCE).await.unwrap();
+            reply.send(count).await;
+        })
+    });
+
+    let handle = relay.start().await;
+    handle.send(Increment).await;
+    let count = handle.ask_with_timeout(GetCount, PATIENCE).await?;
+    assert_eq!(count.value, 1);
+    runtime.shutdown_all().await
 }
 
 /// A handler that never replies is legal. The caller must be told so, not left waiting.

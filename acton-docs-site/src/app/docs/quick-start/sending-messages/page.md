@@ -118,10 +118,13 @@ Output:
 Received count: 3
 ```
 
-Note that the three `Increment` messages are not waited on, and do not need to be. **Inboxes are FIFO, so a completed `ask` also proves every message sent to that actor beforehand has been processed.**
+Each `Increment` handler runs to completion before the actor takes the
+next message. When it answers the query, it has counted all three.
 
-{% callout type="note" title="This is how you avoid sleeping" %}
-If you find yourself reaching for `runtime::time::sleep` to let messages "finish processing", `ask` the actor instead. A sleep is a guess about scheduling; a reply is a fact.
+{% callout type="note" title="Wait for the result you need" %}
+Read-only handlers can run concurrently. Use a `mutate_on` query to wait
+for earlier handler futures in this mailbox, or have the work itself
+report completion. See [Testing Actors](/docs/building-apps/testing-actors).
 {% /callout %}
 
 ### Understanding the Reply Envelope
@@ -147,7 +150,10 @@ The actor cannot tell an `ask` from a `send`. A handler that returns without rep
 
 ### When the reply envelope is still the right tool
 
-`ask` resolves on the **first** reply, and asking from inside a `mutate_on` handler deadlocks, because a mutable handler is awaited on the actor's own message loop. For those cases, an actor sends the request with `send` and handles the answer as an ordinary message. See [Request-Response](/docs/building-apps/request-response).
+`ask` resolves on the **first** reply. For multiple replies or a caller
+that needs to keep processing messages, send the request with a return
+address and handle each answer as an ordinary message. See
+[Request-Response](/docs/building-apps/request-response).
 
 ### Accessing Message Data
 
@@ -221,7 +227,7 @@ That difference matters when you are reasoning about ordering: a reply from an `
 **Use reply envelopes directly when:**
 - One request produces several replies
 - The responder is answering a peer actor rather than a caller
-- You are inside a `mutate_on` handler, where asking would deadlock
+- The recipient needs your actor to handle another message before it can reply
 
 {% callout title="A Mental Model" %}
 Think of `send` like dropping a letter in a mailbox: you walk away immediately.
@@ -236,7 +242,7 @@ Think of the reply envelope as the self-addressed stamped envelope inside the le
 ## What You've Learned
 
 - **`send`** waits for mailbox space without waiting for the handler
-- **`ask`** sends a request and waits for the reply, which also proves everything sent beforehand was processed
+- **`ask`** sends a request and waits for its first reply
 - **`Request`** names a message's reply type, which is what makes it askable
 - **`envelope.message()`** accesses the message data in a handler
 - **`envelope.reply_envelope()`** creates an envelope addressed back to the sender

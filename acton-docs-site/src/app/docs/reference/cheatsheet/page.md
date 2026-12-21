@@ -72,11 +72,14 @@ let value = handle.ask(GetValue).await?;
 let value = handle.ask_with_timeout(GetValue, Duration::from_millis(250)).await?;
 ```
 
-A completed `ask` also proves everything sent to that actor beforehand was processed, because inboxes are FIFO. **Never `ask` from inside a `mutate_on` handler** — it deadlocks.
+A mutable query waits for preceding handler futures on the same mailbox.
+Read-only futures can finish in any order. A mutable handler that asks
+a peer pauses its mailbox until the call finishes. Avoid self-requests
+and circular waits.
 
 ### Request-Response (Reply Envelope, actor to actor)
 
-For an exchange inside a handler, where asking would deadlock, or when one request produces several replies:
+Use a return address when your actor needs to keep working or expects several replies.
 
 ```rust
 // Requester sends, and handles the answer as an ordinary message
@@ -529,7 +532,7 @@ use acton_reactive::ipc::protocol::{write_envelope, read_response};
 | `actor.create_child(..)` inside a handler | `create_child` is `Idle`-only; use `supervise_deferred(config, blueprint)` from a handler |
 | `#[acton_actor]` + `#[derive(Default)]` + manual `impl Default` | `#[acton_actor(no_default)]` + manual `impl Default` |
 | `runtime.new_actor::<T>().mutate_on::<M>(h).start()` | Configure via `&mut` first, *then* `builder.start().await` |
-| `handle.ask(msg)` inside a `mutate_on` handler | Deadlocks. Send instead, or ask from a task, a test, or `main` |
+| Waiting for your own actor or a peer that needs your actor to reply | The mailbox cannot advance. Read local state or handle a reply in another turn. |
 | `ActorConfig::new(id, Some(parent), broker)?` | `ActorConfig::for_supervised_child(name, parent, broker)?` |
 | `ActorConfig::new(id, None, broker)?` | `ActorConfig::new(id, broker)` — infallible, no parent argument |
 | Storing an `ActorHandle` for a supervised child | Store the `SupervisedChild`; call `current()` at the point of use |

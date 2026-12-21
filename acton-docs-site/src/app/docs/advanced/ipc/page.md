@@ -240,7 +240,9 @@ The rest carry their local meanings. A handler that returns without replying is 
 {% callout type="warning" title="Scope: one actor" %}
 `ask` has no meaning over `broadcast`, remotely or locally, because a broadcast has no single replier. Use subscriptions for that.
 
-The deadlock warning applies unchanged: **do not `ask` from inside a `mutate_on` handler.** Crossing a process boundary does not change it, it only makes the other party harder to see.
+A mutable handler pauses its mailbox while waiting for the remote peer.
+If the peer needs that same mailbox to make progress, handle the reply
+in a later turn to avoid a cycle.
 {% /callout %}
 
 ---

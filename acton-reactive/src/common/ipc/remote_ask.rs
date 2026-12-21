@@ -155,10 +155,9 @@ impl<'client> RemoteActorRef<'client> {
     ///
     /// # Deadlock
     ///
-    /// The local warning against asking from inside a `mutate_on` handler applies here too,
-    /// and for the same reason — a mutable handler is awaited inline on the actor's own
-    /// message loop, so waiting for any reply inside one stops the actor. Crossing a process
-    /// boundary does not change that; it only makes the other party harder to see.
+    /// A `mutate_on` handler pauses its mailbox while it waits, even for
+    /// a peer in another process. The peer must be able to reply without
+    /// another turn on the waiting actor.
     ///
     /// # How this resolves when no reply comes
     ///

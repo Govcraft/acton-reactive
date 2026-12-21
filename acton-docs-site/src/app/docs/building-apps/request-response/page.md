@@ -130,17 +130,24 @@ Output:
 Got: Some("Acton")
 ```
 
-Note what is *not* in that example: no client actor, no response handler, and no sleep. The `Set` is not waited on either, and does not need to be. Inboxes are FIFO, so a completed `ask` also proves every message sent to that actor beforehand has been processed.
+The actor handles `Set` with a mutable handler. It finishes the write
+before it starts the later `Get`, so the reply contains the new value.
 
-{% callout type="note" title="One ask is a barrier for everything before it" %}
-This is the property that replaces most sleeps in test and startup code. If you need to know that a batch of `send`s has been worked through, `ask` the actor anything afterwards and await the reply.
+{% callout type="note" title="Which work has finished?" %}
+Messages enter one mailbox in order. The actor can run multiple `act_on`
+futures concurrently, so their replies can arrive out of order. Use a
+`mutate_on` query to wait for earlier handler futures in the same mailbox.
+Work handed to another actor or a spawned task needs its own acknowledgement.
 {% /callout %}
 
 ---
 
 ## When no answer comes
 
-`ask` always finishes. It holds no reply address of its own while waiting, so the moment the actor lets go of the request the call returns, in microseconds. A 30-second deadline (`DEFAULT_ASK_TIMEOUT`) backstops the cases closure cannot see. Use `ask_with_timeout` for a different bound:
+When the last reply address drops without a response, the caller gets
+`AskError::NoReply`. The 30-second `DEFAULT_ASK_TIMEOUT` covers the whole
+exchange, including waiting for mailbox space. Set a different bound with
+`ask_with_timeout`.
 
 ```rust
 use std::time::Duration;
@@ -157,7 +164,7 @@ match handle.ask_with_timeout(Get { key }, Duration::from_millis(250)).await {
 | Variant | Meaning |
 |---|---|
 | `NoReply` | Delivered, but no answer is coming: the handler returned without replying, or the actor stopped, was restarted, or panicked holding the request |
-| `TimedOut { after }` | The actor still holds a live reply address and has not answered |
+| `TimedOut { after }` | The deadline expired during delivery or while waiting for a reply. An accepted request can still take effect. |
 | `Undeliverable` | The inbox was already closed, so no handler ran |
 | `Cancelled` | Delivery was abandoned during shutdown |
 | `UnexpectedReply` | The handler answered with a type the request does not declare |
@@ -166,27 +173,29 @@ match handle.ask_with_timeout(Get { key }, Duration::from_millis(250)).await {
 
 ---
 
-## Do not ask from inside a mutable handler
+## Avoid circular waits
 
-**`mutate_on` handlers are awaited inline on the actor's message loop.** A handler that waits for a reply stops its own actor from processing anything, including the message that would produce the reply:
+A `mutate_on` handler can ask a second actor that can answer independently.
+While it waits, the caller cannot take its next message. This includes
+the time spent in `Reply::pending`. If the second actor needs the first to
+handle another message before replying, both wait until a deadline expires.
+
+The simplest cycle is asking your own handle.
 
 ```rust
-// Deadlock. The actor cannot process GetCount while this handler is waiting.
+// This handler cannot finish the request it just sent to itself.
 actor.mutate_on::<Refresh>(|actor, _| {
     let handle = actor.handle().clone();
     Reply::pending(async move {
-        let _ = handle.ask(GetCount).await;   // never answers
+        let _ = handle.ask(GetCount).await; // Times out.
     })
 });
 ```
 
-Asking your own handle this way can never succeed, and asking another actor deadlocks as soon as the two wait on each other. The ways out:
-
-- **Send instead of asking**, and let the reply arrive as an ordinary message. The handler already has a reply envelope for exactly this.
-- **Move the exchange off the message loop**, into a spawned task, so the loop stays free.
-- **Ask from outside the actor**, from a task, a test, or `main`.
-
-The deadline turns such a mistake into a prompt `TimedOut` rather than a permanent hang, but it does not fix it.
+Read local state directly. For a longer exchange, send a message with a
+return address, let the handler finish, and handle the result in a later
+turn. A read-only handler can also stall progress if a mutation is waiting
+for the read-only batch to finish.
 
 ---
 
@@ -196,7 +205,7 @@ The deadline turns such a mistake into a prompt `TimedOut` rather than a permane
 
 - **The answer is not ready yet.** A handler can store `envelope.reply_envelope()` in its model and answer later, when the work completes. The caller's `ask` simply waits. This is what makes a result independent of arrival order rather than merely likely.
 - **There are several replies.** `ask` resolves on the first one. A stream of progress messages goes to a peer actor that handles each as an ordinary message.
-- **The exchange is actor-to-actor inside a handler**, where asking would deadlock.
+- **The caller needs to handle more messages while waiting.** Process the response in a separate turn.
 
 Deferred reply, in full:
 

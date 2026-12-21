@@ -339,9 +339,14 @@ impl Request for GetCount {
 }
 ```
 
-Handlers are unchanged: they answer through the reply envelope exactly as before, and an actor cannot tell an `ask` from a `send`. This is purely additive, so nothing forces you to migrate, but it is the fix for most sleeps in test and startup code: **a completed `ask` proves every message sent to that actor beforehand was processed.**
+Existing handlers answer through the same reply envelope. A mutable
+query can replace a sleep in tests that need earlier handler futures on
+that actor to finish. Read-only futures can finish out of order.
 
-**Do not `ask` from inside a `mutate_on` handler.** Mutable handlers are awaited inline on the message loop, so waiting for a reply stops the actor from processing the message that would produce it. The 30-second default deadline turns that mistake into a prompt `AskError::TimedOut` rather than a hang.
+An actor awaiting a reply inside `mutate_on` cannot handle another
+message until that wait ends. Ask an independent peer or arrange to
+receive the response in a later turn. A self-request or circular wait
+can exhaust the 30-second default deadline.
 
 `IpcClient::actor` gives the same call across a process boundary, with the added bounds a wire form requires:
 

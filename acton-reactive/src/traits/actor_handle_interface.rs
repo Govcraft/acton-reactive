@@ -122,79 +122,46 @@ pub trait ActorHandleInterface: Send + Sync + Debug + Clone + 'static {
 
     /// Sends a request and waits for the actor's reply.
     ///
-    /// This is the counterpart to [`send`](Self::send), which is fire-and-forget and
-    /// tells you nothing about whether the message was processed. `ask` resolves only
-    /// once the actor has answered, so it establishes the happens-before that
-    /// `send`-then-continue does not:
+    /// [`send`](Self::send) waits for mailbox space. A successful `ask`
+    /// returns the first reply of the type declared by [`Request`].
     ///
     /// ```ignore
     /// let count = handle.ask(GetCount).await?;
     /// ```
     ///
-    /// Reach for it wherever code would otherwise sleep and hope. Because an actor
-    /// processes its inbox in order, a completed `ask` also proves every message you
-    /// sent that actor beforehand has been processed.
-    ///
-    /// The message must implement [`Request`], which names the reply type. The handler
-    /// answers through its reply envelope exactly as it always has; `ask` places no new
-    /// obligation on the handler side, and an actor cannot tell an `ask` from a `send`.
+    /// The handler sends the response through its reply envelope. Use a
+    /// `mutate_on` query to wait for earlier handler futures in that mailbox.
+    /// Concurrent `act_on` futures can reply out of order. Detached work and
+    /// messages sent to other actors need their own acknowledgements.
     ///
     /// # Deadlock
     ///
-    /// **Do not `ask` from inside a mutable (`mutate_on`) handler.** Mutable handlers
-    /// are awaited inline on the actor's message loop, so a handler that waits for a
-    /// reply stops its own actor from processing anything — including the very message
-    /// that would produce the reply. Asking your *own* handle this way can never
-    /// succeed, and asking another actor deadlocks as soon as the two wait on each
-    /// other.
-    ///
-    /// This mirrors the restriction on
-    /// [`supervise_with`](crate::common::ActorHandle::supervise_with), and the ways out
-    /// are the same shape:
-    ///
-    /// * Send instead of asking, and let the reply arrive as an ordinary message — the
-    ///   handler is already given a reply envelope for exactly this.
-    /// * Move the exchange off the message loop: clone the handle into a
-    ///   `Reply::pending(async move { .. })` future, or a spawned task, so the loop is
-    ///   free to keep processing.
-    /// * Ask from outside the actor — from a task, a test, or `main`.
-    ///
-    /// A caller that deadlocks anyway is released by the deadline rather than stuck
-    /// forever, and gets [`AskError::TimedOut`] to say so.
+    /// A mutable handler waits inline, including inside `Reply::pending`.
+    /// It can ask an independent peer, but cannot take the next message
+    /// until the call returns. A request to its own handle or to a peer
+    /// waiting on that same mailbox can time out. Handle the reply in
+    /// another turn when the caller must continue processing messages.
     ///
     /// # How this resolves when no reply comes
     ///
-    /// `ask` always finishes. Two mechanisms cover different cases:
-    ///
-    /// * It holds no reply address of its own while waiting, so the moment the actor
-    ///   lets go of the request — returning without replying, stopping, panicking, or
-    ///   being restarted — the reply channel closes and the call returns
-    ///   [`AskError::NoReply`], in microseconds and naming the situation.
-    /// * [`DEFAULT_ASK_TIMEOUT`] backstops the cases that closure cannot see, where the
-    ///   reply address is still alive but no answer is coming: a wedged actor, a
-    ///   forgotten reply envelope, a self-inflicted deadlock.
-    ///
-    /// Use [`ask_with_timeout`](Self::ask_with_timeout) for a different bound.
+    /// Dropping the last reply address without sending a response yields
+    /// [`AskError::NoReply`]. [`DEFAULT_ASK_TIMEOUT`] covers mailbox admission
+    /// and the wait for a reply. Use [`ask_with_timeout`](Self::ask_with_timeout)
+    /// to set a different bound. A timeout can leave an accepted request
+    /// running.
     ///
     /// # Scope
     ///
-    /// **One actor, in-process.**
-    ///
-    /// * *Not the broker.* [`broadcast`](crate::traits::Broadcaster::broadcast) has no
-    ///   single replier — zero or many subscribers may answer — so request/reply has no
-    ///   meaning over it. `ask` addresses the actor this handle names, and nothing else.
-    /// * *Not across a process boundary.* This `ask` routes its reply through an
-    ///   in-process channel, so it addresses only actors in this process. To ask an actor
-    ///   in another one, name it with `IpcClient::actor` (the `ipc` feature) and `ask`
-    ///   that — the same call, with the added bounds a wire form requires, so a message
-    ///   that cannot travel is a compile error rather than a call that appears to work.
+    /// This handle addresses one local actor. Use `IpcClient::actor` for
+    /// a Unix socket peer (`ipc`) or an exported remote actor handle for a
+    /// network peer (`distributed`). A broadcast has no single replier.
     ///
     /// # Errors
     ///
     /// * [`AskError::Undeliverable`] — the actor's inbox was already closed.
     /// * [`AskError::Cancelled`] — delivery was abandoned during shutdown.
     /// * [`AskError::NoReply`] — delivered, but no reply will arrive.
-    /// * [`AskError::TimedOut`] — the deadline expired with the reply outstanding.
+    /// * [`AskError::TimedOut`] indicates a deadline during delivery or the wait for a reply.
     /// * [`AskError::UnexpectedReply`] — the handler replied with a different type.
     ///
     /// [`Request`]: crate::traits::Request

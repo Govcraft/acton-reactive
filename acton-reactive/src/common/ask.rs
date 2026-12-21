@@ -54,17 +54,11 @@
 //! Keeping a second sender alive across the await would silently defeat this, which is
 //! what [`exchange`]'s explicit `drop` is there to prevent.
 //!
-//! **A deadline — the backstop.** Closure cannot help when the reply address is still
-//! alive but no reply is coming anyway: an actor wedged in a handler that never
-//! returns, a handler that stores its reply envelope and then forgets it, or a caller
-//! that deadlocked itself by asking from inside a mutable handler (see the `# Deadlock`
-//! section on [`ask`]). Those hold a live sender indefinitely, so only a clock ends
-//! them. [`DEFAULT_ASK_TIMEOUT`] bounds every `ask`, matching `IpcClient::request`,
-//! which pairs a default deadline with an explicit `_with_timeout` variant.
-//!
-//! The layering matters: the deadline is a backstop, not the primary mechanism. An
-//! `ask` that fails for one of the ordinary reasons above returns promptly and says
-//! which one, instead of stalling until a timer expires.
+//! **The deadline covers delivery and response.** Mailbox admission can
+//! stall while a queue is full. Once admitted, the handler might keep the
+//! reply address alive or wait on its own mailbox. [`DEFAULT_ASK_TIMEOUT`]
+//! bounds both phases together. Dropping the last reply address wakes
+//! a waiting caller immediately.
 //!
 //! [`ask`]: crate::traits::ActorHandleInterface::ask
 
@@ -88,12 +82,9 @@ const REPLY_CHANNEL_CAPACITY: usize = 1;
 /// Thirty seconds, matching the IPC client's own default request timeout, so that a
 /// local and a remote request behave alike rather than needing two mental models.
 ///
-/// This is a backstop for the cases channel closure cannot detect — a wedged actor, a
-/// forgotten reply envelope, a self-inflicted deadlock — not the ordinary path. A
-/// request whose reply address is dropped fails in microseconds with a specific error
-/// and never waits for this deadline. Use
-/// [`ask_with_timeout`](crate::traits::ActorHandleInterface::ask_with_timeout) where a
-/// different bound is wanted.
+/// This includes mailbox admission and the wait for the reply. Set a
+/// different bound with
+/// [`ask_with_timeout`](crate::traits::ActorHandleInterface::ask_with_timeout).
 pub const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why an [`ask`](crate::traits::ActorHandleInterface::ask) did not produce a reply.
@@ -134,17 +125,11 @@ pub enum AskError {
     /// What they share is the only thing a caller can act on: no answer is coming.
     NoReply,
 
-    /// The deadline expired with the reply still outstanding.
+    /// The deadline expired during delivery or while waiting for a reply.
     ///
-    /// Distinct from [`NoReply`](Self::NoReply), and the distinction is worth acting
-    /// on: `NoReply` means the actor demonstrably let go of the request, while this
-    /// means it still holds a live reply address and simply has not answered. Causes
-    /// are an actor wedged in a handler that never returns, a handler that stored its
-    /// reply envelope and never used it, or a caller that deadlocked itself by asking
-    /// from inside a mutable handler.
-    ///
-    /// The request may still be processed after this is returned; nothing is rolled
-    /// back.
+    /// A full mailbox can delay admission. After admission the actor can
+    /// still process the request, even after the caller stops waiting.
+    /// Retrying a state change requires a way to recognize duplicates.
     TimedOut {
         /// How long the caller waited before giving up.
         after: Duration,
