@@ -73,6 +73,39 @@ fn two_workers_can_poll_independent_tasks_simultaneously() {
 }
 
 #[test]
+fn repeated_bursts_use_all_workers_and_resume_yielding_jobs() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+    let (started, arrivals) = std::sync::mpsc::channel();
+    for _ in 0..16 {
+        let mut jobs = Vec::new();
+        for _ in 0..4 {
+            let (release, gate) = std::sync::mpsc::channel();
+            let signal = started.clone();
+            let job = rt.spawn(async move {
+                task::yield_now().await;
+                signal.send(thread::current().id()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+                task::yield_now().await;
+            });
+            jobs.push((release, job));
+        }
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let worker = arrivals.recv_timeout(LIMIT).unwrap();
+            assert!(!workers.contains(&worker));
+            workers.push(worker);
+        }
+        for (release, job) in jobs {
+            release.send(()).unwrap();
+            assert_eq!(rt.block_on(timeout(LIMIT, job)), Ok(Ok(())));
+        }
+    }
+}
+
+#[test]
 fn remote_spawns_wake_a_parked_current_thread_driver() {
     let rt = local();
     let (tx, rx) = mpsc::channel(1);

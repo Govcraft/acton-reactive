@@ -87,7 +87,7 @@ impl Builder {
     /// Starts the workers. Failure stops any threads already created.
     pub fn build(self) -> io::Result<Runtime> {
         let mut runtime = Runtime {
-            handle: Handle(Arc::default()),
+            handle: Handle(Arc::new(Pool::new(self.workers))),
             threads: Vec::new(),
             context: self.context,
         };
@@ -99,7 +99,7 @@ impl Builder {
                 .spawn(move || {
                     let _scope = handle.enter();
                     let _guard = context.as_ref().map(|c| c.enter());
-                    handle.0.worker();
+                    handle.0.worker(index);
                 })?;
             runtime.threads.push(thread);
         }

@@ -70,6 +70,10 @@ struct Queue {
     tasks: HashMap<Key, Entry>,
     stopped: bool,
     driver: Option<Thread>,
+    // Tasks stay FIFO. The most recently parked thread is most likely
+    // to still have a short wake latency and the relevant data in cache.
+    sleepers: Vec<usize>,
+    idle: Box<[bool]>,
 }
 
 impl Queue {
@@ -85,22 +89,35 @@ impl Queue {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Pool {
     queue: Mutex<Queue>,
-    work: Condvar,
+    work: Box<[Condvar]>,
 }
 
 impl Pool {
+    pub(super) fn new(workers: usize) -> Self {
+        Self {
+            queue: Mutex::new(Queue {
+                sleepers: Vec::with_capacity(workers),
+                idle: vec![false; workers].into_boxed_slice(),
+                ..Queue::default()
+            }),
+            work: (0..workers).map(|_| Condvar::new()).collect(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn notify(&self, driver: Option<Thread>) {
-        if let Some(thread) = driver {
-            thread.unpark();
-        } else {
-            self.work.notify_one();
+    fn notify(&self, mut queue: MutexGuard<'_, Queue>) {
+        if let Some(worker) = queue.sleepers.pop() {
+            queue.idle[worker] = false;
+            drop(queue);
+            self.work[worker].notify_one();
+        } else if let Some(driver) = queue.driver.clone() {
+            drop(queue);
+            driver.unpark();
         }
     }
 
@@ -137,9 +154,7 @@ impl Pool {
                 },
             );
             queue.ready.push_back(key);
-            let driver = queue.driver.clone();
-            drop(queue);
-            self.notify(driver);
+            self.notify(queue);
         }
         handle
     }
@@ -156,9 +171,7 @@ impl Pool {
         entry.ready = true;
         if entry.job.is_some() {
             queue.ready.push_back(key);
-            let driver = queue.driver.clone();
-            drop(queue);
-            self.notify(driver);
+            self.notify(queue);
         }
     }
 
@@ -178,9 +191,11 @@ impl Pool {
                 entry.job = Some(turn.job);
                 if entry.ready {
                     queue.ready.push_back(turn.key);
-                    let driver = queue.driver.clone();
-                    drop(queue);
-                    self.notify(driver);
+                    // This worker is returning to the queue. There is no
+                    // parallel work to offer if this is the only ready job.
+                    if queue.ready.len() > 1 {
+                        self.notify(queue);
+                    }
                 }
                 return;
             }
@@ -203,12 +218,19 @@ impl Pool {
         })
     }
 
-    pub(super) fn worker(&self) {
+    pub(super) fn worker(&self, index: usize) {
         loop {
-            let mut queue = self
-                .work
-                .wait_while(self.lock(), |q| !q.stopped && q.ready.is_empty())
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut queue = self.lock();
+            // The idle flag and the stack change under the same lock.
+            // A selected worker may lose the job to a busy peer. In that
+            // case it registers afresh on the next trip around the loop.
+            if queue.ready.is_empty() && !queue.stopped {
+                queue.sleepers.push(index);
+                queue.idle[index] = true;
+                queue = self.work[index]
+                    .wait_while(queue, |q| !q.stopped && q.idle[index])
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
             if queue.stopped {
                 return;
             }
@@ -226,7 +248,9 @@ impl Pool {
         queue.ready.clear();
         let tasks = core::mem::take(&mut queue.tasks);
         drop(queue);
-        self.work.notify_all();
+        for waiter in &self.work {
+            waiter.notify_all();
+        }
         for entry in tasks.into_values() {
             if let Some(job) = entry.job {
                 job.finish(Err(JoinError::Cancelled));
