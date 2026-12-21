@@ -61,17 +61,24 @@ def expect(port, token):
 
 @contextmanager
 def gateway(args, address, key):
+    command = [args.gateway, str(address), args.readings]
+    if args.control:
+        command.extend(["--control", *args.control])
     with subprocess.Popen(
-        [args.gateway, str(address), args.readings],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     ) as host:
         try:
             host.stdin.write(key)
             host.stdin.close()
-            match = re.fullmatch(rb"READY ([0-9]{1,5})\n", host.stdout.readline())
-            if not match:
+            match = re.fullmatch(
+                rb"READY ([0-9]{1,5})(?: ([0-9a-f.:\[\]]+))?\n", host.stdout.readline()
+            )
+            if not match or bool(args.control) != bool(match[2]):
                 raise RuntimeError("Gateway startup failed")
+            if args.control:
+                print(f"CONTROL {match[2].decode('ascii')}", flush=True)
             yield host, int(match[1])
         finally:
             if host.poll() is None:
@@ -151,6 +158,12 @@ def main():
     parser.add_argument("--interface", required=True)
     parser.add_argument("--gateway", required=True)
     parser.add_argument("--readings", required=True)
+    parser.add_argument(
+        "--control",
+        nargs=2,
+        metavar=("BIND", "DIRECTORY"),
+        help="Wait for an authenticated Acton controller to set the threshold",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     uid, address = connection(args.interface)
