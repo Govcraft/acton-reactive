@@ -5,6 +5,11 @@
 //!
 //! A target that cannot start threads has no timer thread. There the
 //! thread driving the runtime fires the alarms that are due.
+//!
+//! [`Instant`] is the standard library's. The one exception is a
+//! `wasm32-unknown-unknown` build with the `web` feature, where the
+//! standard clock does not exist and JavaScript's `performance.now()`
+//! is read instead.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -12,8 +17,12 @@ use core::task::{Context, Poll, Waker};
 use pin_project_lite::pin_project;
 use std::collections::BTreeMap;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
+#[cfg(not(all(feature = "web", target_family = "wasm", target_os = "unknown")))]
 pub use std::time::{Duration, Instant};
+// The standard clock panics in a module hosted by JavaScript.
 use std::{fmt, thread};
+#[cfg(all(feature = "web", target_family = "wasm", target_os = "unknown"))]
+pub use web_time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Alarm(Instant, u64);

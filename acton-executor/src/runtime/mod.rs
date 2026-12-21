@@ -16,7 +16,6 @@ use core::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::task::{Wake, Waker};
-use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
 pub mod mpsc;
@@ -28,6 +27,7 @@ mod tracker;
 
 use pool::Pool;
 use task::JoinHandle;
+use time::{Duration, Instant};
 
 /// Whether this target can start threads. A WebAssembly module cannot
 /// unless it is built for a threaded WASI target.
