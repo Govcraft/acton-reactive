@@ -1,11 +1,11 @@
-.PHONY: publish-all publish-test publish-macro publish-reactive publish-force prepare-release check-scheduler
+.PHONY: publish-all publish-test publish-macro publish-reactive publish-force prepare-release check-scheduler check-distributed
 
 # Check if a directory has changes since the last commit or tag
 has_changes = $(shell git diff --quiet HEAD -- $(1) || echo "changed")
 
 # Cargo resolves versioned paths such as acton-executor in the packaged
 # manifests. Verify the whole workspace without rewriting the source files.
-prepare-release: check-scheduler
+prepare-release: check-scheduler check-distributed
 	cargo package --workspace --locked --allow-dirty
 
 # Verify both native schedulers and a separate, single-dependency application.
@@ -17,8 +17,16 @@ check-scheduler:
 	cargo nextest run --locked -p acton-reactive --test runtime_ownership_tests
 	cargo run --locked -p acton-core --no-default-features --example standalone
 
+# Verify the independent policies as well as the combined transport.
+check-distributed:
+	cargo nextest run --locked -p acton-consensus
+	cargo clippy --locked -p acton-reactive --no-default-features --features ordered --all-targets -- -D warnings
+	cargo clippy --locked -p acton-reactive --no-default-features --features crdt --all-targets -- -D warnings
+	cargo nextest run --locked -p acton-reactive --no-default-features --features durable,portable \
+		--lib --test distributed_tests --test device_gateway_tests --test durable_tests --test merge_tests
+
 # Command to check, bump, and publish acton-test if there are changes
-publish-test: check-scheduler
+publish-test: check-scheduler check-distributed
 	@if [ "$(call has_changes, acton_test)" = "changed" ]; then \
 		echo "Changes detected in acton-test, publishing..."; \
 		cd acton_test && cargo release beta --dependent-version upgrade --no-push --quiet; \

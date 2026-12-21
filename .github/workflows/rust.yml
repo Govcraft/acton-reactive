@@ -30,7 +30,12 @@ jobs:
         cargo nextest run --workspace --locked --all-features --run-ignored all
         cargo nextest run --locked -p acton-reactive --features ipc
         cargo nextest run --locked -p acton-reactive --no-default-features
+        RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps --all-features
         cargo test --doc --workspace --locked --all-features
+    - name: Verify authenticated delivery, quorum recovery and offline merges
+      env:
+        ACTON_SIMULATION_SEEDS: 64
+      run: make check-distributed
 
   windows:
 
@@ -45,6 +50,8 @@ jobs:
         tool: cargo-nextest
     - name: Run tests
       run: cargo nextest run --workspace --locked
+    - name: Check the network and device gateways
+      run: cargo nextest run --locked -p acton-reactive --no-default-features --features durable,portable --lib --test distributed_tests --test device_gateway_tests
     - name: Check no default features
       run: cargo check --locked -p acton-reactive --no-default-features --all-targets
 
@@ -71,7 +78,7 @@ jobs:
           cargo nextest run --locked -p acton-core --no-default-features --features "$features"
         done
         cargo nextest run --locked -p acton-reactive --features portable --test portable_tests
-        cargo nextest run --locked -p acton-core --no-default-features --example addressed
+        cargo nextest run --locked -p acton-core --no-default-features --example addressed --example device_link
         cargo run --locked -p acton-embassy --example temperature_embassy
         cargo run --locked -p acton-tokio --example temperature_tokio
     - name: Check the core and embedded mailbox without std
@@ -89,7 +96,7 @@ jobs:
         sudo apt-get update -qq
         sudo apt-get install --no-install-recommends -y qemu-system-arm
         export RUSTFLAGS="-L $PWD/acton-executor/examples/mps2-an386 -C link-arg=-Tlink.x"
-        for example in standalone addressed; do
+        for example in standalone addressed device_link; do
           cargo build --locked --release --no-default-features -p acton-core --example "$example" --target thumbv7em-none-eabi
           timeout 15s qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
             -kernel "target/thumbv7em-none-eabi/release/examples/$example"
@@ -116,10 +123,15 @@ jobs:
         RUSTFLAGS: -C target-cpu=atmega328p -C panic=abort
       run: |
         sudo apt-get update -qq
-        sudo apt-get install --no-install-recommends -y gcc-avr avr-libc simavr
+        sudo apt-get install --no-install-recommends -y gcc-avr avr-libc simavr libsimavr-dev libelf-dev
         rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-src
         cargo +nightly-2026-08-21 build -Zbuild-std=core --locked --release --target avr-none \
-          -p acton-core --no-default-features --example standalone --example addressed
+          -p acton-core --no-default-features --example standalone --example addressed --example device_link
+    - name: Exchange typed requests and replies over simulated USART
+      run: |
+        cc -O2 -Wall -Wextra -Werror acton-core/examples/device_link/simavr.c \
+          -I/usr/include/simavr -lsimavr -o "$RUNNER_TEMP/device-link-check"
+        timeout 15s "$RUNNER_TEMP/device-link-check" target/avr-none/release/examples/device_link.elf
     - name: Check the simulated serial report
       run: |
         for example in standalone addressed; do
