@@ -51,15 +51,25 @@ jobs:
       run: |
         cargo nextest run --locked -p acton-executor --no-default-features
         cargo nextest run --locked -p acton-executor --all-features
+    - name: Exercise typed actors and the managed actor gateway
+      run: |
+        for features in "" alloc tokio alloc,tokio; do
+          cargo nextest run --locked -p acton-core --no-default-features --features "$features"
+        done
+        cargo nextest run --locked -p acton-reactive --features portable --test portable_tests
+        cargo run --locked -p acton-core --example temperature
+        cargo run --locked -p acton-core --example temperature --features tokio
     - name: Check the core and embedded mailbox without std
       run: |
-        rustup target add wasm32v1-none riscv32imac-unknown-none-elf thumbv7em-none-eabi
-        cargo check --locked -p acton-executor --lib --no-default-features --target wasm32v1-none
+        rustup target add wasm32v1-none riscv32imac-unknown-none-elf thumbv6m-none-eabi thumbv7em-none-eabi
+        for target in wasm32v1-none riscv32imac-unknown-none-elf thumbv6m-none-eabi thumbv7em-none-eabi; do
+          cargo check --locked -p acton-core -p acton-executor --lib --no-default-features --target "$target"
+          cargo check --locked -p acton-core --lib --features alloc --target "$target"
+        done
         for target in riscv32imac-unknown-none-elf thumbv7em-none-eabi; do
-          cargo check --locked -p acton-executor --lib --no-default-features --target "$target"
           cargo check --locked -p acton-executor --lib --no-default-features --features embassy-sync --target "$target"
         done
-    - name: Run the Embassy counter on an emulated Cortex-M4
+    - name: Run both Embassy examples on an emulated Cortex-M4
       run: |
         sudo apt-get update -qq
         sudo apt-get install --no-install-recommends -y qemu-system-arm
@@ -67,3 +77,36 @@ jobs:
         cargo build --locked -p acton-executor --example embassy --features embassy-sync --target thumbv7em-none-eabi
         timeout 15s qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
           -kernel target/thumbv7em-none-eabi/debug/examples/embassy
+        cargo build --locked --release -p acton-core --example temperature --target thumbv7em-none-eabi
+        timeout 15s qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
+          -kernel target/thumbv7em-none-eabi/release/examples/temperature
+
+  avr:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - name: Build the ATmega328P firmware
+      env:
+        CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+        CARGO_PROFILE_RELEASE_LTO: fat
+        CARGO_PROFILE_RELEASE_STRIP: none
+        RUSTFLAGS: -C target-cpu=atmega328p -C panic=abort
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install --no-install-recommends -y gcc-avr avr-libc simavr
+        rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-src
+        cargo +nightly-2026-08-21 build -Zbuild-std=core --locked --release --target avr-none \
+          -p acton-core --no-default-features --example temperature
+    - name: Check the simulated serial report
+      run: |
+        elf=target/avr-none/release/examples/temperature.elf
+        avr-size -C --mcu=atmega328p "$elf"
+        # The firmware idles after reporting. Require the successful report even on timeout.
+        sim_status=0
+        timeout 5s simavr -m atmega328p -f 16000000 "$elf" > serial.log 2>&1 || sim_status=$?
+        cat serial.log
+        test "$sim_status" -eq 0 || test "$sim_status" -eq 124
+        grep -F 'Acton OK: 6 samples, 2 alarms, peak 34 C' serial.log
