@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeMap,
     io,
-    net::{TcpListener, TcpStream},
+    net::{IpAddr, TcpListener, TcpStream},
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
     time::Duration,
@@ -21,7 +21,7 @@ use futures_util::{
 use super::{
     export::{valid_name, Invocation, Response},
     identity::Socket,
-    node::{Seed, Shared},
+    node::Shared,
     wire::{self, Frame, Packet, MAX_IN_FLIGHT, MAX_WAIT},
     DeliveryError, PeerId,
 };
@@ -77,16 +77,18 @@ async fn authenticate<T>(
     .await
 }
 
-pub(super) async fn dial(node: Arc<Shared>, peer: PeerId, seed: Seed) {
+pub(super) async fn dial(node: Arc<Shared>, peer: PeerId) {
     let mut backoff = RETRY;
     loop {
-        {
+        let seed = loop {
             let changed = node.changed.listen();
-            if node.connected(peer) {
-                changed.await;
-                continue;
+            if !node.connected(peer) {
+                if let Some(seed) = node.endpoint(peer) {
+                    break seed;
+                }
             }
-        }
+            changed.await;
+        };
         let connected = authenticate(&node, async {
             let stream = Async::<TcpStream>::connect(seed.address).await?;
             stream.get_ref().set_nodelay(true)?;
@@ -228,6 +230,7 @@ impl Drop for Ticket<'_> {
 struct Link<'a> {
     node: &'a Shared,
     peer: PeerId,
+    remote: IpAddr,
     session: Arc<Session>,
 }
 
@@ -239,12 +242,16 @@ impl Drop for Link<'_> {
 }
 
 async fn run(node: &Shared, peer: PeerId, socket: Socket, outbound: bool) {
+    let Ok(remote) = socket.get_ref().0.get_ref().peer_addr() else {
+        return;
+    };
     let (session, output) = Session::new();
     if !node.attach(peer, session.clone(), outbound) {
         return;
     }
     let link = Link {
         node,
+        remote: remote.ip(),
         peer,
         session,
     };
@@ -261,7 +268,7 @@ async fn run(node: &Shared, peer: PeerId, socket: Socket, outbound: bool) {
 
 impl Link<'_> {
     fn directory(&self) -> Result<Packet, DeliveryError> {
-        Packet::encode(&Frame::Directory(self.node.advertise(self.peer)))
+        Packet::encode(&self.node.directory(self.peer))
     }
 
     async fn write(
@@ -306,6 +313,15 @@ impl Link<'_> {
             };
             match frame {
                 Frame::Directory(offers) => self.node.discover(self.peer, &self.session, offers)?,
+                Frame::Introductions {
+                    offers,
+                    port,
+                    peers,
+                } => {
+                    self.node.discover(self.peer, &self.session, offers)?;
+                    self.node
+                        .introduced(self.peer, &self.session, self.remote, port, peers)?;
+                }
                 Frame::Answer { id, result } => self.session.finish(id, result)?,
                 Frame::Call {
                     id,

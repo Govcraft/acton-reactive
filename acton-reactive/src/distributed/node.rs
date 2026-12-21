@@ -1,7 +1,9 @@
 //! Runtime ownership, routing and authorized actor advertisements.
 
+mod discovery;
+
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     future::Future,
     io,
@@ -34,13 +36,15 @@ pub(super) struct Seed {
     pub name: ServerName<'static>,
 }
 
-/// The trust set is fixed for the lifetime of a node. Use an explicit
-/// seed on at least one end of each desired link.
+/// Trust is fixed for a node's lifetime. Dial configured seeds or discover
+/// endpoints for specific peer identities through a trusted introducer.
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
     bind: SocketAddr,
     pub(super) identity: Identity,
     pub(super) peers: BTreeMap<PeerId, Option<Seed>>,
+    follow: BTreeMap<PeerId, ServerName<'static>>,
+    contacts: BTreeSet<PeerId>,
     pub(super) clock: Arc<dyn Clock>,
 }
 
@@ -52,6 +56,8 @@ impl NodeConfig {
             bind,
             identity,
             peers: BTreeMap::new(),
+            follow: BTreeMap::new(),
+            contacts: BTreeSet::new(),
             clock: Arc::new(SystemClock),
         }
     }
@@ -133,6 +139,7 @@ impl ActorRuntime {
                 "a node cannot peer with itself",
             ));
         }
+        config.check_discovery()?;
         let listener = Async::<TcpListener>::bind(config.bind)?;
         let address = listener.get_ref().local_addr()?;
         let shared = Arc::new(Shared {
@@ -151,8 +158,8 @@ impl ActorRuntime {
         self.0.nodes.add(&shared)?;
         shared.spawn(session::listen(shared.clone(), listener));
         for (&peer, seed) in &shared.config.peers {
-            if let Some(seed) = seed {
-                shared.spawn(session::dial(shared.clone(), peer, seed.clone()));
+            if seed.is_some() || shared.config.follow.contains_key(&peer) {
+                shared.spawn(session::dial(shared.clone(), peer));
             }
         }
         Ok(Node(Arc::new(Owner(shared))))
@@ -330,6 +337,7 @@ struct Active {
     connection: Arc<Session>,
     preferred: bool,
     offers: BTreeMap<String, String>,
+    listener: Option<SocketAddr>,
 }
 
 struct Slot {
@@ -341,6 +349,7 @@ struct Slot {
 struct State {
     exports: BTreeMap<String, Slot>,
     connected: BTreeMap<PeerId, Active>,
+    hints: BTreeMap<PeerId, SocketAddr>,
 }
 
 pub(super) struct Shared {
@@ -437,6 +446,7 @@ impl Shared {
                     connection,
                     preferred,
                     offers: BTreeMap::new(),
+                    listener: None,
                 },
             )
         };
@@ -456,7 +466,7 @@ impl Shared {
         {
             state.connected.remove(&peer);
             drop(state);
-            self.changed.notify(usize::MAX);
+            self.catalogue_changed();
         }
     }
 

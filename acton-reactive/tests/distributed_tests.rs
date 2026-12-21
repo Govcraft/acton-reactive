@@ -536,3 +536,81 @@ async fn local_exports_require_explicit_grants_and_observe_ordinary_limits() -> 
     assert_eq!(local.peer(), Err(DeliveryError::NoRoute));
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn one_rendezvous_node_introduces_two_workers_without_relaying_actor_traffic(
+) -> anyhow::Result<()> {
+    let [hub, a, b, outsider] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let directory = app.start_node(
+        NodeConfig::new(loopback(), hub)
+            .introduce(a.id())
+            .introduce(b.id())
+            .introduce(outsider.id()),
+    )?;
+    let via = |identity| {
+        NodeConfig::new(loopback(), identity)
+            .seed(directory.id(), directory.local_addr(), name())
+            .introduce(directory.id())
+    };
+    let left = app.start_node(via(a).discover(b.id(), name()))?;
+    let right = app.start_node(via(b).allow(left.id()))?;
+    let stranger = app.start_node(via(outsider).allow(left.id()))?;
+    stranger.wait_connected(directory.id(), WAIT).await?;
+    left.wait_connected(right.id(), WAIT).await?;
+    let remote = left.actor(&uri());
+    right.export(
+        Export::actor(&uri(), start_counter(&mut app).await)
+            .allow(left.id())
+            .message::<Increment>()?
+            .request::<Read>()?,
+    )?;
+    assert_eq!(remote.wait_available(WAIT).await?, right.id());
+    assert_eq!(directory.actor(&uri()).peer(), Err(DeliveryError::NoRoute));
+    assert_eq!(stranger.peers(), [directory.id()]);
+    assert!(!left.peers().contains(&stranger.id()));
+    directory.shutdown().await;
+    remote.send(Increment(42)).await?;
+    assert_eq!(remote.ask(Read).await?, 42);
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn introductions_follow_a_restarted_peer_on_a_new_port() -> anyhow::Result<()> {
+    let [hub, a, b] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let directory = app.start_node(
+        NodeConfig::new(loopback(), hub)
+            .introduce(a.id())
+            .introduce(b.id()),
+    )?;
+    let via = |identity| {
+        NodeConfig::new(loopback(), identity)
+            .seed(directory.id(), directory.local_addr(), name())
+            .introduce(directory.id())
+    };
+    let client = app.start_node(via(a).discover(b.id(), name()))?;
+    let old = app.start_node(via(b.clone()).allow(client.id()))?;
+    client.wait_connected(old.id(), WAIT).await?;
+    let address = old.local_addr();
+    let reserved = TcpListener::bind(loopback())?;
+    let replacement = reserved.local_addr()?;
+    old.shutdown().await;
+    drop(reserved);
+    let next = app.start_node(
+        NodeConfig::new(replacement, b.clone())
+            .seed(directory.id(), directory.local_addr(), name())
+            .introduce(directory.id())
+            .allow(client.id()),
+    )?;
+    assert_ne!(next.local_addr(), address);
+    let remote = client.actor(&uri());
+    next.export(
+        Export::actor(&uri(), start_counter(&mut app).await)
+            .allow(client.id())
+            .request::<Read>()?,
+    )?;
+    assert_eq!(remote.wait_available(WAIT).await?, b.id());
+    assert_eq!(remote.ask(Read).await?, 0);
+    app.shutdown_all().await
+}

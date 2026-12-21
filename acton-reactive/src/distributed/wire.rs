@@ -1,13 +1,13 @@
 //! Length-delimited frames carried only over a mutually authenticated link.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, net::SocketAddr, time::Duration};
 
 use futures_util::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt};
 use serde::{Deserialize, Serialize};
 
 use super::{
     export::{Invocation, Response},
-    DeliveryError,
+    DeliveryError, PeerId,
 };
 use crate::prelude::Clock;
 
@@ -27,6 +27,11 @@ pub(super) struct Offer {
 #[serde(deny_unknown_fields)]
 pub(super) enum Frame {
     Directory(Vec<Offer>),
+    Introductions {
+        offers: Vec<Offer>,
+        port: u16,
+        peers: Vec<(PeerId, SocketAddr)>,
+    },
     Call {
         id: u64,
         timeout_ms: u64,
