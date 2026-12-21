@@ -125,6 +125,8 @@ If you want a panicking handler to bring the actor down instead — or you've me
 acton-reactive = { version = "11", default-features = false }
 ```
 
+A WebAssembly module is the exception. Its targets abort on a panic, so `catch_unwind` cannot catch one and a panicking handler stops the whole module.
+
 For *expected* failures, don't rely on panics at all. Use `try_mutate_on` / `try_act_on` with a real error type and register an `on_error` handler:
 
 ```rust
@@ -139,6 +141,14 @@ builder
 ```
 
 ---
+
+### A WASI module panics with "no ready task and no armed timer"
+
+A module on `wasm32-wasip1` has one thread. `block_on` found nothing to
+poll and no deadline to wait for, so no later event could wake it. Look
+for the future that is still pending. It is usually a reply that no actor
+sends, or a channel whose sender is still alive but idle. Bound the wait
+with `runtime::time::timeout` to get an error you can handle.
 
 ### Actor stops unexpectedly
 

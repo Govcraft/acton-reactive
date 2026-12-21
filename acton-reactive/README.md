@@ -50,6 +50,12 @@ shows typed requests, timers, supervision and shutdown in one application.
   by agent URI. With `ordered`, register durable delivery to recover
   committed replies across primary and gateway changes.
 
+Managed actors also run in a WebAssembly module built for `wasm32-wasip1`,
+with the default features or `portable`. The module has no threads, so
+the caller of `#[acton_main]` or `block_on` polls every actor and timer.
+A handler panic stops the whole module there. `ipc`, `distributed` and
+the features built on them need a native host.
+
 Managed actors require `std`. Use `acton-core` directly for `no_std`
 applications. Applications using Tokio-specific I/O can install
 `acton_tokio::TokioContext` on an Acton runtime builder. See the
