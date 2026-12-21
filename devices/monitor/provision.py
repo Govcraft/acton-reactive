@@ -79,11 +79,11 @@ def main():
             try:
                 provision(port, wifi, address, udp, key)
                 del key, wifi
-                monitor(port, host)
+                checks = monitor(port, host)
             finally:
                 # Remove the RAM-only association even on an aborted test.
                 reset(port)
-    verify(args.readings)
+    verify(args.readings, checks)
 
 
 if __name__ == "__main__":

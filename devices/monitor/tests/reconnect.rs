@@ -1,9 +1,10 @@
 use acton_core::{
     executor::Scheduler,
-    link::{Error, datagram::MAX_PACKET_LEN},
+    link::{Error, Frame, Route, datagram::MAX_PACKET_LEN},
 };
 use acton_monitor::{
-    ADJUSTED, Backlog, CAPACITY, Decision, NORMAL, Observation, Tick, Transport, drive,
+    ADJUSTED, Backlog, CAPACITY, Decision, Execution, Incoming, NORMAL, Observation, Response,
+    Tick, Transport, drive, drive_routed,
 };
 
 fn sample(sequence: u32) -> Observation {
@@ -14,7 +15,53 @@ fn sample(sequence: u32) -> Observation {
         alarm: false,
         signal: None,
         dropped: 0,
+        execution: Execution::Board,
     }
+}
+
+#[test]
+fn rpc_with_the_same_correlation_and_payload_cannot_acknowledge_a_reading() {
+    let mut host = Transport::gateway(&[4; 32]);
+    let mut board = Transport::device(&[4; 32]);
+    let mut pending = Backlog::default();
+    pending.record(sample(1));
+    let session = board.connected().unwrap();
+    let mut a = [0; MAX_PACKET_LEN];
+    let mut b = [0; MAX_PACKET_LEN];
+
+    let rpc = Frame::request(Route::new(session, 1, 1).unwrap(), 1, b"test").unwrap();
+    let n = board.seal_rpc(rpc, &mut a).unwrap().len();
+    assert_eq!(host.receive_packet(&mut a[..n]), Ok(Incoming::Rpc(rpc)));
+    let reply = rpc.reply(&[ADJUSTED, 1]).unwrap();
+    let reply_len = host.seal_rpc(reply, &mut b).unwrap().len();
+    let mut replay = b;
+    assert_eq!(
+        board.accept_packet(&mut b[..reply_len], &mut pending),
+        Ok(Response::Rpc(reply))
+    );
+    assert_eq!(pending.front(), Some(sample(1)));
+    assert_eq!(pending.limit(), NORMAL);
+
+    let n = board.send(sample(1), &mut a).unwrap().len();
+    let (call, _) = host.receive(&mut a[..n]).unwrap();
+    assert_eq!(board.seal_rpc(call, &mut b), Err(Error::Stale));
+    let command = Decision {
+        limit: ADJUSTED,
+        disconnect: true,
+    };
+    let m = host.answer(call, command, &mut b).unwrap().len();
+    assert_eq!(board.accept(&mut b[..m], &mut pending), Ok(command));
+    assert_eq!(pending.pending(), 0);
+    assert_eq!(
+        board.accept_packet(&mut replay[..reply_len], &mut pending),
+        Err(Error::Stale)
+    );
+    let n = host.seal_rpc(reply, &mut b).unwrap().len();
+    board.connected().unwrap();
+    assert_eq!(
+        board.accept_packet(&mut b[..n], &mut pending),
+        Err(Error::Stale)
+    );
 }
 
 #[test]
@@ -51,6 +98,60 @@ fn invalid_or_previous_session_replies_cannot_dequeue_a_sample() {
             assert_eq!(pending.pending(), 0);
         }
     }
+}
+
+#[test]
+fn a_silent_gateway_cannot_stall_the_next_local_alarm() {
+    static SCHEDULER: Scheduler<4> = Scheduler::new();
+    let mut host = Transport::gateway(&[8; 32]);
+    let mut board = Transport::device(&[8; 32]);
+    let session = board.connected().unwrap();
+    let mut outgoing = [0; MAX_PACKET_LEN];
+    let mut incoming = [0; MAX_PACKET_LEN];
+    let mut samples = Vec::new();
+    let mut lost = 0;
+    let mut time = 0;
+    drive_routed(
+        &SCHEDULER,
+        core::future::pending(),
+        |pending, radio| {
+            radio.advance(time, Some(session));
+            if let Some(head) = pending.front() {
+                let n = board.send(head, &mut outgoing).unwrap().len();
+                let (call, _) = host.receive(&mut outgoing[..n]).unwrap();
+                let command = Decision {
+                    limit: ADJUSTED,
+                    disconnect: false,
+                };
+                let n = host.answer(call, command, &mut incoming).unwrap().len();
+                board.accept(&mut incoming[..n], pending).unwrap();
+            }
+            if radio
+                .next_packet(&mut board, &mut outgoing)
+                .unwrap()
+                .is_some()
+            {
+                lost += 1;
+            }
+            let tick = match time {
+                0 | 500 | 1000 => Tick::Sample(Some(-61)),
+                1400 => Tick::Stop,
+                _ => Tick::Idle,
+            };
+            time += 50;
+            tick
+        },
+        |sample| samples.push((sample.sequence, sample.alarm, sample.execution)),
+    );
+    assert_eq!(lost, 2);
+    assert_eq!(
+        samples,
+        [
+            (1, false, Execution::Board),
+            (2, true, Execution::Board),
+            (3, true, Execution::Board),
+        ]
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ dependencies = [
  "heapless",
  "maitake-sync",
  "portable-atomic",
+ "portable-atomic-util",
 ]
 
 [[package]]
@@ -55,6 +56,7 @@ dependencies = [
 name = "acton-reactive"
 version = "11.0.0"
 dependencies = [
+ "acton-core",
  "acton-ern",
  "acton-executor",
  "acton-macro",
@@ -1038,6 +1040,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 dependencies = [
  "critical-section",
+]
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
 ]
 
 [[package]]

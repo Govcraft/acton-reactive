@@ -1,10 +1,16 @@
-# Control a Wi-Fi monitor from an Acton actor
+# Run a thermostat on a board and a gateway
 
-The sensor, threshold and indicator run in [acton-monitor](src/actors.rs)
-on a fixed-capacity Acton scheduler. The board and host tests use the same
-handlers. The [Linux gateway](gateway/src/main.rs) persists readings, drives
-the dashboard and deliberately loses one acknowledgement before asking
-the board to disconnect. Commands below run from the repository root.
+The [sensor and indicator](src/actors.rs) stay on the ESP32. The sensor
+asks the same [typed threshold question](src/thermostat.rs) every 500 ms.
+The first answer comes from a local mailbox. After the board receives the
+new limit, an Acton actor on the [Linux gateway](gateway/src/main.rs)
+answers over Wi-Fi. The gateway deliberately loses one acknowledgement
+and later asks the board to disconnect. The local actor keeps answering
+during the outage.
+
+Build the board and gateway together. They share an authenticated packet
+format with a dedicated route for readings. Run commands from the repository
+root.
 
 ## Boot the firmware in an emulator
 
@@ -29,6 +35,23 @@ To keep the measurements after the first build, run
 `python3 -B devices/monitor/emulate.py --readings readings.csv`. Choose a
 fresh file on each run. With a custom `CARGO_TARGET_DIR`, set the same
 variable when running the script and building the binaries.
+
+## How the board switches actors
+
+The sensor calls `self.thermostat.ask(check).await` at every location.
+The deployment code binds one `ActorRef` to a local mailbox or to
+`agent://lab.example/greenhouse/check_01h455vb4pex5vsknk084sn02q`.
+The gateway grants the device one operation, `monitor.threshold.v1`.
+The client discovers the route again when DHCP establishes a new session.
+Discovery and readings share one authenticated channel, whose packet
+counters continue across reconnects.
+
+The [radio adapter](src/radio_calls.rs) holds one frame at a time and
+budgets 250 ms for discovery and the answer together. If the connection
+fails, the board rebinds to the local actor and repeats this pure check.
+A lost reply can mean the host already ran. For operations with side
+effects, use durable request identities and deduplication before retrying.
+The thermostat has no mutable state to transfer.
 
 ## Control the threshold from another process
 
@@ -68,8 +91,9 @@ gateway requests 28°C locally.
 ## Run the same test on a board
 
 Use a development board with a compatible 4 MiB flash layout, UART0 and
-automatic reset through the USB-to-UART bridge. The classic ESP32 has
-passed on hardware. The ESP32-C6 image has passed in emulation.
+automatic reset through the USB-to-UART bridge. The original local monitor
+ran on classic ESP32 hardware. The routed monitor has been cross-compiled
+for that chip and exercised in ESP32-C6 emulation.
 
 | Board | Rust target | UART0 RX / TX |
 | --- | --- | --- |
@@ -135,8 +159,19 @@ ends the session and leaves the monitor firmware installed.
 
 ## Read the result
 
-A passing run prints a count of unique readings and the number queued
-offline. The exact count depends on radio timing.
+A passing run prints the host's reading numbers, the count of unique
+readings and the number queued offline. This output comes from an emulated run.
+
+```text
+PASS host thermostat verified on readings [2, 9], board active offline
+PASS 9 unique readings, 6 queued during outage, zero drops
+```
+
+Counts depend on radio timing. The CSV's `execution` column comes from the
+sequence number the local actor actually handled. The verifier matches
+each `gateway` row against the host actor's independent record of that
+reading's sequence, temperature, limit and alarm. It requires a host
+answer before the pause and local decisions while offline.
 
 - Temperature comes from a repeatable sequence. RSSI comes from the radio
   driver. The threshold actor makes one decision every 500 ms.
