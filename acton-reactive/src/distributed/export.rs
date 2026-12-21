@@ -224,7 +224,7 @@ impl Export {
     }
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     (1..=128).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_graphic())
 }
 

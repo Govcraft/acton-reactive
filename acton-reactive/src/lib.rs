@@ -71,6 +71,9 @@ pub(crate) mod common;
 #[cfg(feature = "distributed")]
 pub mod distributed;
 
+#[cfg(feature = "durable")]
+pub mod durable;
+
 /// Defines the core actor structures and logic.
 pub(crate) mod actor;
 

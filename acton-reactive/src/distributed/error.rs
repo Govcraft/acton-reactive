@@ -37,6 +37,12 @@ pub enum DeliveryError {
     NoReply,
     /// The reply did not have the required type.
     UnexpectedReply,
+    /// A command reused a durable sequence with different input.
+    Conflict,
+    /// The durable client sequence has a gap or predates its last reply.
+    OutOfOrder,
+    /// This replica cannot admit writes in the current view.
+    NotPrimary,
     /// The peer violated the framing or session protocol.
     Protocol,
 }
@@ -58,6 +64,9 @@ impl fmt::Display for DeliveryError {
             Self::Disconnected => "peer disconnected",
             Self::NoReply => "actor did not reply",
             Self::UnexpectedReply => "unexpected reply type",
+            Self::Conflict => "command conflicts with a recorded request",
+            Self::OutOfOrder => "unexpected client sequence",
+            Self::NotPrimary => "replica is not the current primary",
             Self::Protocol => "invalid peer frame",
         };
         f.write_str(message)

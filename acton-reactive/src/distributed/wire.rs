@@ -85,7 +85,7 @@ pub(super) async fn read<R: AsyncRead + Unpin>(input: &mut R) -> Result<Frame, D
     serde_json::from_slice(&body).map_err(|_| DeliveryError::Protocol)
 }
 
-pub(super) async fn within<T>(
+pub async fn within<T>(
     clock: &dyn Clock,
     duration: Duration,
     operation: impl Future<Output = Result<T, DeliveryError>>,

@@ -1,0 +1,433 @@
+//! Local ownership and authenticated replication for a registered actor.
+
+use std::{
+    collections::BTreeMap, io, marker::PhantomData, panic::AssertUnwindSafe, sync::Arc,
+    time::Duration,
+};
+
+use acton_consensus::ReplicaId;
+use futures_channel::oneshot;
+use futures_util::{future::join_all, FutureExt};
+use serde_json::Value;
+
+use super::{
+    group::{invalid, Group, Replication},
+    machine::{Batch, Machine, Start},
+    model::Intent,
+    store::Store,
+    DurableActor, DurableRequest, ReplicaConfig, ReplicaRole, ReplicaStatus,
+};
+use crate::{
+    distributed::{within, DeliveryError, Export, Node, PeerId, Registration, RemoteActor},
+    prelude::Clock,
+    runtime::{
+        mpsc::{self, error::TrySendError},
+        sync::{watch, CancellationToken},
+    },
+};
+
+const MAX_CALLERS: usize = 32;
+
+struct Lease(CancellationToken);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Observes a locally hosted durable actor. Dropping the last handle
+/// stops that replica. Use [`Self::shutdown`] to wait for journal release.
+pub struct ReplicaHandle<A: DurableActor> {
+    lease: Arc<Lease>,
+    status: watch::Receiver<ReplicaStatus>,
+    submissions: mpsc::Sender<Submission>,
+    caller: Option<usize>,
+    clock: Arc<dyn Clock>,
+    actor: PhantomData<fn() -> A>,
+}
+
+impl<A: DurableActor> Clone for ReplicaHandle<A> {
+    fn clone(&self) -> Self {
+        Self {
+            lease: self.lease.clone(),
+            status: self.status.clone(),
+            submissions: self.submissions.clone(),
+            caller: self.caller,
+            clock: self.clock.clone(),
+            actor: PhantomData,
+        }
+    }
+}
+
+impl<A: DurableActor> ReplicaHandle<A> {
+    /// Progress reported after the latest successful local disk write.
+    pub fn status(&self) -> ReplicaStatus {
+        self.status.borrow().clone()
+    }
+
+    /// Wait for a particular role, view or committed position.
+    pub async fn wait_for(
+        &self,
+        timeout: Duration,
+        predicate: impl FnMut(&ReplicaStatus) -> bool + Send,
+    ) -> Result<ReplicaStatus, DeliveryError> {
+        let mut status = self.status.clone();
+        within(self.clock.as_ref(), timeout, async {
+            status
+                .wait_for(predicate)
+                .await
+                .map(|s| s.clone())
+                .map_err(|_| DeliveryError::Shutdown)
+        })
+        .await
+    }
+
+    /// Submit through this replica when it is primary and its own peer
+    /// identity is an authorized caller. All normal quorum rules apply.
+    pub async fn submit(
+        &self,
+        request: DurableRequest<A::Command>,
+        timeout: Duration,
+    ) -> Result<A::Reply, DeliveryError> {
+        let caller = self.caller.ok_or(DeliveryError::Denied)?;
+        within(
+            self.clock.as_ref(),
+            timeout,
+            submit::<A>(&self.submissions, caller, request),
+        )
+        .await
+    }
+
+    /// Stop this replica, withdraw its addresses and release its journal.
+    pub async fn shutdown(&self) {
+        self.lease.0.cancel();
+        let mut status = self.status.clone();
+        while status.changed().await.is_ok() {}
+    }
+}
+
+impl Node {
+    /// Create one member of a new durable actor group. Run this once per
+    /// member. An initialized journal is never silently re-created.
+    pub async fn create_replica<A: DurableActor>(
+        &self,
+        config: ReplicaConfig,
+    ) -> io::Result<ReplicaHandle<A>> {
+        start::<A>(self, config, Start::Create).await
+    }
+
+    /// Restore a replica from its local journal, verify replay and enter
+    /// a new view before admitting work. Missing history is an error.
+    pub async fn resume_replica<A: DurableActor>(
+        &self,
+        config: ReplicaConfig,
+    ) -> io::Result<ReplicaHandle<A>> {
+        start::<A>(self, config, Start::Resume).await
+    }
+
+    /// Replace a lost disk at a fresh path. The previous instance must
+    /// be offline and `generation` must exceed every prior incarnation.
+    /// The replacement cannot vote until a live quorum restores its state.
+    pub async fn replace_replica<A: DurableActor>(
+        &self,
+        config: ReplicaConfig,
+        generation: u64,
+    ) -> io::Result<ReplicaHandle<A>> {
+        if generation < 2 {
+            return Err(invalid("replacement generation must exceed the original"));
+        }
+        start::<A>(self, config, Start::Replace(generation)).await
+    }
+}
+
+struct Submission {
+    intent: Intent,
+    reply: oneshot::Sender<Result<Value, DeliveryError>>,
+}
+
+const fn rejected<T>(reason: &TrySendError<T>) -> DeliveryError {
+    match reason {
+        TrySendError::Full(_) => DeliveryError::Busy,
+        TrySendError::Closed(_) => DeliveryError::Unavailable,
+    }
+}
+
+async fn submit<A: DurableActor>(
+    tx: &mpsc::Sender<Submission>,
+    caller: usize,
+    request: DurableRequest<A::Command>,
+) -> Result<A::Reply, DeliveryError> {
+    let intent = Intent::new(caller, &request)?;
+    let (reply, answer) = oneshot::channel();
+    tx.try_send(Submission { intent, reply })
+        .map_err(|error| rejected(&error))?;
+    let value = answer.await.map_err(|_| DeliveryError::Unavailable)??;
+    serde_json::from_value(value).map_err(|_| DeliveryError::UnexpectedReply)
+}
+
+type PeerInput = (ReplicaId, Replication);
+
+fn peer_export<A: DurableActor>(
+    node: &Node,
+    group: &Arc<Group>,
+    inbound: mpsc::Sender<PeerInput>,
+) -> Result<Registration, DeliveryError> {
+    let mut export = Export::gateway(&group.endpoint);
+    for &peer in &group.members {
+        if peer != node.id() {
+            export = export.allow(peer);
+        }
+    }
+    let group = group.clone();
+    node.register(export.forward::<Replication, _, _>(move |peer, packet| {
+        let inbound = inbound.clone();
+        let group = group.clone();
+        async move {
+            let from = group.verify::<A>(peer, &packet)?;
+            // This is transport admission only. Votes travel as separate
+            // messages after the protocol step and its durable write.
+            inbound
+                .try_send((from, packet))
+                .map_err(|error| rejected(&error))
+        }
+    })?)
+}
+
+fn client_export<A: DurableActor>(
+    node: &Node,
+    group: &Arc<Group>,
+    submissions: mpsc::Sender<Submission>,
+) -> Result<Option<Registration>, DeliveryError> {
+    let mut export = Export::gateway(&group.address);
+    for &peer in &group.clients {
+        if peer != node.id() {
+            export = export.allow(peer);
+        }
+    }
+    if group.clients.as_slice() == [node.id()] {
+        return Ok(None);
+    }
+    let group = group.clone();
+    let export = export.forward::<DurableRequest<A::Command>, _, _>(move |peer, request| {
+        let group = group.clone();
+        let tx = submissions.clone();
+        async move { submit::<A>(&tx, group.caller(peer)?, request).await }
+    })?;
+    node.register(export).map(Some)
+}
+
+async fn start<A: DurableActor>(
+    node: &Node,
+    settings: ReplicaConfig,
+    start: Start,
+) -> io::Result<ReplicaHandle<A>> {
+    let group = Arc::new(Group::new::<A>(&settings, node.id())?);
+    if group
+        .members
+        .iter()
+        .chain(&group.clients)
+        .any(|&id| id != node.id() && !node.trusts(id))
+    {
+        return Err(invalid("replica voters and clients must be trusted peers"));
+    }
+    let (store, image) = Store::open(settings.path, start).await?;
+    let (machine, mut initial) = Machine::<A>::open(group.clone(), start, image.as_deref())?;
+    store
+        .persist(
+            initial
+                .image
+                .take()
+                .ok_or_else(|| io::Error::other("missing startup image"))?,
+        )
+        .await?;
+    let (inbound, peer_rx) = mpsc::channel(128);
+    let (submissions, user_rx) = mpsc::channel(MAX_CALLERS);
+    let (progress, status) = watch::channel(machine.status().map_err(invalid)?);
+    let control = peer_export::<A>(node, &group, inbound).map_err(invalid)?;
+    let stop = node.service_token();
+    let mut worker = Worker {
+        node: node.clone(),
+        machine,
+        store,
+        stop: stop.clone(),
+        progress: progress.clone(),
+        submissions: submissions.clone(),
+        public: None,
+        waiting: Vec::new(),
+        outbound: BTreeMap::new(),
+    };
+    let mut links = Vec::new();
+    for &peer in &group.members {
+        if peer == node.id() {
+            continue;
+        }
+        let (tx, rx) = mpsc::channel(16);
+        worker.outbound.insert(peer, tx);
+        links.push(forward(node.actor_at(peer, &group.endpoint), rx));
+    }
+    worker.publish(initial).map_err(io::Error::other)?;
+    let service = async move {
+        let _control = control;
+        futures_util::select_biased! {
+            result = worker.run(peer_rx, user_rx).fuse() => result,
+            _ = join_all(links).fuse() => Err(io::Error::other("all replica links stopped")),
+        }
+    };
+    node.start_service(async move {
+        let outcome = AssertUnwindSafe(service).catch_unwind().await;
+        let mut last = progress.borrow().clone();
+        last.primary = None;
+        last.role = match outcome {
+            Ok(Ok(())) => ReplicaRole::Stopped,
+            Ok(Err(error)) => {
+                tracing::error!(%error, "Acton replica stopped");
+                ReplicaRole::Failed
+            }
+            Err(_) => {
+                tracing::error!("Acton replica panicked");
+                ReplicaRole::Failed
+            }
+        };
+        progress.send_replace(last);
+    })
+    .map_err(io::Error::other)?;
+    Ok(ReplicaHandle {
+        lease: Arc::new(Lease(stop)),
+        status,
+        submissions,
+        caller: group.caller(node.id()).ok(),
+        clock: node.clock(),
+        actor: PhantomData,
+    })
+}
+
+async fn forward(remote: RemoteActor, mut packets: mpsc::Receiver<Replication>) {
+    while let Some(packet) = packets.recv().await {
+        // A lagging or disconnected peer cannot hold up the quorum. The
+        // engine retries replication and repairs gaps from retained state.
+        if let Err(reason) = remote
+            .ask_with_timeout(packet, Duration::from_secs(1))
+            .await
+        {
+            tracing::trace!(%reason, "replication packet was not acknowledged");
+        }
+    }
+}
+
+struct Worker<A> {
+    node: Node,
+    machine: Machine<A>,
+    store: Store,
+    stop: CancellationToken,
+    progress: watch::Sender<ReplicaStatus>,
+    submissions: mpsc::Sender<Submission>,
+    public: Option<Registration>,
+    waiting: Vec<Submission>,
+    outbound: BTreeMap<PeerId, mpsc::Sender<Replication>>,
+}
+
+impl<A: DurableActor> Worker<A> {
+    async fn run(
+        mut self,
+        mut peers: mpsc::Receiver<PeerInput>,
+        mut clients: mpsc::Receiver<Submission>,
+    ) -> io::Result<()> {
+        let clock = self.node.clock();
+        let interval = self.machine.group.pulse;
+        let mut tick = clock.timer(clock.now() + interval).fuse();
+        loop {
+            if self.stop.is_cancelled() {
+                return Ok(());
+            }
+            let mut batch = futures_util::select! {
+                () = self.stop.cancelled().fuse() => return Ok(()),
+                () = tick => {
+                    tick = clock.timer(clock.now() + interval).fuse();
+                    self.machine.pulse()
+                },
+                packet = peers.recv().fuse() => {
+                    let Some((from, packet)) = packet else { return Ok(()) };
+                    self.machine.receive(from, packet)
+                },
+                request = clients.recv().fuse() => {
+                    let Some(request) = request else { return Ok(()) };
+                    self.accept(request)
+                },
+            }
+            .map_err(io::Error::other)?;
+            if let Some(image) = batch.image.take() {
+                self.store.persist(image).await?;
+            }
+            self.publish(batch).map_err(io::Error::other)?;
+        }
+    }
+
+    fn accept(&mut self, submission: Submission) -> Result<Batch, DeliveryError> {
+        self.waiting.retain(|s| !s.reply.is_canceled());
+        let result = if !self.machine.primary() {
+            Err(DeliveryError::NotPrimary)
+        } else if self.waiting.len() >= MAX_CALLERS {
+            Err(DeliveryError::Busy)
+        } else {
+            self.machine.cached(&submission.intent)
+        };
+        let outcome = match result {
+            Ok(None) => match self.machine.propose(submission.intent.clone()) {
+                Ok(effects) => {
+                    self.waiting.push(submission);
+                    return self.machine.finish(effects);
+                }
+                Err(error) => Err(error),
+            },
+            Ok(Some(value)) => Ok(value),
+            Err(error) => Err(error),
+        };
+        let _ = submission.reply.send(outcome);
+        Ok(Batch {
+            image: None,
+            outgoing: Vec::new(),
+        })
+    }
+
+    fn publish(&mut self, batch: Batch) -> Result<(), DeliveryError> {
+        // The worker never releases a message from an unpersisted step.
+        if batch.image.is_some() {
+            return Err(DeliveryError::Protocol);
+        }
+        for (peer, packet) in batch.outgoing {
+            if let Some(channel) = self.outbound.get(&peer) {
+                if channel.try_send(packet).is_err() {
+                    tracing::trace!(%peer, "replica link is full");
+                }
+            }
+        }
+        if self.machine.primary() {
+            if self.public.is_none() {
+                self.public =
+                    client_export::<A>(&self.node, &self.machine.group, self.submissions.clone())?;
+            }
+        } else {
+            self.public = None;
+        }
+        let status = self.machine.status()?;
+        if *self.progress.borrow() != status {
+            self.progress.send_replace(status);
+        }
+        let mut pending = Vec::new();
+        for submission in self.waiting.drain(..) {
+            let result = match self.machine.cached(&submission.intent) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) if self.machine.primary() && self.machine.pending(&submission.intent) => {
+                    pending.push(submission);
+                    continue;
+                }
+                Ok(None) => Err(DeliveryError::NotPrimary),
+                Err(error) => Err(error),
+            };
+            let _ = submission.reply.send(result);
+        }
+        self.waiting = pending;
+        Ok(())
+    }
+}

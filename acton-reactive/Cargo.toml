@@ -30,6 +30,7 @@ acton-core = { version = "11.0.0", path = "../acton-core", features = ["alloc"],
 agent-uri = { version = "0.7.0", optional = true }
 sha2 = { version = "0.11.3", default-features = false, optional = true }
 futures-rustls = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"], optional = true }
+acton-consensus = { version = "11.0.0", path = "../acton-consensus", optional = true }
 
 [dev-dependencies]
 crossterm.workspace = true
@@ -76,6 +77,8 @@ distributed = [
     "dep:agent-uri", "dep:async-io", "dep:event-listener", "dep:futures-channel",
     "dep:futures-rustls", "dep:mti", "dep:serde_json", "dep:sha2",
 ]
+## Deterministic durable actors with authenticated replication.
+durable = ["distributed", "dep:acton-consensus"]
 
 [dependencies.parking_lot]
 workspace = true

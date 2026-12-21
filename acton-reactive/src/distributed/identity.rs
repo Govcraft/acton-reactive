@@ -21,7 +21,9 @@ const ALPN: &[u8] = b"acton/1";
 ///
 /// Provision peer pins through a trusted channel. Changing a certificate
 /// also changes the node's identity.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct PeerId([u8; 32]);
 
 impl PeerId {

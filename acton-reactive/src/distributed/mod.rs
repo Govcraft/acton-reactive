@@ -16,8 +16,14 @@ mod wire;
 pub use crate::traits::RemoteRequest;
 pub use agent_uri::AgentUri;
 pub use error::DeliveryError;
+#[cfg(feature = "durable")]
+pub(crate) use export::valid_name;
 pub use export::{Export, RemoteMessage};
 pub use identity::{CertificateDer, Identity, PeerId, PrivateKeyDer, RootCertStore, ServerName};
+#[cfg(feature = "durable")]
+pub(crate) use node::Registration;
 pub(crate) use node::Registry;
 pub use node::{Node, NodeConfig};
 pub use remote::RemoteActor;
+#[cfg(feature = "durable")]
+pub(crate) use wire::within;

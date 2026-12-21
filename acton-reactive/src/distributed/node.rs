@@ -118,7 +118,7 @@ impl Registry {
             node.stop();
         }
         for node in nodes {
-            node.tasks.wait().await;
+            node.wait().await;
         }
     }
 }
@@ -143,6 +143,8 @@ impl ActorRuntime {
             changed: Event::new(),
             catalogue: watch::Sender::new(()),
             tasks: TaskTracker::new(),
+            #[cfg(feature = "durable")]
+            services: TaskTracker::new(),
             stop: CancellationToken::new(),
         });
         self.0.nodes.add(&shared)?;
@@ -292,7 +294,7 @@ impl Node {
     pub async fn shutdown(&self) {
         let shared = self.shared();
         shared.stop();
-        shared.tasks.wait().await;
+        shared.wait().await;
     }
 }
 
@@ -316,6 +318,8 @@ pub(super) struct Shared {
     pub changed: Event,
     pub catalogue: watch::Sender<()>,
     pub tasks: TaskTracker,
+    #[cfg(feature = "durable")]
+    services: TaskTracker,
     stop: CancellationToken,
 }
 
@@ -324,8 +328,16 @@ impl Shared {
         self.state.lock().expect("node state lock")
     }
 
+    async fn wait(&self) {
+        self.tasks.wait().await;
+        #[cfg(feature = "durable")]
+        self.services.wait().await;
+    }
+
     fn stop(&self) {
         if self.tasks.close() {
+            #[cfg(feature = "durable")]
+            self.services.close();
             self.stop.cancel();
             let retired = std::mem::take(&mut *self.state());
             self.changed.notify(usize::MAX);
@@ -477,5 +489,67 @@ impl Shared {
         }
         drop(state);
         Ok(route)
+    }
+}
+
+// Managed services finish any in-progress disk write before returning.
+// Their tasks count separately from the unauthenticated handshake budget.
+#[cfg(feature = "durable")]
+impl Node {
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        self.shared().config.clock.clone()
+    }
+
+    pub(crate) fn service_token(&self) -> CancellationToken {
+        self.shared().stop.child_token()
+    }
+
+    pub(crate) fn start_service(
+        &self,
+        future: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), DeliveryError> {
+        let node = self.shared();
+        node.services
+            .try_spawn_on(future, &node.executor)
+            .ok_or(DeliveryError::Shutdown)?;
+        Ok(())
+    }
+
+    pub(crate) fn register(&self, export: Export) -> Result<Registration, DeliveryError> {
+        let address = export.address.clone();
+        let grant = export.grant.clone();
+        self.export(export)?;
+        Ok(Registration {
+            node: self.clone(),
+            address,
+            grant,
+        })
+    }
+}
+
+#[cfg(feature = "durable")]
+pub struct Registration {
+    node: Node,
+    address: String,
+    grant: String,
+}
+
+#[cfg(feature = "durable")]
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let shared = self.node.shared();
+        let retired = {
+            let mut state = shared.state();
+            if state
+                .exports
+                .get(&self.address)
+                .is_none_or(|entry| entry.grant != self.grant)
+            {
+                return;
+            }
+            state.exports.remove(&self.address)
+        };
+        shared.catalogue.send_replace(());
+        drop(retired);
     }
 }
