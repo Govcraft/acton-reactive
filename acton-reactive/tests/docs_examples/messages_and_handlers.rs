@@ -65,13 +65,9 @@ async fn test_message_types() -> anyhow::Result<()> {
         customer: Customer,
     }
 
-    #[allow(clippy::struct_excessive_bools)]
     #[acton_actor]
     struct TestActor {
-        received_ping: bool,
-        received_item: bool,
-        received_increment: bool,
-        received_order: bool,
+        received: Vec<&'static str>,
     }
 
     let all_received = Arc::new(AtomicBool::new(false));
@@ -82,27 +78,24 @@ async fn test_message_types() -> anyhow::Result<()> {
 
     actor
         .mutate_on::<Ping>(|actor, _ctx| {
-            actor.model.received_ping = true;
+            actor.model.received.push("ping");
             Reply::ready()
         })
         .mutate_on::<AddItem>(|actor, _ctx| {
-            actor.model.received_item = true;
+            actor.model.received.push("item");
             Reply::ready()
         })
         .mutate_on::<Increment>(|actor, _ctx| {
-            actor.model.received_increment = true;
+            actor.model.received.push("increment");
             Reply::ready()
         })
         .mutate_on::<ProcessOrder>(|actor, _ctx| {
-            actor.model.received_order = true;
+            actor.model.received.push("order");
             Reply::ready()
         })
         .after_stop(move |actor| {
             all_received_clone.store(
-                actor.model.received_ping
-                    && actor.model.received_item
-                    && actor.model.received_increment
-                    && actor.model.received_order,
+                actor.model.received == ["ping", "item", "increment", "order"],
                 Ordering::SeqCst,
             );
             Reply::ready()

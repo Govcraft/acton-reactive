@@ -228,7 +228,7 @@ pub fn acton_message(attr: TokenStream, item: TokenStream) -> TokenStream {
         // Compile-time assertion that the message type satisfies Send + Sync + 'static.
         // This catches invalid message types early with clear error messages.
         #[doc(hidden)]
-        #[allow(dead_code, non_camel_case_types, non_snake_case, clippy::needless_lifetimes)]
+        #[allow(dead_code, non_camel_case_types, non_snake_case)]
         const _: () = {
             fn #assert_ident #impl_generics () #where_clause {
                 fn assert_bounds<T: Send + Sync + 'static>() {}
@@ -338,7 +338,7 @@ pub fn acton_actor(attr: TokenStream, item: TokenStream) -> TokenStream {
         // Compile-time assertion that the actor type satisfies Send + 'static.
         // This catches invalid actor types early with clear error messages.
         #[doc(hidden)]
-        #[allow(dead_code, non_camel_case_types, non_snake_case, clippy::needless_lifetimes)]
+        #[allow(dead_code, non_camel_case_types, non_snake_case)]
         const _: () = {
             fn #assert_ident #impl_generics () #where_clause {
                 fn assert_bounds<T: Send + 'static>() {}

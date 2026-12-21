@@ -154,7 +154,7 @@ struct LoggerState {
 /// Price publisher - periodically publishes price updates.
 #[acton_actor]
 struct PricePublisherState {
-    tick_count: usize,
+    tick_count: u32,
 }
 
 /// Internal message to trigger price publication.
@@ -250,8 +250,8 @@ async fn create_search_actor(runtime: &mut ActorRuntime) -> ActorHandle {
             ];
 
             for (idx, title) in sample_items.iter().take(limit).enumerate() {
-                #[allow(clippy::cast_precision_loss)]
-                let score = (idx as f64).mul_add(-0.1, 1.0);
+                let rank = u32::try_from(idx).expect("ten sample items");
+                let score = f64::from(rank).mul_add(-0.1, 1.0);
                 let result = SearchResult {
                     id: idx + 1,
                     title: format!("{title} (matches: {query})"),
@@ -301,21 +301,17 @@ async fn create_price_publisher(runtime: &mut ActorRuntime) -> ActorHandle {
 
     // Handle publish ticks - publish price updates
     publisher.mutate_on::<PublishTick>(|actor, _envelope| {
-        actor.model.tick_count += 1;
+        actor.model.tick_count = actor.model.tick_count.wrapping_add(1);
         let tick = actor.model.tick_count;
 
         // Simulate price movements
-        let symbols = ["AAPL", "GOOGL", "MSFT", "AMZN"];
-        let symbol = symbols[tick % symbols.len()];
-        let base_price = match symbol {
-            "AAPL" => 150.0,
-            "GOOGL" => 140.0,
-            "MSFT" => 370.0,
-            "AMZN" => 180.0,
-            _ => 100.0,
+        let (symbol, base_price) = match tick % 4 {
+            0 => ("AAPL", 150.0),
+            1 => ("GOOGL", 140.0),
+            2 => ("MSFT", 370.0),
+            _ => ("AMZN", 180.0),
         };
-        #[allow(clippy::cast_precision_loss)]
-        let change = f64::mul_add((tick as f64 * 0.7).sin(), 2.0, 0.0);
+        let change = (f64::from(tick) * 0.7).sin() * 2.0;
         let change = (change * 100.0).round() / 100.0;
         let price = base_price + change;
 
