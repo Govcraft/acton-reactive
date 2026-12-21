@@ -26,6 +26,10 @@ have a runtime.
 
 ## Acceptance checks
 
+Run `make check-scheduler` locally. Both `make prepare-release` and the
+Makefile publishing targets depend on it. The Rust workflow also runs
+the standalone application in QEMU and simavr.
+
 1. Exercise first polls, suspension, wake coalescing, wakes during polling,
    fairness, capacity, completion, cancellation, reuse and idle wakeups.
    A retained waker must never reach a dropped future.
