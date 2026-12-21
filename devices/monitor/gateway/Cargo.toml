@@ -6,7 +6,7 @@ edition = "2024"
 
 [dependencies]
 acton-monitor = { version = "0.0.0", path = ".." }
-acton-reactive = { version = "11.0.0", path = "../../../acton-reactive", default-features = false, features = ["distributed", "portable"] }
+acton-reactive = { version = "11.1.0", path = "../../../acton-reactive", default-features = false, features = ["distributed", "portable"] }
 anyhow = "1.0.105"
 async-io = "2.7.0"
 serde = { version = "1.0.230", features = ["derive"] }
