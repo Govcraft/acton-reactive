@@ -83,7 +83,10 @@ python3 scripts/criterion/compare.py --summarize target/scheduler-study --min-im
 ```
 
 You can also pass the threshold when collecting a fresh comparison.
-The script also checks that the operation count per iteration stays
+The script records both executable hashes in `run.json`, rejects identical
+binaries and verifies that neither changed during the run. Use a fresh
+`CARGO_TARGET_DIR` when comparing worktrees with different source revisions.
+It also checks that the operation count per iteration stays
 the same across both versions and every round. To verify the comparison
 logic without running Cargo, use `python3 -B -m unittest discover -s scripts/criterion`.
 

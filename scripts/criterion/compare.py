@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
@@ -112,6 +113,18 @@ def executable(directory, env):
     raise RuntimeError("Missing scheduler benchmark executable")
 
 
+def fingerprints(binaries):
+    hashes = {}
+    for version, binary in binaries.items():
+        with Path(binary).open("rb") as file:
+            hashes[version] = hashlib.file_digest(file, "sha256").hexdigest()
+    if hashes["v10"] == hashes["v11"]:
+        raise RuntimeError(
+            "Identical benchmark executables. Use a fresh CARGO_TARGET_DIR."
+        )
+    return hashes
+
+
 def measurements(directory, batches):
     result = {}
     for point in directory.glob("*/*/v*/estimates.json"):
@@ -209,6 +222,7 @@ def run(args, temp):
         "v10": output("git", "rev-parse", f"{TAG}^{{commit}}"),
         "v11": output("git", "rev-parse", "HEAD"),
         "modified": bool(output("git", "status", "--porcelain")),
+        "sha256": fingerprints(binaries),
         "rustc": output("rustc", "-Vv"),
         "cpus": sorted(os.sched_getaffinity(0))
         if hasattr(os, "sched_getaffinity")
@@ -247,6 +261,8 @@ def run(args, temp):
                     check=True,
                 )
         measurements(home, batches)
+        if fingerprints(binaries) != metadata["sha256"]:
+            raise RuntimeError("A benchmark executable changed during the run")
     summarize(folder, args.min_improvement)
 
 

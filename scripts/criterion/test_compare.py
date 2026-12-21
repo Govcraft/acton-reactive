@@ -11,6 +11,20 @@ from pathlib import Path
 import compare
 
 
+class ExecutableTests(unittest.TestCase):
+    def test_duplicate_or_replaced_binaries_are_detected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binaries = {v: Path(folder) / v for v in compare.VERSIONS}
+            for binary in binaries.values():
+                binary.write_bytes(b"same")
+            with self.assertRaisesRegex(RuntimeError, "Identical benchmark"):
+                compare.fingerprints(binaries)
+            binaries["v11"].write_bytes(b"native")
+            hashes = compare.fingerprints(binaries)
+            binaries["v11"].write_bytes(b"rebuilt")
+            self.assertNotEqual(compare.fingerprints(binaries), hashes)
+
+
 class SummaryTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
