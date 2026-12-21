@@ -236,9 +236,8 @@ impl Broker {
     ///
     /// # Performance
     ///
-    /// This method uses `FuturesUnordered` to execute send operations in parallel rather than
-    /// sequentially. The envelope is created once and cloned (cheaply via `Arc`) for each
-    /// subscriber, reducing allocation overhead for high subscriber counts.
+    /// Snapshot only the delivery routes and share one message across all
+    /// subscribers. A full inbox does not prevent the other deliveries.
     ///
     /// # Arguments
     ///
@@ -257,29 +256,23 @@ impl Broker {
             let num_subscribers = subscribers_set.len();
             trace!(count = num_subscribers, message_type = ?message_type_id, "Found subscribers");
 
-            // Create the envelope once and share it across all subscribers.
-            // BrokerRequestEnvelope contains Arc<dyn ActonMessage>, so cloning is cheap.
-            let shared_envelope: BrokerRequestEnvelope = request.into();
-
-            // Pre-allocate Vec with known capacity, then use join_all for parallel execution.
-            // This avoids reallocations during iteration and executes all sends concurrently.
-            let mut futures = Vec::with_capacity(num_subscribers);
-            for (_, subscriber_handle) in subscribers_set.value() {
-                let handle = subscriber_handle.clone();
-                let envelope_to_send = shared_envelope.clone();
-                futures.push(async move {
-                    trace!(subscriber = %handle.id(), message_type = ?message_type_id, "Sending broadcast");
-                    // Send the envelope to the subscriber's handle.
-                    // Ignore potential send errors (e.g., closed channel).
-                    handle.send(envelope_to_send).await;
-                });
-            }
-
-            // An idle subscriber may have a full mailbox. Release the
-            // shard so dropping its builder can unregister and close it.
+            // Capture just the addresses and cancellation tokens. In particular
+            // the broker does not need a clone of each subscriber's supervisor.
+            let routes: Vec<_> = subscribers_set
+                .iter()
+                .map(|(_, handle)| handle.create_envelope(None))
+                .collect();
+            // Never wake a reader or wait on a full inbox under the shard lock.
+            // An idle subscriber may need this shard to retire and close.
             drop(subscribers_set);
-            // Execute all sends concurrently and wait for completion.
-            join_all(futures).await;
+
+            let shared = Arc::new(BrokerRequestEnvelope::from(request));
+            join_all(
+                routes
+                    .iter()
+                    .map(|route| route.send_message_inner(shared.clone())),
+            )
+            .await;
 
             trace!(count = num_subscribers, message_type = ?message_type_id, "Broadcast sends completed");
         } else {
@@ -453,6 +446,42 @@ mod tests {
             assert!(subscribers.is_empty());
             app.shutdown_all().await.unwrap();
         });
+    }
+
+    #[test]
+    fn a_full_subscriber_allows_other_deliveries_and_subscription_updates() {
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Waker};
+
+        let rt = crate::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let subscribers: Subscribers = Arc::default();
+        let key = TypeId::of::<u32>();
+        let (slow_tx, slow_rx) = crate::runtime::mpsc::channel(1);
+        let (fast_tx, mut fast_rx) = crate::runtime::mpsc::channel(1);
+        let slow = ActorHandle::new(new_id("blocked"), slow_tx);
+        let fast = ActorHandle::new(new_id("ready"), fast_tx);
+        rt.block_on(slow.send(0_u32));
+        for actor in [&slow, &fast] {
+            Broker::subscribe(&subscribers, key, (actor.id(), actor.clone()));
+        }
+        let mut batch = pin!(Broker::broadcast(
+            subscribers.clone(),
+            BrokerRequest::new(1_u32)
+        ));
+        assert!(batch
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        let delivered = fast_rx.try_recv().unwrap();
+        assert_eq!(delivered.recipient, fast.reply_address());
+        assert_eq!(delivered.reply_to, fast.reply_address());
+        assert!(subscribers.try_get_mut(&key).is_present());
+        drop(slow_rx);
+        rt.block_on(batch);
+        assert!(fast_rx.is_empty());
     }
 
     #[test]

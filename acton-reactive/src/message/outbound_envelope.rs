@@ -156,7 +156,7 @@ impl OutboundEnvelope {
         Ok(())
     }
 
-    async fn send_message_inner(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
+    pub(crate) async fn send_message_inner(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
         if let Err(error) = self.try_send_dyn(message).await {
             error!(sender = %self.return_address.sender, %error, "Message delivery failed");
         }
