@@ -177,6 +177,36 @@ impl Drop for DropCount {
 }
 
 #[test]
+fn closing_a_group_prevents_late_startup_but_keeps_admitted_work() {
+    let rt = local();
+    let tasks = TaskTracker::new();
+    let admitted = tasks.try_spawn_on(ready(7), rt.handle()).unwrap();
+    tasks.close();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let token = DropCount(drops.clone());
+    let rejected = tasks.try_spawn_on(async move { drop(token) }, rt.handle());
+    assert!(rejected.is_none());
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert_eq!(tasks.len(), 1);
+    rt.block_on(tasks.wait());
+    assert_eq!(rt.block_on(admitted), Ok(7));
+}
+
+#[test]
+fn a_sender_can_retire_an_inbox_before_its_consumer_starts() {
+    let (sender, mut inbox) = mpsc::channel(1);
+    sender.try_send(1).unwrap();
+    assert!(sender.close());
+    assert!(!sender.close());
+    assert_eq!(
+        sender.try_send(2),
+        Err(mpsc::error::TrySendError::Closed(2))
+    );
+    assert_eq!(inbox.try_recv(), Ok(1));
+    assert_eq!(inbox.try_recv(), Err(mpsc::error::TryRecvError::Closed));
+}
+
+#[test]
 fn owner_shutdown_drops_pending_futures_and_rejects_late_work() {
     let runner = local();
     let rt = local();

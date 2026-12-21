@@ -74,6 +74,34 @@ impl TaskTracker {
         F::Output: Send + 'static,
     {
         self.0.lock().count += 1;
+        self.submit(future, handle)
+    }
+
+    /// Registers work only while the group is open.
+    ///
+    /// Registration and [`Self::close`] use the same lock. If closing wins,
+    /// this returns `None` and drops the future without polling it. Otherwise
+    /// [`Self::wait`] includes the task even if submission is still in progress.
+    pub fn try_spawn_on<F>(&self, future: F, handle: &Handle) -> Option<JoinHandle<F::Output>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        {
+            let mut state = self.0.lock();
+            if state.closed {
+                return None;
+            }
+            state.count += 1;
+        }
+        Some(self.submit(future, handle))
+    }
+
+    fn submit<F>(&self, future: F, handle: &Handle) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         // Capture the guard before submission so even an unpolled cancellation counts.
         let completion = Completion(self.0.clone());
         handle.spawn(async move {

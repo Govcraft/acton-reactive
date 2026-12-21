@@ -47,6 +47,12 @@ impl<T> Sender<T> {
         self.0.try_send(value)
     }
 
+    /// Rejects new messages and wakes blocked senders. A receiver may still
+    /// drain messages that were accepted before this call.
+    pub fn close(&self) -> bool {
+        self.0.close()
+    }
+
     /// Whether admission has stopped.
     pub fn is_closed(&self) -> bool {
         self.0.is_closed()
