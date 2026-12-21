@@ -30,6 +30,19 @@ use crate::setup::{
 
 mod setup;
 
+#[test]
+fn wire_messages_round_trip_without_enabling_a_transport() {
+    #[acton_message(wire)]
+    #[derive(serde::Serialize, PartialEq)]
+    struct Reading {
+        value: i32,
+    }
+
+    let reading = Reading { value: -6 };
+    let text = toml::to_string(&reading).unwrap();
+    assert_eq!(toml::from_str::<Reading>(&text).unwrap(), reading);
+}
+
 /// Tests basic message sending and handling for a `PoolItem` actor.
 ///
 /// **Scenario:**

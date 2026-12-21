@@ -73,7 +73,12 @@ fn has_derive(input: &DeriveInput, trait_name: &str) -> bool {
         if attr.path().is_ident("derive") {
             let mut found = false;
             let _ = attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident(trait_name) {
+                if meta
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|part| part.ident == trait_name)
+                {
                     found = true;
                 }
                 Ok(())
@@ -88,8 +93,8 @@ fn has_derive(input: &DeriveInput, trait_name: &str) -> bool {
 /// Configuration options parsed from `#[acton_message(...)]` attributes.
 #[derive(Default)]
 struct MessageConfig {
-    /// Enable serde serialization for IPC support.
-    ipc: bool,
+    /// Enable serialization for wire messages.
+    wire: bool,
 }
 
 impl MessageConfig {
@@ -101,8 +106,8 @@ impl MessageConfig {
         let attr_string = attr.to_string();
         for part in attr_string.split(',') {
             let trimmed = part.trim();
-            if trimmed == "ipc" {
-                config.ipc = true;
+            if matches!(trimmed, "ipc" | "wire") {
+                config.wire = true;
             }
         }
 
@@ -174,8 +179,8 @@ impl ActorConfig {
 ///
 /// This additionally derives `serde::Serialize` and `serde::Deserialize`.
 ///
-/// **Note:** The `ipc` option requires `serde` to be available in scope. When using
-/// `acton-reactive` with the `ipc` feature enabled, serde is automatically available.
+/// `#[acton_message(wire)]` enables the same derives for network messages.
+/// Both options require a direct `serde` dependency with its `derive` feature.
 #[proc_macro_attribute]
 pub fn acton_message(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Parse configuration from attributes
@@ -202,7 +207,7 @@ pub fn acton_message(attr: TokenStream, item: TokenStream) -> TokenStream {
         if need_debug {
             traits.push(quote!(Debug));
         }
-        if config.ipc {
+        if config.wire {
             // Only add serde derives if not already present
             if !has_derive(&input, "Serialize") {
                 traits.push(quote!(serde::Serialize));
