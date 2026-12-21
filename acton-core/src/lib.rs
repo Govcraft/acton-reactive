@@ -51,6 +51,7 @@
 
 mod actor;
 mod error;
+pub mod link;
 mod mailbox;
 mod request;
 mod shared;
