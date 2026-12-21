@@ -22,6 +22,13 @@ workspace = true
 
 [features]
 std = ["dep:event-listener"]
+## Reads the monotonic clock from JavaScript on `wasm32-unknown-unknown`,
+## where the standard library has none. Enable it only for a module that a
+## JavaScript engine hosts. It changes nothing on other targets.
+web = ["std", "dep:web-time"]
 
 [target.'cfg(not(target_has_atomic = "8"))'.dependencies]
 portable-atomic = { version = "1.15.0", features = ["critical-section"] }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+web-time = { version = "1.1.0", optional = true }

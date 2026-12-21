@@ -50,6 +50,7 @@ export const navigation = [
       { title: 'Custom supervision', href: '/docs/advanced/custom-supervision' },
       { title: 'Performance', href: '/docs/advanced/performance' },
       { title: 'Integration', href: '/docs/advanced/integration' },
+      { title: 'Browser and Node', href: '/docs/advanced/browser' },
     ],
   },
   {

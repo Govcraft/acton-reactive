@@ -120,7 +120,8 @@ no source changes. The module has no threads, so the thread that enters
 `#[acton_main]` or `block_on` polls every actor. See the
 [installation guide](acton-docs-site/src/app/docs/quick-start/installation/page.md)
 for the limits. `make check-wasi` runs the supervised thermometer in
-wasmtime.
+wasmtime. For a browser page, which must never block its thread, see
+[Browser and Node](acton-docs-site/src/app/docs/advanced/browser/page.md).
 
 ## Integrate with an existing application
 
@@ -131,8 +132,11 @@ adapter when you need its specific integration.
   enters an existing Tokio I/O context on Acton workers.
 - [acton-embassy](acton-embassy/README.md) borrows a fixed-capacity
   `embassy-sync` channel without allocating.
+- [acton-web](acton-web/README.md) drives managed actors from the
+  JavaScript event loop in a browser or Node. Enable the `web` feature
+  of `acton-reactive` with it.
 
-Neither adapter is a dependency of the three crates above, even with all
+No adapter is a dependency of the three crates above, even with all
 features enabled. See the [execution architecture](acton-executor/ARCHITECTURE.md)
 for the ownership and shutdown rules. Run `make check-scheduler` to verify
 both schedulers and a fresh application with only `acton-reactive`.

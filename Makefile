@@ -1,5 +1,5 @@
 .PHONY: prepare-release package-release check-scheduler check-distributed check-edge check-esp32c6 emulate-esp32c6
-.PHONY: check-wasi
+.PHONY: check-wasi check-web
 .PHONY: publish-all publish-test publish-macro publish-reactive publish-force
 
 # The default target only builds and verifies local release artifacts.
@@ -15,7 +15,8 @@ package-release:
 check-scheduler:
 	scripts/check-standalone.sh
 	cargo nextest run --locked -p acton-executor --no-default-features --test scheduler
-	cargo nextest run --locked -p acton-executor --features std --test hosted --test native_sync
+	cargo nextest run --locked -p acton-executor --features std --test hosted --test native_sync \
+		--test single_thread --test turn
 	cargo nextest run --locked -p acton-core --no-default-features --test standalone
 	cargo nextest run --locked -p acton-reactive --test runtime_ownership_tests
 	cargo run --locked -p acton-core --no-default-features --example standalone
@@ -46,6 +47,15 @@ check-wasi:
 	cargo test --locked -p acton-executor --features std --target wasm32-wasip1 --test single_thread
 	cargo test --locked -p acton_test --target wasm32-wasip1 --test harness -- returns_a_result owns_the_calling_thread
 	scripts/check-wasi.sh
+
+# Requires the wasm32-unknown-unknown target, Node and wasm-pack. The tests
+# run in Node, whose event loop takes the place of a browser page.
+check-web:
+	cargo nextest run --locked -p acton-web
+	cargo clippy --locked -p acton-web --all-targets --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy --locked -p acton-reactive --no-default-features --features web --lib \
+		--target wasm32-unknown-unknown -- -D warnings
+	wasm-pack test --node acton-web
 
 # Host-only checks never access a serial port or Wi-Fi credentials.
 check-edge:

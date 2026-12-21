@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use super::task::{self, JoinError, JoinHandle, Runnable};
-use super::{wait_for_handoff, Burst};
+use super::{wait_for_handoff, Burst, Hook};
 
 // Reuse storage, never an identity. A handle or waker can outlive the job
 // and must not signal the next occupant of its slot.
@@ -87,6 +87,11 @@ struct Queue {
     // At most one idle worker checks for an immediate handoff. It can
     // take one job without a condvar notification.
     searching: bool,
+    // A host that drives this pool in turns. It is told once that work
+    // arrived while no driver was registered, then not again until the
+    // next driver has looked at the queue.
+    hook: Option<Hook>,
+    summoned: bool,
 }
 
 impl Queue {
@@ -184,6 +189,33 @@ impl Pool {
         } else if let Some(driver) = queue.driver.clone() {
             drop(queue);
             driver.unpark();
+        } else {
+            self.summon(queue);
+        }
+    }
+
+    // Workers find queued jobs themselves. Only a pool that depends on a
+    // host for every poll has anyone to tell.
+    fn summon(&self, mut queue: MutexGuard<'_, Queue>) {
+        if queue.summoned || !self.work.is_empty() {
+            return;
+        }
+        let Some(hook) = queue.hook.clone() else {
+            return;
+        };
+        queue.summoned = true;
+        // The host may spawn or take a turn from inside the call.
+        drop(queue);
+        hook();
+    }
+
+    pub(super) fn set_hook(&self, hook: Hook) {
+        let mut queue = self.lock();
+        queue.hook = Some(hook);
+        // Work queued before the host arrived has not been announced.
+        queue.summoned = false;
+        if queue.driver.is_none() && !queue.ready.is_empty() {
+            self.summon(queue);
         }
     }
 
@@ -337,6 +369,7 @@ impl Pool {
             "another thread is already driving this runtime"
         );
         queue.driver = Some(thread::current());
+        queue.summoned = false;
         drop(queue);
         Driver(self)
     }
@@ -344,8 +377,24 @@ impl Pool {
 
 pub(super) struct Driver<'a>(&'a Pool);
 
+impl Driver<'_> {
+    /// Ends a turn and reports whether a job is still ready. The caller
+    /// passes that on to its host, so the host is not told a second time.
+    pub(super) fn finish(self) -> bool {
+        let mut queue = self.0.lock();
+        let more = !queue.ready.is_empty();
+        queue.summoned = more;
+        more
+    }
+}
+
 impl Drop for Driver<'_> {
     fn drop(&mut self) {
-        self.0.lock().driver = None;
+        let mut queue = self.0.lock();
+        queue.driver = None;
+        // A wake that found this driver registered was not announced.
+        if !queue.ready.is_empty() {
+            self.0.summon(queue);
+        }
     }
 }

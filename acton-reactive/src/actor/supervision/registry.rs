@@ -26,10 +26,10 @@
 //! in its supervisor's start order ([`ChildIndex`]), and how long to wait before
 //! trying again ([`BackoffDelay`]).
 
+use crate::runtime::time::{Duration, Instant};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::runtime::sync::watch;
 use acton_ern::Ern;

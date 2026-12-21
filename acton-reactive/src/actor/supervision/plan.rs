@@ -28,7 +28,7 @@
 //! Time is a parameter rather than something read from the clock, so a test can
 //! place events days apart without waiting.
 
-use std::time::Instant;
+use crate::runtime::time::Instant;
 
 use super::{BackoffDelay, ChildIndex, SupervisionDecision, SupervisionStrategy};
 use crate::actor::{RestartLimitExceeded, RestartLimiter};

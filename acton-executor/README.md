@@ -95,6 +95,39 @@ The same source therefore builds for a native host and for WASI. Run
 `make check-wasi` to execute the single-thread tests in wasmtime. The
 threaded WASI targets are untested.
 
+## Let a host event loop drive the runtime
+
+Some hosts own the thread and must never be blocked, such as a browser
+page or a GUI toolkit. Call `turn` from the host's loop instead of
+`block_on`. A turn runs the tasks that are ready and returns at once.
+
+```rust
+use acton_executor::runtime::Builder;
+use std::time::Duration;
+
+let runtime = Builder::new_current_thread().build().unwrap();
+// The host calls this from any thread that wakes a task between turns.
+runtime.on_wake(|| println!("schedule a turn"));
+let task = runtime.spawn(async { 6 * 7 });
+
+match runtime.turn() {
+    Some(Duration::ZERO) => { /* more is ready: call again soon */ }
+    Some(_delay) => { /* a timer needs a turn after this delay */ }
+    None => { /* idle until the on_wake callback runs */ }
+}
+assert!(task.is_finished());
+```
+
+`runtime::turn` and `runtime::on_wake` do the same for the process-wide
+runtime. A delay is only returned on a target without threads, where a
+turn also fires due timers. Elsewhere the timer thread wakes the task and
+the callback reports it. The [`acton-web`](../acton-web/README.md) crate
+connects these calls to the JavaScript event loop.
+
+On `wasm32-unknown-unknown` the standard library has no clock. Enable the
+`web` feature to read JavaScript's `performance.now()` there. The feature
+changes nothing on other targets.
+
 ## Pick a mailbox
 
 `run_mailbox` passes one typed message at a time to an async handler.

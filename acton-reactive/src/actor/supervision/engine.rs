@@ -641,7 +641,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         // reasonably expect the strategy set there to govern; it does not. What
         // to do about a failure is the supervising actor's policy.
         let strategy = self.supervision_strategy;
-        let now = std::time::Instant::now();
+        let now = crate::runtime::time::Instant::now();
 
         let Some(slot) = self.supervision.slot_mut(index) else {
             return;
@@ -1139,7 +1139,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
                     message.index,
                     &message.child,
                     handle.clone(),
-                    std::time::Instant::now(),
+                    crate::runtime::time::Instant::now(),
                 );
                 if recorded.is_recorded() {
                     trace!(
@@ -1998,7 +1998,7 @@ mod tests {
                 ChildIndex::new(0),
                 &engine_managed,
                 handle,
-                std::time::Instant::now(),
+                crate::runtime::time::Instant::now(),
             )
             .is_recorded());
 
@@ -2045,7 +2045,7 @@ mod tests {
                 ChildIndex::new(0),
                 &managed,
                 handle_for(&managed),
-                std::time::Instant::now(),
+                crate::runtime::time::Instant::now(),
             )
             .is_recorded());
 
@@ -2110,7 +2110,7 @@ mod tests {
                     ChildIndex::new(index),
                     child,
                     handle_for(child),
-                    std::time::Instant::now(),
+                    crate::runtime::time::Instant::now(),
                 )
                 .is_recorded());
         }

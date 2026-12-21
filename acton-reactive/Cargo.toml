@@ -99,6 +99,11 @@ fleet = ["ordered"]
 crdt = ["distributed"]
 ## Sandboxed, deployable Wasm actors on fleet workers.
 wasm = ["fleet", "dep:wasmi", "dep:base64"]
+## Run managed actors on `wasm32-unknown-unknown` in a JavaScript host such
+## as a browser. Takes the monotonic clock and the randomness for actor
+## identifiers from JavaScript. Changes nothing on other targets. Drive the
+## runtime with the `acton-web` crate.
+web = ["acton-executor/web", "dep:uuid"]
 
 [dependencies.parking_lot]
 workspace = true
@@ -245,3 +250,6 @@ unix-cred = { version = "0.1.2", optional = true }
 
 [target.'cfg(any(target_os = "solaris", target_os = "illumos"))'.dependencies]
 uds = { version = "0.4.2", optional = true }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+uuid = { version = "1.29.3", default-features = false, features = ["js"], optional = true }

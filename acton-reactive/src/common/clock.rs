@@ -35,11 +35,11 @@
 //! the timer is registered as a fact. That is what makes the scheduled-send
 //! tests deterministic rather than merely usually-correct.
 
+use crate::runtime::time::{Duration, Instant};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::runtime::sync::watch;
 

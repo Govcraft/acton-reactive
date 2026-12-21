@@ -14,12 +14,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inside `#[acton_main]` or `runtime::block_on` polls every actor and
   fires timers, because the target has no worker pool or timer thread.
   `make check-wasi` runs the checks in wasmtime.
+- The `web` feature and the new `acton-web` crate run managed actors on
+  `wasm32-unknown-unknown` in a browser or Node. `acton_web::spawn`
+  starts an async entry point and schedules the runtime on the
+  JavaScript event loop without blocking it.
+- `Runtime::turn` and `Runtime::on_wake` in `acton-executor` let any host
+  event loop drive a current-thread runtime. `runtime::turn` and
+  `runtime::on_wake` do the same for the process-wide runtime.
 
 ### Changed
 
 - On a target without threads, `runtime::Builder::build` starts no
   workers and `spawn_blocking` runs on the driving thread. Both used to
   fail. Native targets behave as before.
+- Managed actors read `Instant` through `acton_reactive::runtime::time`.
+  It is still `std::time::Instant` unless `web` is enabled on
+  `wasm32-unknown-unknown`.
 
 ## [11.1.0] - 2026-12-21
 
