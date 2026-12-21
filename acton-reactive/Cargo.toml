@@ -52,6 +52,7 @@ ctrlc = "3.5.4"
 futures-channel = "0.3.34"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 wat = { version = "1.264.0", default-features = false }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
 [features]
 default = ["catch-handler-panics"]
@@ -222,6 +223,10 @@ required-features = ["ipc"]
 
 [[bench]]
 name = "actor_benchmarks"
+harness = false
+
+[[bench]]
+name = "scheduler"
 harness = false
 
 [target."cfg(unix)".dependencies]
