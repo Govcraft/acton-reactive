@@ -20,6 +20,7 @@ pub(super) struct Group {
     pub address: AgentUri,
     pub endpoint: AgentUri,
     pub scope: StateRoot,
+    pub target: StateRoot,
     pub members: Vec<PeerId>,
     pub clients: Vec<PeerId>,
     pub local: ReplicaId,
@@ -31,14 +32,7 @@ impl Group {
     pub fn new<A: DurableActor>(settings: &ReplicaConfig, local: PeerId) -> io::Result<Self> {
         let address = &settings.address;
         let mut members = settings.members.clone();
-        let count = u8::try_from(members.len()).map_err(invalid)?;
-        let config = ClusterConfig::new(count, 2, 10)
-            .map_err(invalid)?
-            .with_view_change_timeout_cap_pulses(80);
-        members.sort_unstable();
-        if members.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(invalid("duplicate voting identity"));
-        }
+        let (config, target) = placement::<A>(address, &mut members)?;
         let clients = settings.clients.iter().copied().collect::<Vec<_>>();
         if clients.is_empty() || clients.len() > 128 {
             return Err(invalid(
@@ -48,15 +42,7 @@ impl Group {
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&settings.pulse) {
             return Err(invalid("pulse must be between 1 ms and 60 seconds"));
         }
-        if !valid_name(A::SCHEMA) || !valid_name(A::Command::MESSAGE_TYPE) {
-            return Err(invalid("invalid actor schema or command name"));
-        }
         let canonical = address.canonical();
-        // Stable address-based placement distributes initial primaries
-        // independently of member order or process scheduling.
-        let hash = digest(canonical.as_bytes());
-        let offset = usize::from(u16::from_be_bytes([hash[0], hash[1]])) % members.len();
-        members.rotate_left(offset);
         let local =
             index_of(&members, local).ok_or_else(|| invalid("local node is not a voter"))?;
         let scope = digest(
@@ -75,6 +61,7 @@ impl Group {
             address: address.clone(),
             endpoint,
             scope,
+            target,
             members,
             clients,
             local,
@@ -153,6 +140,40 @@ impl Group {
         }
         Ok(from)
     }
+}
+
+pub(super) fn placement<A: DurableActor>(
+    address: &AgentUri,
+    members: &mut [PeerId],
+) -> io::Result<(ClusterConfig, StateRoot)> {
+    let count = u8::try_from(members.len()).map_err(invalid)?;
+    let config = ClusterConfig::new(count, 2, 10)
+        .map_err(invalid)?
+        .with_view_change_timeout_cap_pulses(80);
+    members.sort_unstable();
+    if members.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(invalid("duplicate voting identity"));
+    }
+    if !valid_name(A::SCHEMA) || !valid_name(A::Command::MESSAGE_TYPE) {
+        return Err(invalid("invalid actor schema or command name"));
+    }
+    let canonical = address.canonical();
+    // Stable address-based placement distributes initial primaries
+    // independently of member order or process scheduling.
+    let hash = digest(canonical.as_bytes());
+    let offset = usize::from(u16::from_be_bytes([hash[0], hash[1]])) % members.len();
+    members.rotate_left(offset);
+    let target = digest(
+        &bytes(&(
+            "acton.target.v1",
+            canonical,
+            A::SCHEMA,
+            A::Command::MESSAGE_TYPE,
+            members,
+        ))
+        .map_err(invalid)?,
+    );
+    Ok((config, target))
 }
 
 fn index_of(members: &[PeerId], peer: PeerId) -> Option<ReplicaId> {

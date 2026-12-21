@@ -12,6 +12,10 @@ mod store;
 #[cfg(feature = "ordered")]
 mod actor;
 #[cfg(feature = "ordered")]
+mod client;
+#[cfg(feature = "ordered")]
+pub use client::DurableClient;
+#[cfg(feature = "ordered")]
 mod group;
 #[cfg(feature = "ordered")]
 mod machine;

@@ -199,7 +199,12 @@ fn client_export<A: DurableActor>(
     let export = export.forward::<DurableRequest<A::Command>, _, _>(move |peer, request| {
         let group = group.clone();
         let tx = submissions.clone();
-        async move { submit::<A>(&tx, group.caller(peer)?, request).await }
+        async move {
+            if request.target.is_some_and(|target| target != group.target) {
+                return Err(DeliveryError::Denied);
+            }
+            submit::<A>(&tx, group.caller(peer)?, request).await
+        }
     })?;
     node.register(export).map(Some)
 }

@@ -53,6 +53,9 @@ pub struct DurableRequest<C> {
     pub input: RecordedInput,
     /// Typed operation to execute.
     pub command: C,
+    // Bound by DurableClient before an idempotent retry may cross peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) target: Option<[u8; 32]>,
 }
 
 impl<C> DurableRequest<C> {
@@ -61,6 +64,7 @@ impl<C> DurableRequest<C> {
         Self {
             sequence,
             command,
+            target: None,
             input: RecordedInput { tick: 0, seed: 0 },
         }
     }

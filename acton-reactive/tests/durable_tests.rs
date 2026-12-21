@@ -66,6 +66,13 @@ struct Cluster {
 
 impl Cluster {
     async fn start(app: &ActorRuntime) -> anyhow::Result<Self> {
+        Self::with_routes(app, |_, peer| Ok(peer.local_addr())).await
+    }
+
+    async fn with_routes(
+        app: &ActorRuntime,
+        mut route: impl FnMut(PeerId, &Node) -> io::Result<std::net::SocketAddr> + Send,
+    ) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let [a, b, c, user] = identities();
         let keys = [a, b, c];
@@ -81,7 +88,7 @@ impl Cluster {
                 }
             }
             for peer in &nodes {
-                config = config.seed(peer.id(), peer.local_addr(), name());
+                config = config.seed(peer.id(), route(identity.id(), peer)?, name());
             }
             let node = app.start_node(config.allow(caller))?;
             client = client.seed(node.id(), node.local_addr(), name());
@@ -407,3 +414,94 @@ async fn a_failed_disk_write_releases_neither_votes_nor_replies() -> anyhow::Res
 
 #[path = "support/crash.rs"]
 mod crash;
+
+// Forward only encrypted bytes. Dropping one relay cuts that voter link
+// without altering the original authenticated client connections.
+fn relay(
+    target: std::net::SocketAddr,
+) -> io::Result<(
+    std::net::SocketAddr,
+    runtime::task::JoinHandle<io::Result<()>>,
+)> {
+    use async_io::Async;
+    use futures_util::{io::copy, AsyncReadExt, FutureExt};
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = Async::<TcpListener>::bind(loopback())?;
+    let address = listener.get_ref().local_addr()?;
+    let job = runtime::spawn(async move {
+        let (left, _) = listener.accept().await?;
+        let right = Async::<TcpStream>::connect(target).await?;
+        left.get_ref().set_nodelay(true)?;
+        right.get_ref().set_nodelay(true)?;
+        let (rx_left, mut tx_left) = left.split();
+        let (rx_right, mut tx_right) = right.split();
+        futures_util::select! {
+            n = copy(rx_left, &mut tx_right).fuse() => n?,
+            n = copy(rx_right, &mut tx_left).fuse() => n?,
+        };
+        Ok(())
+    });
+    Ok((address, job))
+}
+
+#[acton_test]
+async fn a_client_reaches_the_quorum_while_the_old_primary_still_advertises() -> anyhow::Result<()>
+{
+    let mut app = ActonApp::launch_async().await;
+    let mut links = Vec::new();
+    let cluster = Cluster::with_routes(&app, |from, to| {
+        let (address, job) = relay(to.local_addr())?;
+        links.push((from, to.id(), job));
+        Ok(address)
+    })
+    .await?;
+    let members = cluster.nodes.iter().map(Node::id).collect::<Vec<_>>();
+    let client = cluster
+        .client
+        .durable_actor::<Meter>(&address(), members.clone())?;
+    let other_schema = cluster
+        .client
+        .durable_actor::<RevisedMeter>(&address(), members)?;
+    assert_eq!(
+        other_schema.ask(add(1, 700), WAIT).await,
+        Err(DeliveryError::Denied)
+    );
+    assert_eq!(client.ask(add(1, 42), WAIT).await?, (42, 4, 7));
+    cluster.synced(1).await?;
+    let old = cluster.remote().peer()?;
+    let leader = cluster.index(old);
+    for (from, to, link) in &links {
+        if [*from, *to].contains(&old) {
+            link.abort();
+        }
+    }
+    for node in &cluster.nodes {
+        if node.id() != old {
+            node.wait_disconnected(old, WAIT).await?;
+        }
+    }
+    let old_route = cluster.client.actor_at(old, &address());
+    let uncertain = runtime::spawn(async move {
+        old_route
+            .ask_with_timeout(add(2, 1), Duration::from_millis(400))
+            .await
+    });
+    let pending = cluster.replicas[leader]
+        .wait_for(WAIT, |s| s.prepared == 2)
+        .await?;
+    assert_eq!(pending.committed, 1);
+    // This call starts before the new primary exists and follows the
+    // authorized group as the surviving majority elects a successor.
+    assert_eq!(client.ask(add(2, 1), WAIT).await?, (43, 8, 14));
+    assert_eq!(uncertain.await?, Err(DeliveryError::Timeout));
+    assert_eq!(cluster.remote().peer(), Err(DeliveryError::Ambiguous));
+    assert_eq!(client.ask(add(3, 2), WAIT).await?, (45, 12, 21));
+    assert_eq!(cluster.replicas[leader].status().committed, 1);
+    app.shutdown_all().await?;
+    for (_, _, link) in links {
+        link.abort();
+        let _ = link.await;
+    }
+    Ok(())
+}
