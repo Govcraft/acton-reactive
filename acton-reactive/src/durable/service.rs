@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::{
     group::{Group, Replication},
     machine::{Batch, Machine},
-    model::Intent,
+    model::{Intent, Model},
     outbox::Delivery,
     shared::{invalid, rejected, Lease},
     store::Start,
@@ -33,11 +33,29 @@ use crate::{
 
 const MAX_CALLERS: usize = 32;
 
+/// One committed local view, including the caller sequence from that
+/// exact log position. May lag the primary during recovery or a partition.
+pub struct Checkpoint<A> {
+    /// Application state through `status.committed`.
+    pub state: A,
+    /// Role and position observed with the state.
+    pub status: ReplicaStatus,
+    /// Last committed sequence submitted as this node, zero before its
+    /// first command. Absent if this node is not an authorized caller.
+    pub local_sequence: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Progress {
+    status: ReplicaStatus,
+    model: Arc<Model>,
+}
+
 /// Observes a locally hosted durable actor. Dropping the last handle
 /// stops that replica. Use [`Self::shutdown`] to wait for journal release.
 pub struct ReplicaHandle<A: DurableActor> {
     lease: Arc<Lease>,
-    status: watch::Receiver<ReplicaStatus>,
+    status: watch::Receiver<Progress>,
     submissions: mpsc::Sender<Submission>,
     caller: Option<usize>,
     clock: Arc<dyn Clock>,
@@ -60,21 +78,33 @@ impl<A: DurableActor> Clone for ReplicaHandle<A> {
 impl<A: DurableActor> ReplicaHandle<A> {
     /// Progress reported after the latest successful local disk write.
     pub fn status(&self) -> ReplicaStatus {
-        self.status.borrow().clone()
+        self.status.borrow().status.clone()
+    }
+
+    /// Read this replica's last committed local state without a network
+    /// round trip. A checkpoint never includes a speculative command.
+    /// Use [`Self::submit`] for a fresh quorum-confirmed result.
+    pub fn checkpoint(&self) -> Result<Checkpoint<A>, DeliveryError> {
+        let Progress { status, model } = self.status.borrow().clone();
+        Ok(Checkpoint {
+            state: model.read()?,
+            status,
+            local_sequence: self.caller.map(|id| model.sequence(id)),
+        })
     }
 
     /// Wait for a particular role, view or committed position.
     pub async fn wait_for(
         &self,
         timeout: Duration,
-        predicate: impl FnMut(&ReplicaStatus) -> bool + Send,
+        mut predicate: impl FnMut(&ReplicaStatus) -> bool + Send,
     ) -> Result<ReplicaStatus, DeliveryError> {
         let mut status = self.status.clone();
         within(self.clock.as_ref(), timeout, async {
             status
-                .wait_for(predicate)
+                .wait_for(|item| predicate(&item.status))
                 .await
-                .map(|s| s.clone())
+                .map(|s| s.status.clone())
                 .map_err(|_| DeliveryError::Shutdown)
         })
         .await
@@ -256,7 +286,10 @@ async fn start<A: DurableActor>(
         .await?;
     let (inbound, peer_rx) = mpsc::channel(128);
     let (submissions, user_rx) = mpsc::channel(MAX_CALLERS);
-    let (progress, status) = watch::channel(machine.status().map_err(invalid)?);
+    let (progress, status) = watch::channel(Progress {
+        status: machine.status().map_err(invalid)?,
+        model: machine.applied(),
+    });
     control
         .publish(peer_export::<A>(node, &group, inbound).map_err(invalid)?)
         .map_err(invalid)?;
@@ -294,8 +327,8 @@ async fn start<A: DurableActor>(
     node.start_service(async move {
         let outcome = AssertUnwindSafe(service).catch_unwind().await;
         let mut last = progress.borrow().clone();
-        last.primary = None;
-        last.role = match outcome {
+        last.status.primary = None;
+        last.status.role = match outcome {
             Ok(Ok(())) => ReplicaRole::Stopped,
             Ok(Err(error)) => {
                 tracing::error!(%error, "Acton replica stopped");
@@ -338,7 +371,7 @@ struct Worker<A> {
     machine: Machine<A>,
     store: Store,
     stop: CancellationToken,
-    progress: watch::Sender<ReplicaStatus>,
+    progress: watch::Sender<Progress>,
     submissions: mpsc::Sender<Submission>,
     public: Registration,
     waiting: Vec<Submission>,
@@ -420,7 +453,7 @@ impl<A: DurableActor> Worker<A> {
                 }
             }
         }
-        if self.machine.primary() {
+        if self.machine.primary() && !self.machine.group.local_only {
             if !self.public.visible() {
                 self.public.publish(client_export::<A>(
                     &self.machine.group,
@@ -433,8 +466,11 @@ impl<A: DurableActor> Worker<A> {
         self.publisher
             .update(self.machine.primary(), self.machine.queues());
         let status = self.machine.status()?;
-        if *self.progress.borrow() != status {
-            self.progress.send_replace(status);
+        if self.progress.borrow().status != status {
+            self.progress.send_replace(Progress {
+                status,
+                model: self.machine.applied(),
+            });
         }
         let mut pending = Vec::new();
         for submission in self.waiting.drain(..) {

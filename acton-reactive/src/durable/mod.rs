@@ -39,7 +39,7 @@ pub use actor::{DurableActor, DurableRequest, RecordedInput, ReplicaConfig};
 #[cfg(feature = "ordered")]
 pub use machine::{ReplicaRole, ReplicaStatus};
 #[cfg(feature = "ordered")]
-pub use service::ReplicaHandle;
+pub use service::{Checkpoint, ReplicaHandle};
 #[cfg(feature = "crdt")]
 mod merge;
 #[cfg(feature = "crdt")]

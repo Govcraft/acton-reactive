@@ -24,6 +24,7 @@ pub(super) struct Group {
     pub target: StateRoot,
     pub members: Vec<PeerId>,
     pub clients: Vec<PeerId>,
+    pub local_only: bool,
     pub routes: Routes,
     pub local: ReplicaId,
     pub config: ClusterConfig,
@@ -35,7 +36,16 @@ impl Group {
         let address = &settings.address;
         let mut members = settings.members.clone();
         let (config, target) = placement::<A>(address, &mut members)?;
-        let clients = settings.clients.iter().copied().collect::<Vec<_>>();
+        let clients = if settings.local_only {
+            if !settings.clients.is_empty() || !settings.routes.incoming.is_empty() {
+                return Err(invalid("local-only actors cannot have remote callers"));
+            }
+            let mut ids = members.clone();
+            ids.sort_unstable();
+            ids
+        } else {
+            settings.clients.iter().copied().collect::<Vec<_>>()
+        };
         let routes = settings.routes.clone();
         let callers = clients.len() + routes.incoming.len();
         if !(1..=128).contains(&callers) {
@@ -51,7 +61,11 @@ impl Group {
             index_of(&members, local).ok_or_else(|| invalid("local node is not a voter"))?;
         let scope = digest(
             &bytes(&(
-                "acton.ordered.v1",
+                if settings.local_only {
+                    "acton.local.v1"
+                } else {
+                    "acton.ordered.v1"
+                },
                 &canonical,
                 A::SCHEMA,
                 A::Command::MESSAGE_TYPE,
@@ -73,6 +87,7 @@ impl Group {
             target,
             members,
             clients,
+            local_only: settings.local_only,
             routes,
             local,
             config,

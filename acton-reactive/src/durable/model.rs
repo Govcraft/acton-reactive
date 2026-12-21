@@ -141,6 +141,16 @@ impl Model {
         Ok(())
     }
 
+    pub fn read<A: DurableActor>(&self) -> Result<A, DeliveryError> {
+        decode(&self.state)
+    }
+
+    pub fn sequence(&self, caller: usize) -> u64 {
+        self.receipts[caller]
+            .as_ref()
+            .map_or(0, |receipt| receipt.sequence)
+    }
+
     pub fn root(&self) -> Result<StateRoot, DeliveryError> {
         Ok(digest(&bytes(self)?))
     }

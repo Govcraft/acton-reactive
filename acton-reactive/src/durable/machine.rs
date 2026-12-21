@@ -107,7 +107,7 @@ pub(super) struct Machine<A> {
     pub group: Arc<Group>,
     replica: Replica<Change>,
     snapshot: Model,
-    applied: Model,
+    applied: Arc<Model>,
     peers: Vec<u64>,
     written: Option<Position>,
     actor: PhantomData<fn() -> A>,
@@ -157,7 +157,7 @@ impl<A: DurableActor> Machine<A> {
                 peers: vec![0; group.members.len()],
                 group,
                 replica,
-                applied: snapshot.clone(),
+                applied: Arc::new(snapshot.clone()),
                 snapshot,
                 written: None,
                 actor: PhantomData,
@@ -208,7 +208,7 @@ impl<A: DurableActor> Machine<A> {
         let mut machine = Self {
             group,
             replica,
-            applied: image.snapshot.clone(),
+            applied: Arc::new(image.snapshot.clone()),
             snapshot: image.snapshot,
             peers: image.peers,
             written: None,
@@ -245,6 +245,10 @@ impl<A: DurableActor> Machine<A> {
             snapshot_through: self.snapshot.through,
             state_root: self.applied.root()?,
         })
+    }
+
+    pub fn applied(&self) -> Arc<Model> {
+        self.applied.clone()
     }
 
     pub fn queues(&self) -> &[Queue] {
@@ -360,7 +364,7 @@ impl<A: DurableActor> Machine<A> {
                     if boundary < self.applied.through {
                         return Err(DeliveryError::Protocol);
                     }
-                    self.applied = incoming.clone();
+                    self.applied = Arc::new(incoming.clone());
                     self.snapshot = incoming;
                 }
                 // A new view can re-emit already applied entries. Use the
@@ -374,7 +378,7 @@ impl<A: DurableActor> Machine<A> {
         } else {
             self.apply_log()?;
             if self.applied.through - self.snapshot.through >= SNAPSHOT_INTERVAL {
-                self.snapshot = self.applied.clone();
+                self.snapshot = (*self.applied).clone();
                 self.replica
                     .trim_to(self.snapshot.through)
                     .map_err(|_| DeliveryError::Protocol)?;
@@ -402,7 +406,7 @@ impl<A: DurableActor> Machine<A> {
                 return Err(DeliveryError::Protocol);
             }
             // Validate speculative entries before releasing PrepareOk.
-            predicted = predicted.replay::<A>(&self.group, change)?;
+            predicted = Arc::new(predicted.replay::<A>(&self.group, change)?);
             if *number <= self.replica.commit_number() {
                 self.applied = predicted.clone();
             }

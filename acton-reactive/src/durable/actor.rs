@@ -121,6 +121,7 @@ pub struct ReplicaConfig {
     /// Duration of a logical protocol pulse, using the node clock.
     pub pulse: Duration,
     pub(super) routes: Routes,
+    pub(super) local_only: bool,
 }
 
 impl ReplicaConfig {
@@ -138,6 +139,7 @@ impl ReplicaConfig {
             path: path.into(),
             pulse: Duration::from_millis(50),
             routes: Routes::default(),
+            local_only: false,
         }
     }
 
@@ -145,6 +147,16 @@ impl ReplicaConfig {
     #[must_use]
     pub fn allow(mut self, peer: PeerId) -> Self {
         self.clients.insert(peer);
+        self
+    }
+
+    /// Accept submissions only through a voter's local [`ReplicaHandle`](super::ReplicaHandle).
+    /// All voters become local callers. A local group cannot also grant
+    /// remote access with `allow` or `receive_from`. Replication still
+    /// uses the authenticated network and a durable majority.
+    #[must_use]
+    pub const fn local_only(mut self) -> Self {
+        self.local_only = true;
         self
     }
 

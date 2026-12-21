@@ -329,3 +329,70 @@ async fn inbox_is_bounded_and_stops_on_uncertain_local_writes() -> anyhow::Resul
     assert!(account.resume_inbox(&path).await.is_err());
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn local_replicas_report_one_committed_checkpoint_and_reject_remote_commands(
+) -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let mesh = Mesh::start(&app)?;
+    let dir = tempfile::tempdir()?;
+    let key = address("controller");
+    let settings = |index: usize| {
+        ReplicaConfig::new(key.clone(), mesh.ids, dir.path().join(index.to_string()))
+            .with_pulse(Duration::from_millis(30))
+    };
+    let mixed = settings(0).local_only().allow(mesh.caller.id());
+    assert!(mesh.voters[0]
+        .create_replica::<Accounts>(mixed)
+        .await
+        .is_err());
+    let mut handles = Vec::new();
+    for (index, node) in mesh.voters.iter().enumerate() {
+        handles.push(
+            node.create_replica::<Accounts>(settings(index).local_only())
+                .await?,
+        );
+    }
+    let leader = handles
+        .iter()
+        .position(|h| h.status().role == ReplicaRole::Primary)
+        .unwrap();
+    let primary = &handles[leader];
+    assert_eq!(primary.submit(order(1, 42), WAIT).await?, (42, 100));
+    for (i, handle) in handles.iter().enumerate() {
+        handle.wait_for(WAIT, |s| s.committed == 1).await?;
+        let point = handle.checkpoint()?;
+        assert_eq!(point.local_sequence, Some(u64::from(i == leader)));
+        assert_eq!(point.status.committed, 1);
+        assert_eq!(point.state.total, 42);
+        assert_eq!(
+            mesh.voters[i].actor(&key).peer(),
+            Err(DeliveryError::NoRoute)
+        );
+    }
+    for (i, handle) in handles.iter().enumerate() {
+        if i != leader {
+            handle.shutdown().await;
+        }
+    }
+    assert_eq!(
+        primary
+            .submit(order(2, 23), Duration::from_millis(150))
+            .await,
+        Err(DeliveryError::Timeout)
+    );
+    let point = primary.checkpoint()?;
+    assert_eq!((point.status.prepared, point.status.committed), (2, 1));
+    assert_eq!(point.local_sequence, Some(1));
+    assert_eq!(point.state.total, 42);
+    primary.shutdown().await;
+    let public = mesh
+        .ids
+        .into_iter()
+        .fold(settings(leader), ReplicaConfig::allow);
+    assert!(mesh.voters[leader]
+        .resume_replica::<Accounts>(public)
+        .await
+        .is_err());
+    app.shutdown_all().await
+}
