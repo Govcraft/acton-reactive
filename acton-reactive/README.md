@@ -34,6 +34,13 @@ shows typed requests, timers, supervision and shutdown in one application.
 - `catch-handler-panics` isolates panicking handlers by default.
 - `ipc` adds Unix socket messaging, subscriptions and streaming.
   `ipc-messagepack` also enables MessagePack.
+- `distributed` adds authenticated nodes, peer discovery, explicit
+  `agent://` exports and typed remote sends and requests.
+- `ordered` adds majority commits, deterministic replay, durable client
+  inboxes and replicated outboxes. `crdt` lets actors accept and merge
+  offline writes. `durable` enables both. Built-in journals require Unix.
+- `fleet` adds distributed supervision, placement and native checkpoints.
+  `wasm` also supports deploying and recovering a Wasm module.
 - `portable` exposes typed actors under `acton_reactive::portable`.
 
 Managed actors require `std`. Use `acton-core` directly for `no_std`
@@ -41,5 +48,10 @@ applications. Applications using Tokio-specific I/O can install
 `acton_tokio::TokioContext` on an Acton runtime builder. See the
 [architecture and release checks](https://github.com/Govcraft/acton-reactive/blob/main/acton-executor/ARCHITECTURE.md)
 for storage, scheduler and integration choices.
+
+See the [distributed examples](https://github.com/Govcraft/acton-reactive/tree/main/acton-reactive/examples)
+and [ESP32 monitor](https://github.com/Govcraft/acton-reactive/tree/main/devices/monitor).
+The [Acton skill](https://github.com/Govcraft/acton-reactive/tree/main/skills/acton-reactive)
+ships in this crate under `skills/acton-reactive`.
 
 Licensed under Apache-2.0 or MIT.

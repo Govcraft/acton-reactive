@@ -10,7 +10,12 @@ flowchart TD
     B --> C[Hosted runtime]
     B --> D[Actor driver]
     B -. Unix IPC .-> E[async-io socket readiness]
-    F[Portable application] --> G[acton-core]
+    B -. authenticated network .-> N[Node]
+    N -. ordered commits .-> R[acton-consensus]
+    N -. offline updates .-> M[Merge journal]
+    N -. assigned workers .-> P[Native or Wasm actors]
+    N -. device gateway .-> G[acton-core]
+    F[Portable application] --> G
     G --> D
     F --> H[Fixed-capacity scheduler]
     F -. optional .-> C
@@ -42,11 +47,22 @@ future. An idle runner can return to the application or wait on a `Parker`.
 A parker must latch a wake that races with sleep.
 
 The [hosted scheduler](src/runtime) accepts dynamically submitted `Send`
-futures with owned output. Each task has a unique key. A worker takes sole
-ownership of a job for one poll. Wakes during that poll are coalesced and
+futures with owned output. A task key combines a reusable slot and a
+generation. An old waker or abort handle cannot affect a later occupant.
+A worker takes sole ownership of a job for one poll. Wakes during that poll are coalesced and
 the worker queues a pending job at the back of the ready queue. Polling,
 waking and destruction happen outside the queue lock. A borrowed root may
 use local data. The current-thread driver alternates its root with ready work.
+
+Tasks leave the ready queue in FIFO order. A new arrival wakes the
+most recently parked worker. If work remains, that worker wakes another
+before polling. A task that yields when it is the only ready job can
+resume on the active worker without waking a second thread.
+
+A bounded mailbox stores one waiting reader. When the reader frees a
+slot it wakes one blocked writer. A cancelled writer passes an unused
+notification on to the next waiter. Closing stops admission while
+preserving accepted messages for the receiver to drain.
 
 A join handle reports completion, panic or cancellation. Dropping the handle
 detaches the task. Dropping the runtime cancels unfinished tasks and stops its
@@ -60,10 +76,18 @@ The driver cannot preempt a blocking handler. Managed actors flush pending
 reads at write barriers, preserve FIFO order at shutdown, and coordinate
 supervised children through the same actor loop.
 
-Call `shutdown_all().await` before dropping the runtime. The broker flushes
-broadcasts first. Root actors stop their children and drain earlier mail.
-Closing task registration also retires idle builders and prevents a suspended
-startup hook from submitting work after shutdown. The broker stops last.
+Root registration follows the idle builder and then the running task.
+When either exits, the registration retires along with its built-in
+broker subscriptions and owned IPC names. Runtime clones share a registry.
+An application handle can outlive that entry or be dropped while the
+actor is still running. Await `stop` to end a temporary actor.
+
+Call `shutdown_all().await` before dropping the runtime. The runtime
+shuts down remote admission, requests a broker flush and asks roots to
+stop. Graceful shutdown drains admitted mail before stopping children.
+Closing task registration also retires idle builders and prevents a
+suspended startup hook from submitting work after shutdown. The broker
+stops last. Use an application acknowledgement for downstream effects.
 
 ## Integration boundaries
 
@@ -111,6 +135,31 @@ frame after a mailbox restart and a frame with the wrong alias. These test
 frames model one connection. A real transport must invalidate routes on
 reconnect and retire an alias before its generation wraps.
 
+## Placement and recovery
+
+A [node](../acton-reactive/src/distributed) accepts typed operations over
+authenticated connections. Fixed seeds, peer introductions and multicast
+can supply endpoints. The pinned identity, server name, caller grant and
+operation contract still control access. A direct managed send confirms
+admission. A timeout can leave the operation's result unknown.
+
+- The [ordered protocol](../acton-consensus/src/lib.rs) consumes logical
+  ticks and authenticated messages. The host persists updates before
+  applying the resulting effects. Application transitions receive recorded
+  inputs to make replay independent of a machine's clock and random source.
+- The [journal](../acton-reactive/src/durable) supports client queues,
+  outgoing commands and destination receipts. Source and destination
+  commit separately. Offline merge actors keep a local journal and
+  converge by exchanging states.
+- [Placement](../acton-reactive/src/distributed/fleet) commits assignments
+  and checkpoints through voters. Eligible workers offer a native factory
+  or a Wasm host. A replacement restores the latest committed checkpoint.
+  A Wasm deployment also carries the binary. External resources need
+  their own fencing or idempotency mechanism.
+- The [ESP32 monitor](../devices/monitor/README.md) connects a fixed
+  scheduler to a managed gateway. It keeps control logic local during
+  Wi-Fi loss and replays pending readings when the link recovers.
+
 ## Release checks
 
 Run `make check-scheduler` from the workspace root. The target checks
@@ -121,7 +170,10 @@ launches a supervisor, runs an independent future, schedules a message,
 asks for the result and verifies shutdown. It runs with defaults disabled,
 with defaults enabled and, on Unix, with IPC and portable actors enabled.
 
-`make prepare-release` adds packaging and verification of the workspace.
+`make prepare-release` adds distributed and host device checks, then
+packages the workspace and verifies the embedded skill. Separately,
+`make emulate-esp32c6` boots the C6 image. Run the [Criterion comparison](../scripts/criterion/README.md)
+on an idle machine to measure completed work against v10.
 The [Rust workflow](../.github/workflows/rust.yml) exercises the optional
 adapters separately, checks the embedded targets, and runs the temperature
 and addressing examples in QEMU and simavr.

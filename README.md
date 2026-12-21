@@ -67,6 +67,34 @@ The `portable` feature exposes the [portable API](acton-reactive/tests/portable_
 to managed applications. The [addressing example](acton-core/examples/addressed/main.rs)
 maps a public agent URI and a local ERN to a live portable mailbox.
 
+## Connect actors on different machines
+
+Give an actor an explicit `agent://` address, authenticate the peers and
+grant access to its typed operations. A remote actor handle can send a
+message or ask for a reply inside a local handler. Start with the
+[two-host counter](acton-docs-site/src/app/docs/distributed/connecting-nodes/page.md).
+The examples below run on loopback from the repository root.
+
+```sh
+cargo run --locked -p acton-reactive --features distributed --example distributed_counter
+cargo run --locked -p acton-reactive --features ordered --example ordered_failover
+cargo run --locked -p acton-reactive --features crdt --example offline_counter
+cargo run --locked -p acton-reactive --features wasm --example mobile_counter
+```
+
+| Requirement | Feature and guide |
+| --- | --- |
+| Discover peers and authorize operations | [`distributed`](acton-docs-site/src/app/docs/distributed/connecting-nodes/page.md) |
+| Agree on ordered updates or merge offline writes | [`ordered` or `crdt`](acton-docs-site/src/app/docs/distributed/durable-actors/page.md), or `durable` for both |
+| Recover queued requests and outgoing commands | [`ordered` inbox and outbox](acton-docs-site/src/app/docs/distributed/transactions/page.md) |
+| Move an actor and its checkpoint to another worker | [`fleet`](acton-docs-site/src/app/docs/distributed/placement/page.md) |
+| Deploy and recover Wasm behavior with state | [`wasm`](acton-docs-site/src/app/docs/distributed/wasm-actors/page.md) |
+| Control a device through a gateway | [Device links](acton-docs-site/src/app/docs/distributed/device-links/page.md) and the [ESP32 monitor](devices/monitor/README.md) |
+
+Built-in journals require Unix. Run `make check-distributed` for the
+replication and placement tests. `make check-edge` exercises the monitor
+on the host. `make emulate-esp32c6` boots the firmware in esp-emu.
+
 ## Integrate with an existing application
 
 Portable actor futures run on any executor that can poll them. Only add an
@@ -81,6 +109,15 @@ Neither adapter is a dependency of the three crates above, even with all
 features enabled. See the [execution architecture](acton-executor/ARCHITECTURE.md)
 for the ownership and shutdown rules. Run `make check-scheduler` to verify
 both schedulers and a fresh application with only `acton-reactive`.
+
+## Measure completed work
+
+Run `cargo bench --locked -p acton-reactive --bench scheduler` for the
+current checkout. The [Criterion comparison](scripts/criterion/README.md)
+runs the same workloads on v10 with Tokio and v11 with Acton. It reports
+time per completed operation on a single thread and a four-worker pool.
+Use `--min-improvement 10` to check for at least 10% lower median time on
+each workload and flag any slower pair.
 
 ## Getting Started
 

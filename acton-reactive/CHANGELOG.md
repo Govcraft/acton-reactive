@@ -35,9 +35,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default is 64. A suspension restores the budget.
 - Applications can opt into the separate `acton-tokio` and `acton-embassy`
   crates to reuse existing I/O drivers or channels.
+- Authenticated nodes support pinned peers, introductions, IPv4 multicast
+  discovery, authorized agent URI exports, typed messages and replies.
+- Ordered actors use Acton consensus, deterministic replay and majority
+  recovery. Durable client inboxes and replicated outboxes retain pending
+  messages. Mergeable actors accept local writes during partitions.
+- `fleet` assigns actors to eligible workers and moves the last committed
+  checkpoint. `wasm` also replicates a deployable module.
+- Bounded streams and authenticated datagrams support device links. The
+  ESP32 monitor demonstrates recovery after a Wi-Fi outage.
+- The Acton 11 skill ships in the crate and as a standalone archive.
+- The Criterion suite compares completed workloads against the v10 release.
+
+### Changed
+
+- Runtime clones share the root registry. `actor_count` includes live
+  builders and running roots from all clones. Completed roots retire their
+  registrations, built-in subscriptions and owned IPC names.
+- The hosted scheduler reuses task slots and wakes recently parked workers
+  first. Bounded mailboxes notify waiting producers as capacity opens.
+  Managed actors build reply envelopes on demand and share broadcast data.
 
 ### Fixed
 
+- A restarted child that stops before its start report reaches the
+  supervisor can restart again under its policy.
 - Shutdown retires idle actor builders immediately and rejects late
   registration from a suspended startup hook.
 - A client can receive the server's admission refusal even if its first
