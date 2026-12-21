@@ -1,4 +1,5 @@
-//! Acton's hosted runtime for owned tasks, deadlines and actor communication.
+//! Runtime-independent clocks, mailboxes and task coordination.
 
 pub mod mpsc;
+pub mod sync;
 pub mod time;
