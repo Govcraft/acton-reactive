@@ -111,13 +111,25 @@ See [Configuration](/docs/configuration) for where the file lives and the full l
 
 ## Measuring
 
-Don't tune on intuition. The repository ships a [Divan](https://docs.rs/divan) benchmark suite covering actor creation, single- and multi-actor message throughput, and ping-pong latency:
+The Criterion suite times completed requests, processed messages and
+broker deliveries alongside raw tasks and channels. Run it in the current
+checkout or use the [comparison script](https://github.com/Govcraft/acton-reactive/tree/main/scripts/criterion)
+to compare v10 on Tokio against v11 on Acton's scheduler.
 
-```bash
-cargo bench --package acton-reactive
+```shell
+cargo bench --locked -p acton-reactive --bench scheduler
+python3 scripts/criterion/compare.py
 ```
 
-Run it before and after a change on your own hardware — absolute numbers vary far too much across machines to be worth quoting. For finding hot spots in *your* application rather than the framework, reach for `tracing` spans (below) or a sampling profiler such as `perf` or `samply`.
+The script needs the `acton-reactive-v10.0.0` tag and Python 3.12 or newer.
+It runs the same workloads on a current-thread runtime and a four-worker
+pool. It alternates execution order and saves raw measurements and a
+CSV summary. Compare each workload separately. A lower time per operation
+means less time for that workload.
+
+For the Divan suite, including allocation tracking, use
+`cargo bench --locked -p acton-reactive --bench actor_benchmarks`.
+Use tracing or a sampling profiler to identify hot paths in your application.
 
 ---
 
@@ -296,7 +308,7 @@ tracing_subscriber::fmt::init();
 - Use `Arc` for large data in messages
 - Tune `with_inbox_capacity` for bursty actors
 - Consider `default-features = false` to drop panic protection in well-tested production handlers
-- Measure with `cargo bench` and `tracing` — don't guess
+- Measure completed work with `cargo bench` and inspect timing with `tracing`
 
 ---
 
