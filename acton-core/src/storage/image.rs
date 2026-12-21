@@ -83,6 +83,10 @@ impl<F: Flash, T: Image> Store<F, T> {
         Ok(&self.value)
     }
 
+    pub(super) fn remaining_writes(&self) -> Result<u64, Error<F::Error>> {
+        Ok(u64::MAX - self.generation.ok_or(Error::Poisoned)?)
+    }
+
     pub(super) fn change<R>(
         &mut self,
         update: impl FnOnce(&mut T) -> R,

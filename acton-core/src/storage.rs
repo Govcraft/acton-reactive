@@ -2,7 +2,8 @@
 //!
 //! A driver implementing [`Flash`] supplies a pair of independently erasable
 //! banks per writer. [`RamFlash`] exercises the same interface in RAM.
-//! Initialize [`Journal`] once, then resume it on boot. A commit writes the
+//! Create a [`Journal`] for an opaque checkpoint or an [`Outbox`] for a
+//! durable FIFO of requests. Resume it on boot. A commit writes the
 //! inactive bank, synchronizes its data and checksum, and writes the commit
 //! word before retiring the old bank. A reset during an update can expose
 //! either complete state. On a failed write, reopen to determine which one.
@@ -16,9 +17,11 @@
 mod flash;
 mod image;
 mod journal;
+mod outbox;
 
 pub use flash::{Bank, Flash, RamFlash, RamFlashError, WORD_SIZE};
 pub use journal::Journal;
+pub use outbox::{Outbox, OutboxStatus, Pending};
 
 /// Stable, opaque binding provisioned with a storage partition.
 ///
@@ -64,6 +67,14 @@ pub enum Error<E> {
     Ambiguous,
     /// A requested value exceeds its configured bound.
     TooLarge,
+    /// All outbox entries are occupied. Consume and acknowledge the head.
+    Full,
+    /// A sequence is out of order, absent or already retired.
+    Sequence,
+    /// A sequence already has different command or reply bytes.
+    Conflict,
+    /// Acknowledgement requires a stored reply.
+    NoReply,
     /// Incrementing a persistent counter would wrap it.
     Exhausted,
     /// An earlier write failed. Reopen the partition to learn its outcome.
@@ -82,6 +93,10 @@ impl<E: core::fmt::Display> core::fmt::Display for Error<E> {
             Self::Corrupt => "storage failed integrity checks",
             Self::Ambiguous => "storage generations are inconsistent",
             Self::TooLarge => "value exceeds the configured size",
+            Self::Full => "device outbox is full",
+            Self::Sequence => "unexpected outbox sequence",
+            Self::Conflict => "outbox sequence reused with different bytes",
+            Self::NoReply => "device outbox has no stored reply",
             Self::Exhausted => "persistent counter exhausted",
             Self::Poisoned => "an uncertain write requires recovery",
         })

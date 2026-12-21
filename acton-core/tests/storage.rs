@@ -1,4 +1,7 @@
-use acton_core::storage::{Bank, Error, Flash, Journal, RamFlash, RamFlashError, Scope, WORD_SIZE};
+use acton_core::storage::{
+    Bank, Error, Flash, Journal, Outbox, OutboxStatus, Pending, RamFlash, RamFlashError, Scope,
+    WORD_SIZE,
+};
 
 #[test]
 fn flash_enforces_alignment_and_erases_only_the_requested_bank() {
@@ -84,4 +87,129 @@ fn each_bank_must_fit_the_entire_largest_image() {
         state = Journal::resume(state.into_flash(), SCOPE).unwrap();
         assert_eq!(state.load().unwrap(), bytes);
     }
+}
+
+type Queue = Outbox<RamFlash<160>, 2, 24>;
+
+#[test]
+fn a_full_outbox_keeps_room_for_the_reply_through_every_restart() {
+    assert_eq!(Queue::required_bank_size(), Some(160));
+    assert_eq!(Outbox::<RamFlash<80>, 0, 4>::required_bank_size(), None);
+    assert!(matches!(
+        Outbox::<_, 2, 24>::create(RamFlash::<144>::new(), SCOPE),
+        Err(Error::Capacity)
+    ));
+    let mut queue = Queue::create(RamFlash::new(), SCOPE).unwrap();
+    assert_eq!(queue.scope(), SCOPE);
+    assert_eq!(queue.front(), Ok(None));
+    assert_eq!(queue.enqueue(&[0; 25]), Err(Error::TooLarge));
+    assert_eq!(queue.enqueue(&[1; 24]), Ok(1));
+    assert_eq!(queue.enqueue(&[2; 24]), Ok(2));
+    assert_eq!(queue.enqueue(&[3; 24]), Err(Error::Full));
+
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    assert_eq!(
+        queue.front(),
+        Ok(Some(Pending {
+            sequence: 1,
+            command: &[1; 24],
+            reply: None,
+        }))
+    );
+    assert_eq!(queue.acknowledge(1), Err(Error::NoReply));
+    assert_eq!(queue.record_reply(1, &[9; 25]), Err(Error::TooLarge));
+    queue.record_reply(1, &[9; 24]).unwrap();
+
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    assert_eq!(
+        queue.status(),
+        Ok(OutboxStatus {
+            acknowledged: 0,
+            pending: 2,
+            ready: true,
+        })
+    );
+    assert_eq!(
+        queue.front(),
+        Ok(Some(Pending {
+            sequence: 1,
+            command: &[1; 24],
+            reply: Some(&[9; 24]),
+        }))
+    );
+    assert_eq!(queue.enqueue(b"three"), Err(Error::Full));
+    queue.acknowledge(1).unwrap();
+
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    assert_eq!(
+        queue.status(),
+        Ok(OutboxStatus {
+            acknowledged: 1,
+            pending: 1,
+            ready: false,
+        })
+    );
+    assert_eq!(
+        queue.front(),
+        Ok(Some(Pending {
+            sequence: 2,
+            command: &[2; 24],
+            reply: None,
+        }))
+    );
+    queue.record_reply(2, &[]).unwrap();
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    assert_eq!(queue.front().unwrap().unwrap().reply, Some([].as_slice()));
+    queue.acknowledge(2).unwrap();
+
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    assert_eq!(queue.front(), Ok(None));
+    assert_eq!(queue.enqueue(&[]), Ok(3));
+    let queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    assert_eq!(queue.front().unwrap().unwrap().command, b"");
+}
+
+#[test]
+fn replay_accepts_only_identical_commands_and_replies_for_their_original_sequence() {
+    let mut queue = Queue::create(RamFlash::new(), SCOPE).unwrap();
+    assert_eq!(queue.enqueue_at(0, b"zero"), Err(Error::Sequence));
+    assert_eq!(queue.acknowledge(0), Err(Error::Sequence));
+    assert_eq!(queue.enqueue_at(2, b"gap"), Err(Error::Sequence));
+    queue.enqueue_at(1, b"first").unwrap();
+    queue.enqueue_at(2, b"second").unwrap();
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    queue.enqueue_at(1, b"first").unwrap();
+    queue.enqueue_at(2, b"second").unwrap();
+    assert_eq!(queue.enqueue_at(2, b"changed"), Err(Error::Conflict));
+    assert_eq!(queue.record_reply(2, b"early"), Err(Error::Sequence));
+    assert_eq!(queue.acknowledge(2), Err(Error::Sequence));
+    queue.record_reply(1, b"done").unwrap();
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    queue.record_reply(1, b"done").unwrap();
+    assert_eq!(queue.record_reply(1, b"other"), Err(Error::Conflict));
+    queue.acknowledge(1).unwrap();
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE).unwrap();
+    queue.acknowledge(1).unwrap();
+    assert_eq!(queue.enqueue_at(1, b"first"), Err(Error::Sequence));
+    assert_eq!(queue.record_reply(1, b"late"), Err(Error::Sequence));
+    assert_eq!(queue.front().unwrap().unwrap().command, b"second");
+}
+
+#[test]
+fn a_queue_cannot_resume_a_checkpoint_or_another_delivery_stream() {
+    let mut media = RamFlash::<160>::new();
+    Outbox::<_, 2, 24>::create(&mut media, SCOPE).unwrap();
+    assert!(matches!(
+        Journal::<_, 8>::resume(&mut media, SCOPE),
+        Err(Error::WrongFormat)
+    ));
+    assert!(matches!(
+        Queue::resume(media, Scope::new(*b"thermostat-v0002")),
+        Err(Error::WrongScope)
+    ));
+    let journal = Journal::<_, 8>::create(RamFlash::new(), SCOPE, b"sample").unwrap();
+    assert!(matches!(
+        Queue::resume(journal.into_flash(), SCOPE),
+        Err(Error::WrongFormat)
+    ));
 }
