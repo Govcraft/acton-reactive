@@ -8,6 +8,8 @@
 use core::fmt;
 
 mod binding;
+#[cfg(feature = "secure-link")]
+pub mod datagram;
 mod frame;
 pub use binding::Binding;
 pub use frame::{frame_len, Frame, Kind, HEADER_LEN, MAX_FRAME_LEN, MAX_PAYLOAD_LEN, VERSION};
