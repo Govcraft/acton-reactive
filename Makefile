@@ -1,4 +1,4 @@
-.PHONY: prepare-release package-release check-scheduler check-distributed check-edge check-esp32c6
+.PHONY: prepare-release package-release check-scheduler check-distributed check-edge check-esp32c6 emulate-esp32c6
 .PHONY: publish-all publish-test publish-macro publish-reactive publish-force
 
 # The default target only builds and verifies local release artifacts.
@@ -49,6 +49,11 @@ check-esp32c6:
 		--locked --release --target riscv32imac-unknown-none-elf --no-default-features --features esp32c6 -- -D warnings
 	RUSTFLAGS="$(RUSTFLAGS) -C link-arg=-Tlinkall.x" cargo build --manifest-path devices/monitor/firmware/Cargo.toml \
 		--locked --release --target riscv32imac-unknown-none-elf --no-default-features --features esp32c6
+
+# Boot the release firmware with Espressif's virtual Wi-Fi access point.
+emulate-esp32c6: check-esp32c6
+	cargo build --manifest-path devices/monitor/Cargo.toml --locked -p monitor-host
+	python3 -B devices/monitor/emulate.py
 
 # Publish the verified workspace versions in dependency order. These targets
 # are explicit so preparing a release never changes versions or uploads crates.

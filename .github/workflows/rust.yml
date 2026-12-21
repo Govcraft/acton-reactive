@@ -105,8 +105,21 @@ jobs:
         for target in riscv32imac-unknown-none-elf thumbv6m-none-eabi thumbv7em-none-eabi; do
           cargo check --locked -p acton-embassy --lib --no-default-features --target "$target"
         done
-    - name: Test disconnected operation and build the ESP32-C6 monitor
-      run: make check-edge check-esp32c6
+    - name: Test disconnected operation and boot the ESP32-C6 monitor
+      run: |
+        make check-edge
+        tools="$RUNNER_TEMP/acton-emulator"
+        mkdir -p "$tools"
+        (
+          \cd "$tools"
+          curl -fsSL --retry 3 https://github.com/esp-rs/espflash/releases/download/v4.7.0/espflash-x86_64-unknown-linux-gnu.zip -o espflash.zip
+          curl -fsSL --retry 3 https://github.com/espressif/esp-emulator/releases/download/v1.6.0/esp-emu-1.6.0-x86_64-unknown-linux-gnu.tar.gz -o esp-emu.tar.gz
+          echo "8ab3bafeb212ccb1d7a9c422936b9bc86f8b00fe2731053ed8ab875c8d2f0c4d  espflash.zip" | sha256sum --check
+          echo "702c6b3e10eeca2634c4a760cb7f03997a47cbf30c58fc155c95f7b610402dec  esp-emu.tar.gz" | sha256sum --check
+          unzip espflash.zip espflash
+          tar -xzf esp-emu.tar.gz --strip-components=1 esp-emu-1.6.0-x86_64-unknown-linux-gnu/esp-emu
+        )
+        PATH="$tools:$PATH" make emulate-esp32c6
     - name: Run standalone and Embassy examples on an emulated Cortex-M4
       run: |
         sudo apt-get update -qq
