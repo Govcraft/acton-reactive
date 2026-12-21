@@ -230,3 +230,177 @@ async fn the_new_primary_restores_a_lagging_member_from_a_snapshot() -> anyhow::
     cluster.synced(20).await?;
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn an_isolated_primary_cannot_ack_a_new_command() -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let mut cluster = Cluster::start(&app).await?;
+    let actor = cluster.remote();
+    assert_eq!(actor.ask(add(1, 4)).await?, (4, 4, 7));
+    cluster.synced(1).await?;
+    let primary = cluster.index(actor.peer()?);
+    let followers = [(primary + 1) % 3, (primary + 2) % 3];
+    for i in followers {
+        cluster.stop_node(i).await?;
+    }
+    let result = actor
+        .ask_with_timeout(add(2, 3), Duration::from_millis(450))
+        .await;
+    assert_eq!(result, Err(DeliveryError::Timeout));
+    assert_eq!(cluster.replicas[primary].status().committed, 1);
+    for i in followers {
+        cluster.reconnect(&app, i)?;
+        cluster.replicas[i] = cluster.nodes[i]
+            .resume_replica::<Meter>(cluster.settings[i].clone())
+            .await?;
+    }
+    cluster.replicas[primary]
+        .wait_for(WAIT, |s| s.view > 0 && s.primary.is_some())
+        .await?;
+    let selected = cluster.replicas[primary].status().primary.unwrap();
+    let current = cluster.client.actor_at(selected, &address());
+    current.wait_available(WAIT).await?;
+    assert_eq!(current.ask(add(2, 3)).await?, (7, 8, 14));
+    cluster.synced(2).await?;
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn a_lost_journal_requires_explicit_nonvoting_recovery() -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let mut cluster = Cluster::start(&app).await?;
+    let actor = cluster.remote();
+    let lost = (cluster.index(actor.peer()?) + 1) % 3;
+    cluster.stop_node(lost).await?;
+    for seq in 1..=12 {
+        assert_eq!(actor.ask(add(seq, 1)).await?, (seq, 4 * seq, 7 * seq));
+    }
+    cluster.reconnect(&app, lost)?;
+    let mut settings = cluster.settings[lost].clone();
+    settings.path.set_file_name("replacement.journal");
+    let node = &cluster.nodes[lost];
+    assert_eq!(
+        node.resume_replica::<Meter>(settings.clone())
+            .await
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!settings.path.exists());
+    assert!(node
+        .replace_replica::<Meter>(settings.clone(), 1)
+        .await
+        .is_err());
+    cluster.replicas[lost] = node.replace_replica::<Meter>(settings.clone(), 2).await?;
+    cluster.synced(12).await?;
+    assert_eq!(cluster.replicas[lost].status().generation, 2);
+    assert!(cluster.replicas[lost].status().snapshot_through >= 8);
+    assert_eq!(actor.ask(add(13, 1)).await?, (13, 52, 91));
+    cluster.synced(13).await?;
+    cluster.replicas[lost].shutdown().await;
+    assert_eq!(
+        node.create_replica::<Meter>(settings)
+            .await
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    app.shutdown_all().await
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct RevisedMeter(Meter);
+
+impl DurableActor for RevisedMeter {
+    const SCHEMA: &'static str = "test.meter.v2";
+    type Command = Add;
+    type Reply = (u64, u64, u64);
+
+    fn apply(&mut self, command: Add, input: RecordedInput) -> Self::Reply {
+        self.0.apply(command, input)
+    }
+}
+
+#[acton_test]
+async fn wrong_owner_membership_schema_and_corruption_fail_closed() -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let cluster = Cluster::start(&app).await?;
+    let actor = cluster.remote();
+    actor.ask(add(1, 4)).await?;
+    cluster.synced(1).await?;
+    for replica in &cluster.replicas {
+        replica.shutdown().await;
+    }
+    let settings = cluster.settings[0].clone();
+    let before = std::fs::read(&settings.path)?;
+    assert!(cluster.nodes[0]
+        .resume_replica::<RevisedMeter>(settings.clone())
+        .await
+        .is_err());
+    let mut different = settings.clone();
+    different.address = AgentUri::parse(&address().canonical().replace("/meters/", "/other/"))?;
+    assert!(cluster.nodes[0]
+        .resume_replica::<Meter>(different)
+        .await
+        .is_err());
+    let mut different = settings.clone();
+    different.clients.insert(cluster.nodes[1].id());
+    assert!(cluster.nodes[0]
+        .resume_replica::<Meter>(different)
+        .await
+        .is_err());
+    assert!(cluster.nodes[1]
+        .resume_replica::<Meter>(settings.clone())
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&settings.path)?, before);
+    let mut corrupt = before;
+    *corrupt.last_mut().unwrap() ^= 1;
+    std::fs::write(&settings.path, &corrupt)?;
+    assert_eq!(
+        cluster.nodes[0]
+            .resume_replica::<Meter>(settings.clone())
+            .await
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(std::fs::read(&settings.path)?, corrupt);
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn a_failed_disk_write_releases_neither_votes_nor_replies() -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let cluster = Cluster::start(&app).await?;
+    let actor = cluster.remote();
+    let primary = cluster.index(actor.peer()?);
+    assert_eq!(actor.ask(add(1, 5)).await?, (5, 4, 7));
+    cluster.synced(1).await?;
+    // A preexisting staging directory makes the next atomic replacement
+    // fail even with elevated permissions. The committed image is untouched.
+    let blocked = cluster.settings[primary].path.with_added_extension("tmp");
+    std::fs::create_dir(&blocked)?;
+    let outcome = actor.ask(add(2, 7)).await;
+    assert!(matches!(
+        outcome,
+        Err(DeliveryError::Unavailable | DeliveryError::StaleRoute | DeliveryError::NoRoute)
+    ));
+    let failed = cluster.replicas[primary]
+        .wait_for(WAIT, |s| s.role == ReplicaRole::Failed)
+        .await?;
+    assert_eq!(failed.committed, 1);
+    std::fs::remove_dir(blocked)?;
+    let follower = (primary + 1) % 3;
+    let active = cluster.replicas[follower]
+        .wait_for(WAIT, |s| s.view > 0 && s.primary.is_some())
+        .await?;
+    assert_eq!(active.committed, 1);
+    let route = cluster.client.actor_at(active.primary.unwrap(), &address());
+    route.wait_available(WAIT).await?;
+    assert_eq!(route.ask(add(2, 1)).await?, (6, 8, 14));
+    app.shutdown_all().await
+}
