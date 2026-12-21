@@ -41,11 +41,14 @@ name = "acton-executor"
 version = "10.1.0"
 dependencies = [
  "acton-macro",
+ "cocorico",
  "cortex-m",
  "cortex-m-rt",
  "critical-section",
  "embassy-executor",
  "embassy-sync",
+ "pin-project-lite",
+ "portable-atomic",
  "semihosting",
  "static_cell",
  "tokio",
@@ -354,6 +357,12 @@ name = "clap_lex"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
+
+[[package]]
+name = "cocorico"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18417d419b10ac224be147b2c3f04bb04ba1ee3fa3d06a01704432228f0096e3"
 
 [[package]]
 name = "commands"

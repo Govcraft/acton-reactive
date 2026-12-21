@@ -1,15 +1,15 @@
 #![no_std]
 #![forbid(unsafe_code, missing_docs)]
 
-//! A cooperative actor loop for embedded and hosted Rust.
+//! A standalone future scheduler and cooperative actor loop for embedded and hosted Rust.
 //!
-//! The host polls one future per actor. Acton bounds the number of ready
-//! turns, flushes deferred work, and preserves the reason for a graceful stop
-//! while the inbox drains. The host owns spawning, timers and wakeups.
+//! Use [`Scheduler`] to poll independent futures directly, or run each actor
+//! on an existing async runtime. Acton bounds consecutive ready turns and
+//! preserves the reason for a graceful stop while the inbox drains.
 //!
 //! Use [`run_mailbox`] for a typed inbox and an async message handler. Implement
 //! [`Driver`] for actors that also handle timers, cancellation or batched reads.
-//! No executor, allocator, thread-safety bound or clock is required by the core.
+//! Neither the scheduler nor the actor driver requires an allocator or a clock.
 
 use core::future::{poll_fn, ready, Future};
 use core::num::NonZeroUsize;
@@ -18,8 +18,10 @@ use core::pin::pin;
 use core::task::Poll;
 
 mod mailbox;
+mod scheduler;
 
 pub use mailbox::{run_mailbox, Inbox};
+pub use scheduler::{Busy, Idle, Parker, Runner, Scheduler, SpawnError, Task};
 
 /// Maximum number of consecutive ready turns before returning control to the host.
 ///

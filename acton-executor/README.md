@@ -1,9 +1,50 @@
 # acton-executor
 
-An actor loop that runs on a host's async executor. The default build uses
-only `core`, with no allocator or runtime dependency. The host provides the
-mailbox, wakes sleeping tasks and drives I/O. Acton limits how much ready
-work an actor can consume and coordinates shutdown.
+Acton schedules independent futures and runs cooperative actor loops.
+The default build uses `no_std` without an allocator. Use the standalone
+scheduler directly or run an actor on an existing runtime. The application
+provides device I/O and clocks.
+
+## Run standalone
+
+Reserve static storage for wake signals. Pin each task locally and register
+it with the runner. The futures can borrow data and return different types.
+
+```rust
+use acton_executor::{Scheduler, Task};
+use core::pin::pin;
+
+static SCHEDULER: Scheduler<2> = Scheduler::new();
+let samples = [21, 33, 31, 28, 34, 24];
+let mut peak = pin!(Task::new(async { samples.iter().max().copied() }));
+let mut count = pin!(Task::new(async { samples.len() }));
+{
+    let mut runner = SCHEDULER.try_start().unwrap();
+    runner.spawn(peak.as_mut()).unwrap();
+    runner.spawn(count.as_mut()).unwrap();
+    runner.run().unwrap();
+}
+assert_eq!(peak.as_mut().take_output(), Some(Some(34)));
+assert_eq!(count.as_mut().take_output(), Some(6));
+```
+
+Each `tick()` polls at most one ready task and rotates past it. A wake
+during that poll schedules another turn. Repeated wakes coalesce.
+`run_until_idle()` returns `Poll::Pending` if tasks remain suspended and
+`Poll::Ready(())` after the last task exits. Call it again when an event
+arrives. Use `tick()` when some tasks are always runnable.
+
+`run()` returns `Err(Idle)` if it needs an external event. For automatic
+sleep, use `Scheduler::with_parker` and implement `Parker` with a latched
+notification. An event arriving just before sleep must wake the runner.
+On targets without native atomic operations provide the platform's
+`critical-section` implementation.
+
+Dropping the runner or calling `cancel_all()` drops unfinished futures.
+For graceful shutdown, close actor mailboxes and keep running until all
+cleanup hooks finish. See the [release requirements](ARCHITECTURE.md).
+
+## Hosted actors
 
 If you already use `acton-reactive`, your managed actors use this loop
 automatically. Set a per-actor limit with `ActorConfig::with_turn_budget`.
