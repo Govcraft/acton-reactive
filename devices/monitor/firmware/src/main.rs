@@ -6,7 +6,7 @@ mod radio;
 mod setup;
 
 use acton_core::{executor::Scheduler, link::datagram::MAX_PACKET_LEN};
-use acton_monitor::{Backlog, Execution, RadioCalls, Response, Tick, Transport, drive_routed};
+use acton_monitor::{Backlog, RadioCalls, Response, Tick, Transport, drive_routed};
 use esp_hal::{
     clock::CpuClock,
     main,
@@ -227,18 +227,10 @@ fn run(
             next = time + 500;
             Tick::Sample(signal)
         },
-        |reading, execution| {
+        |reading| {
             indicate(reading.alarm);
-            let mut serial = terminal.borrow_mut();
             note(
-                &mut serial,
-                match execution {
-                    Execution::Board => b"ACTON BOARD\n",
-                    Execution::Gateway => b"ACTON GATEWAY\n",
-                },
-            );
-            note(
-                &mut serial,
+                &mut terminal.borrow_mut(),
                 if reading.alarm {
                     b"ACTON HOT\n"
                 } else {

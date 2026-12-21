@@ -75,21 +75,40 @@ def monitor(port, host):
     lines = host.stdout.read().splitlines()
     if not any(line.startswith(b"PASS ") for line in lines):
         raise RuntimeError("Missing completion receipt")
+    return {
+        tuple(map(int, match.groups()))
+        for line in lines
+        if (match := re.fullmatch(rb"CHECK (\d+) (\d+) (\d+) ([01])", line))
+    }
 
 
-def verify(path):
+def verify(path, checks):
     with open(path, encoding="ascii", newline="") as stream:
         rows = list(csv.DictReader(stream))
     if not rows:
         raise RuntimeError("No readings")
+    if rows[0]["execution"] != "board":
+        raise RuntimeError("The first decision must run on the board")
+    first_session = rows[0]["session"]
+    remote = []
     for i, row in enumerate(rows, 1):
         valid = (
             int(row["sequence"]) == i
             and int(row["alarm"]) == int(int(row["celsius"]) >= int(row["limit"]))
             and int(row["dropped"]) == 0
+            and row["execution"] in {"board", "gateway"}
         )
         if not valid:
             raise RuntimeError("Invalid readings")
+        if row["execution"] == "gateway":
+            # Match the host handler's inputs and result to the persisted
+            # reading. A selected route or a timed-out call is insufficient.
+            decision = (i, int(row["celsius"]), int(row["limit"]), int(row["alarm"]))
+            if row["rssi_dbm"] == "offline" or decision not in checks:
+                raise RuntimeError("Missing or inconsistent host decision")
+            remote.append(i)
+    if not remote or rows[remote[0] - 1]["session"] != first_session:
+        raise RuntimeError("No host decision before the radio pause")
     final = int(rows[-1]["session"])
     queued = [
         row
@@ -103,6 +122,7 @@ def verify(path):
         or {row["alarm"] for row in queued} != {"0", "1"}
     ):
         raise RuntimeError("Incomplete reconnect test")
+    print(f"PASS host thermostat verified on readings {remote}, board active offline")
     print(
         f"PASS {len(rows)} unique readings, {len(queued)} queued during outage, zero drops"
     )

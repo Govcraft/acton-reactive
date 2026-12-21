@@ -15,6 +15,7 @@ fn sample(sequence: u32) -> Observation {
         alarm: false,
         signal: None,
         dropped: 0,
+        execution: Execution::Board,
     }
 }
 
@@ -140,7 +141,7 @@ fn a_silent_gateway_cannot_stall_the_next_local_alarm() {
             time += 50;
             tick
         },
-        |sample, site| samples.push((sample.sequence, sample.alarm, site)),
+        |sample| samples.push((sample.sequence, sample.alarm, sample.execution)),
     );
     assert_eq!(lost, 2);
     assert_eq!(

@@ -1,4 +1,4 @@
-use acton_monitor::{ADJUSTED, Backlog, NORMAL, Observation, Packet, Transport};
+use acton_monitor::{ADJUSTED, Backlog, Execution, NORMAL, Observation, Packet, Transport};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -115,6 +115,7 @@ fn exercise(remote: Option<u8>) -> anyhow::Result<()> {
             limit,
             alarm: degrees >= limit,
             dropped: 0,
+            execution: Execution::Board,
         };
         assert_eq!(limit, if i == 1 { NORMAL } else { target });
         backlog.record(sample);

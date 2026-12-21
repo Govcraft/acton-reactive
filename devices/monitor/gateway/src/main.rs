@@ -4,7 +4,8 @@
 mod control;
 
 use acton_monitor::{
-    ADJUSTED, Check, Decision, Incoming, NORMAL, Observation, Packet, THERMOSTAT, Transport,
+    ADJUSTED, Check, Decision, Execution, Incoming, NORMAL, Observation, Packet, THERMOSTAT,
+    Transport,
 };
 use acton_reactive::{
     distributed::DeviceGateway,
@@ -191,7 +192,7 @@ impl Progress {
         };
         writeln!(
             file,
-            "{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{}",
             sample.sequence,
             value.session,
             sample.degrees,
@@ -200,7 +201,11 @@ impl Progress {
             sample
                 .signal
                 .map_or_else(|| "offline".into(), |v| v.to_string()),
-            sample.dropped
+            sample.dropped,
+            match sample.execution {
+                Execution::Board => "board",
+                Execution::Gateway => "gateway",
+            }
         )?;
         file.sync_data()?;
         self.last = Some((value, receipt));
@@ -350,7 +355,7 @@ async fn run(app: &mut ActorRuntime, args: &[String]) -> anyhow::Result<()> {
     let mut file = File::create_new(target)?;
     writeln!(
         file,
-        "sequence,session,celsius,limit,alarm,rssi_dbm,dropped"
+        "sequence,session,celsius,limit,alarm,rssi_dbm,dropped,execution"
     )?;
     let supervisor = actors(app, file).await;
     let gateway = thermostat(app).await?;

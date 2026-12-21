@@ -8,8 +8,8 @@ mod link;
 mod radio_calls;
 mod thermostat;
 
-pub use actors::{Execution, Tick, drive, drive_routed};
-pub use link::{Backlog, Decision, Incoming, Observation, Packet, Response, Transport};
+pub use actors::{Tick, drive, drive_routed};
+pub use link::{Backlog, Decision, Execution, Incoming, Observation, Packet, Response, Transport};
 pub use radio_calls::RadioCalls;
 pub use thermostat::{Check, THERMOSTAT};
 

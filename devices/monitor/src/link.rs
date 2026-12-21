@@ -24,6 +24,15 @@ pub enum Response<'a> {
     Rpc(Frame<'a>),
 }
 
+/// Observed after the reply using the sequence processed by the local
+/// handler, independently of which placement the application requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Execution {
+    Board = 0,
+    Gateway = 1,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observation {
     pub sequence: u32,
@@ -32,10 +41,11 @@ pub struct Observation {
     pub alarm: bool,
     pub signal: Option<i8>,
     pub dropped: u32,
+    pub execution: Execution,
 }
 
 impl Observation {
-    fn encode(self) -> [u8; 8] {
+    fn encode(self) -> [u8; 9] {
         let mut bytes = [
             self.degrees,
             self.limit,
@@ -45,13 +55,14 @@ impl Observation {
             0,
             0,
             0,
+            self.execution as u8,
         ];
-        bytes[4..].copy_from_slice(&self.dropped.to_be_bytes());
+        bytes[4..8].copy_from_slice(&self.dropped.to_be_bytes());
         bytes
     }
 
     fn decode(frame: Frame<'_>) -> Option<Self> {
-        let [degrees, limit, alarm, signal, a, b, c, d] = *frame.payload() else {
+        let [degrees, limit, alarm, signal, a, b, c, d, execution] = *frame.payload() else {
             return None;
         };
         let strength = i8::from_le_bytes([signal]);
@@ -68,6 +79,11 @@ impl Observation {
             alarm: alarm == 1,
             signal: (strength != i8::MIN).then_some(strength),
             dropped: u32::from_be_bytes([a, b, c, d]),
+            execution: match execution {
+                0 => Execution::Board,
+                1 if strength != i8::MIN => Execution::Gateway,
+                _ => return None,
+            },
         })
     }
 }

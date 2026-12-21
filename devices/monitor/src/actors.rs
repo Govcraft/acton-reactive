@@ -1,4 +1,4 @@
-use crate::{Backlog, Check, NORMAL, Observation, RadioCalls, THERMOSTAT};
+use crate::{Backlog, Check, Execution, NORMAL, Observation, RadioCalls, THERMOSTAT};
 use acton_core::{
     Actor, ActorHandle, Call, Control, Mailbox, ReplySlot,
     executor::{Scheduler, Task},
@@ -77,19 +77,11 @@ impl Thermostat<'_, '_> {
     }
 }
 
-/// Observed after the reply, using the sequence processed by the local
-/// handler. This is independent of which placement was requested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Execution {
-    Board,
-    Gateway,
-}
-
 struct Sensor<'a, 's> {
     sequence: u32,
     thermostat: Thermostat<'a, 's>,
     last_local: &'s Cell<u32>,
-    indicator: ActorHandle<'a, (Observation, Execution), 2>,
+    indicator: ActorHandle<'a, Observation, 2>,
 }
 
 impl Actor for Sensor<'_, '_> {
@@ -118,13 +110,13 @@ impl Actor for Sensor<'_, '_> {
             alarm,
             signal,
             dropped: 0,
+            execution: if self.last_local.get() == sequence {
+                Execution::Board
+            } else {
+                Execution::Gateway
+            },
         };
-        let execution = if self.last_local.get() == sequence {
-            Execution::Board
-        } else {
-            Execution::Gateway
-        };
-        if self.indicator.send((sample, execution)).await.is_ok() {
+        if self.indicator.send(sample).await.is_ok() {
             Control::Continue
         } else {
             Control::Stop
@@ -137,11 +129,11 @@ struct Indicator<'a, F> {
     backlog: &'a RefCell<Backlog>,
 }
 
-impl<F: FnMut(Observation, Execution)> Actor for Indicator<'_, F> {
-    type Message = (Observation, Execution);
+impl<F: FnMut(Observation)> Actor for Indicator<'_, F> {
+    type Message = Observation;
 
-    fn handle(&mut self, (sample, execution): Self::Message) -> impl Future<Output = Control> {
-        (self.set)(sample, execution);
+    fn handle(&mut self, sample: Observation) -> impl Future<Output = Control> {
+        (self.set)(sample);
         self.backlog.borrow_mut().record(sample);
         ready(Control::Continue)
     }
@@ -153,14 +145,9 @@ pub fn drive(
     scheduler: &'static Scheduler<4>,
     radio: impl Future<Output = ()>,
     mut tick: impl FnMut(&mut Backlog) -> Tick,
-    mut set: impl FnMut(Observation),
+    set: impl FnMut(Observation),
 ) {
-    drive_routed(
-        scheduler,
-        radio,
-        |queue, _| tick(queue),
-        |sample, _| set(sample),
-    );
+    drive_routed(scheduler, radio, |queue, _| tick(queue), set);
 }
 
 /// Run the same monitor with a radio pump that can reach a host thermostat.
@@ -169,7 +156,7 @@ pub fn drive_routed(
     scheduler: &'static Scheduler<4>,
     radio: impl Future<Output = ()>,
     mut tick: impl FnMut(&mut Backlog, &RadioCalls) -> Tick,
-    set: impl FnMut(Observation, Execution),
+    set: impl FnMut(Observation),
 ) {
     let backlog = RefCell::new(Backlog::default());
     let calls = RadioCalls::default();

@@ -123,10 +123,10 @@ def run(args, image):
             uart.flush()
             expect(uart, b"ACTON CONFIG 1")
             provision(uart, (ssid.encode(), password.encode()), HOST, port, key)
-            monitor(uart, host)
+            checks = monitor(uart, host)
         finally:
             child.terminate()
-    verify(args.readings)
+    verify(args.readings, checks)
 
 
 def main():
