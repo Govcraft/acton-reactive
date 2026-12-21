@@ -4,10 +4,10 @@
 #[path = "support/peers.rs"]
 mod peers;
 
-use std::{net::TcpListener, time::Duration};
+use std::{net::TcpListener, sync::Arc, time::Duration};
 
 use acton_reactive::{
-    distributed::{AgentUri, DeliveryError, Export, NodeConfig, RemoteMessage},
+    distributed::{AgentUri, DeliveryError, Export, NodeConfig, RemoteMessage, ServerName},
     prelude::*,
 };
 use acton_test::prelude::*;
@@ -171,5 +171,289 @@ async fn registration_is_explicit_scoped_and_revocable() -> anyhow::Result<()> {
         remote.ask(Read).await,
         Err(DeliveryError::StaleRoute | DeliveryError::NoRoute)
     ));
+    app.shutdown_all().await
+}
+
+#[acton_message(wire)]
+struct Echo(u64);
+
+impl Request for Echo {
+    type Response = u64;
+}
+
+impl RemoteRequest for Echo {
+    const MESSAGE_TYPE: &'static str = "test.echo.v1";
+}
+
+#[acton_test]
+async fn calls_are_correlated_across_reverse_completion_cancellation_and_timeout(
+) -> anyhow::Result<()> {
+    let [first, second] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(loopback(), first).allow(second.id()))?;
+    let clock = Arc::new(ManualClock::new());
+    let peer = app.start_node(
+        NodeConfig::new(loopback(), second)
+            .seed(host.id(), host.local_addr(), name())
+            .with_clock(clock.clone()),
+    )?;
+    let (requests, mut observed) = runtime::mpsc::channel(8);
+    host.export(
+        Export::gateway(&uri())
+            .allow(peer.id())
+            .forward::<Echo, _, _>(move |_, Echo(value)| {
+                let requests = requests.clone();
+                async move {
+                    let (release, answer) = futures_channel::oneshot::channel();
+                    requests.send((value, release)).await.unwrap();
+                    answer.await.map_err(|_| DeliveryError::NoReply)
+                }
+            })?,
+    )?;
+    let remote = peer.actor(&uri());
+    runtime::time::timeout(WAIT, remote.wait_available(WAIT)).await??;
+    let issue = |value| {
+        let remote = remote.clone();
+        runtime::spawn(async move {
+            remote
+                .ask_with_timeout(Echo(value), Duration::from_secs(1))
+                .await
+        })
+    };
+    let first_call = issue(1);
+    let Some((1, finish_first)) = runtime::time::timeout(WAIT, observed.recv()).await? else {
+        panic!("missing first request")
+    };
+    let second_call = issue(2);
+    let Some((2, finish_second)) = runtime::time::timeout(WAIT, observed.recv()).await? else {
+        panic!("missing second request")
+    };
+    finish_second.send(222).unwrap();
+    assert_eq!(runtime::time::timeout(WAIT, second_call).await??, Ok(222));
+    assert!(!first_call.is_finished());
+    finish_first.send(111).unwrap();
+    assert_eq!(runtime::time::timeout(WAIT, first_call).await??, Ok(111));
+
+    let waiting = issue(3);
+    let Some((3, late)) = runtime::time::timeout(WAIT, observed.recv()).await? else {
+        panic!("missing third request")
+    };
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        runtime::time::timeout(WAIT, waiting).await??,
+        Err(DeliveryError::Timeout)
+    );
+    late.send(333).unwrap();
+    let cancelled = issue(4);
+    let Some((4, ignored)) = runtime::time::timeout(WAIT, observed.recv()).await? else {
+        panic!("missing fourth request")
+    };
+    cancelled.abort();
+    assert!(runtime::time::timeout(WAIT, cancelled)
+        .await?
+        .unwrap_err()
+        .is_cancelled());
+    ignored.send(444).unwrap();
+    let after = issue(5);
+    let Some((5, finish_after)) = runtime::time::timeout(WAIT, observed.recv()).await? else {
+        panic!("missing final request")
+    };
+    finish_after.send(555).unwrap();
+    assert_eq!(runtime::time::timeout(WAIT, after).await??, Ok(555));
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn one_logical_handle_reconnects_without_replaying_an_interrupted_call() -> anyhow::Result<()>
+{
+    let [first, second] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(loopback(), first.clone()).allow(second.id()))?;
+    let peer = app.start_node(NodeConfig::new(loopback(), second).seed(
+        host.id(),
+        host.local_addr(),
+        name(),
+    ))?;
+    let received = Arc::new(runtime::sync::SetOnce::new());
+    let mark = received.clone();
+    host.export(
+        Export::gateway(&uri())
+            .allow(peer.id())
+            .forward::<Read, _, _>(move |_, _| {
+                let mark = mark.clone();
+                async move {
+                    mark.set(()).unwrap();
+                    std::future::pending().await
+                }
+            })?,
+    )?;
+    let remote = peer.actor(&uri());
+    remote.wait_available(WAIT).await?;
+    let copy = remote.clone();
+    let pending = runtime::spawn(async move { copy.ask(Read).await });
+    runtime::time::timeout(WAIT, received.wait()).await?;
+    host.shutdown().await;
+    assert_eq!(
+        runtime::time::timeout(WAIT, pending).await??,
+        Err(DeliveryError::Disconnected)
+    );
+    peer.wait_disconnected(host.id(), WAIT).await?;
+    assert_eq!(remote.ask(Read).await, Err(DeliveryError::NoRoute));
+    let restarted = app.start_node(NodeConfig::new(host.local_addr(), first).allow(peer.id()))?;
+    let attempts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = attempts.clone();
+    restarted.export(
+        Export::gateway(&uri())
+            .allow(peer.id())
+            .forward::<Read, _, _>(move |_, _| {
+                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move { Ok(n) }
+            })?,
+    )?;
+    assert_eq!(remote.wait_available(WAIT).await?, restarted.id());
+    assert_eq!(remote.ask(Read).await?, 0);
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn misconfigured_pins_dns_and_untrusted_clients_cannot_obtain_grants() -> anyhow::Result<()> {
+    let [host, wrong, bad_pin, bad_name, unlisted, valid] = identities();
+    let [foreign] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let node = app.start_node(
+        NodeConfig::new(loopback(), host)
+            .allow(bad_pin.id())
+            .allow(bad_name.id())
+            .allow(foreign.id())
+            .allow(valid.id()),
+    )?;
+    let connect = |identity, expected, name| {
+        app.start_node(NodeConfig::new(loopback(), identity).seed(
+            expected,
+            node.local_addr(),
+            name,
+        ))
+    };
+    node.export(
+        Export::gateway(&uri())
+            .allow(bad_pin.id())
+            .allow(bad_name.id())
+            .allow(foreign.id())
+            .allow(valid.id())
+            .forward::<Read, _, _>(|_, _| async { Ok(5) })?,
+    )?;
+    let clients = [
+        connect(bad_pin, wrong.id(), name())?,
+        connect(bad_name, node.id(), ServerName::try_from("wrong.example")?)?,
+        connect(unlisted, node.id(), name())?,
+        connect(foreign, node.id(), name())?,
+    ];
+    let allowed = connect(valid, node.id(), name())?;
+    allowed.wait_connected(node.id(), WAIT).await?;
+    allowed.actor(&uri()).wait_available(WAIT).await?;
+    assert_eq!(allowed.actor(&uri()).ask(Read).await?, 5);
+    let checks = clients.iter().map(|client| async {
+        assert_eq!(
+            client
+                .actor(&uri())
+                .wait_available(Duration::from_millis(250))
+                .await,
+            Err(DeliveryError::Timeout)
+        );
+    });
+    futures_util::future::join_all(checks).await;
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn duplicate_addresses_require_selection_and_disappear_on_disconnect() -> anyhow::Result<()> {
+    let [first, second, third] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let one = app.start_node(NodeConfig::new(loopback(), first).allow(third.id()))?;
+    let two = app.start_node(NodeConfig::new(loopback(), second).allow(third.id()))?;
+    let peer = app.start_node(
+        NodeConfig::new(loopback(), third)
+            .seed(one.id(), one.local_addr(), name())
+            .seed(two.id(), two.local_addr(), name()),
+    )?;
+    for (index, host) in [(1, &one), (2, &two)] {
+        host.export(
+            Export::gateway(&uri())
+                .allow(peer.id())
+                .forward::<Read, _, _>(move |_, _| async move { Ok(index) })?,
+        )?;
+        let selected = peer.actor_at(host.id(), &uri());
+        selected.wait_available(WAIT).await?;
+        assert_eq!(selected.ask(Read).await?, index);
+    }
+    let remote = peer.actor(&uri());
+    assert_eq!(remote.ask(Read).await, Err(DeliveryError::Ambiguous));
+    one.shutdown().await;
+    peer.wait_disconnected(one.id(), WAIT).await?;
+    assert_eq!(remote.ask(Read).await?, 2);
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn a_supervised_export_follows_replacements_and_a_fixed_export_does_not() -> anyhow::Result<()>
+{
+    let [first, second] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(loopback(), first).allow(second.id()))?;
+    let peer = app.start_node(NodeConfig::new(loopback(), second).seed(
+        host.id(),
+        host.local_addr(),
+        name(),
+    ))?;
+    let parent = app.new_actor::<Counter>().start().await;
+    let config = ActorConfig::for_supervised_child("worker", parent.clone(), None)?
+        .with_restart_policy(RestartPolicy::Permanent);
+    let mut child = parent
+        .supervise_with(&app, config, |actor: &mut ManagedActor<Idle, Counter>| {
+            actor
+                .mutate_on::<Increment>(|actor, ctx| {
+                    actor.model.count += ctx.message().0;
+                    Reply::ready()
+                })
+                .mutate_on::<Read>(|actor, ctx| {
+                    let reply = ctx.reply_envelope();
+                    let value = actor.model.count;
+                    Reply::pending(async move {
+                        reply.send(value).await;
+                    })
+                });
+        })
+        .await?;
+    let original = runtime::time::timeout(WAIT, child.wait_running()).await??;
+    let address = AgentUri::parse(&ADDRESS.replace("counters", "fixed"))?;
+    host.export(
+        Export::supervised(&uri(), child.clone())
+            .allow(peer.id())
+            .message::<Increment>()?
+            .request::<Read>()?,
+    )?;
+    host.export(
+        Export::actor(&address, original.clone())
+            .allow(peer.id())
+            .request::<Read>()?,
+    )?;
+    let tracked = peer.actor(&uri());
+    let fixed = peer.actor(&address);
+    tracked.wait_available(WAIT).await?;
+    fixed.wait_available(WAIT).await?;
+    tracked.send(Increment(9)).await?;
+    assert_eq!(fixed.ask(Read).await?, 9);
+    original.stop().await?;
+    runtime::time::timeout(
+        WAIT,
+        child.wait_for(|status| {
+            status.generation() != RestartGeneration::FIRST
+                && status.state() == SupervisionState::Running
+        }),
+    )
+    .await??;
+    assert_eq!(tracked.ask(Read).await?, 0);
+    assert_eq!(fixed.ask(Read).await, Err(DeliveryError::Unavailable));
     app.shutdown_all().await
 }

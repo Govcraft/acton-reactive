@@ -7,6 +7,7 @@ use std::{
     io,
     net::{SocketAddr, TcpListener},
     sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
 };
 
 use async_io::Async;
@@ -195,6 +196,48 @@ impl Node {
     /// Connected peer identities in fingerprint order.
     pub fn peers(&self) -> Vec<PeerId> {
         self.shared().state().connected.keys().copied().collect()
+    }
+
+    /// Wait for an authenticated session with this peer.
+    pub async fn wait_connected(
+        &self,
+        peer: PeerId,
+        timeout: Duration,
+    ) -> Result<(), DeliveryError> {
+        self.wait_for_connection(peer, true, timeout).await
+    }
+
+    /// Wait for the current session to close. A provisioned seed will
+    /// continue reconnecting until this node shuts down.
+    pub async fn wait_disconnected(
+        &self,
+        peer: PeerId,
+        timeout: Duration,
+    ) -> Result<(), DeliveryError> {
+        self.wait_for_connection(peer, false, timeout).await
+    }
+
+    async fn wait_for_connection(
+        &self,
+        peer: PeerId,
+        connected: bool,
+        timeout: Duration,
+    ) -> Result<(), DeliveryError> {
+        if !self.trusts(peer) {
+            return Err(DeliveryError::Denied);
+        }
+        let shared = self.shared();
+        wire::within(shared.clock(), timeout, async {
+            loop {
+                let changed = shared.changed.listen();
+                shared.ensure_running()?;
+                if shared.connected(peer) == connected {
+                    return Ok(());
+                }
+                changed.await;
+            }
+        })
+        .await
     }
 
     /// Whether the peer was provisioned for this node.
