@@ -112,6 +112,10 @@ name = "distributed_counter"
 required-features = ["distributed"]
 
 [[example]]
+name = "mobile_counter"
+required-features = ["wasm"]
+
+[[example]]
 name = "ordered_failover"
 required-features = ["ordered"]
 

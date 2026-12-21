@@ -241,7 +241,7 @@ async fn a_surviving_majority_replaces_the_primary_but_one_voter_cannot_act() ->
     app.shutdown_all().await
 }
 
-#[path = "support/sites.rs"]
+#[path = "../examples/support/sites.rs"]
 mod sites;
 
 #[acton_test]

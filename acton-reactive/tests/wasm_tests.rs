@@ -4,7 +4,7 @@
 
 #[path = "../examples/support/peers.rs"]
 mod peers;
-#[path = "support/sites.rs"]
+#[path = "../examples/support/sites.rs"]
 mod sites;
 
 use acton_reactive::{
