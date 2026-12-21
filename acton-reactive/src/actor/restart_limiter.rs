@@ -129,6 +129,28 @@ impl RestartLimiterConfig {
         }
     }
 
+    fn backoff_for(&self, consecutive: usize) -> Duration {
+        let limit = self.max_backoff();
+        let initial = self.initial_backoff();
+        if consecutive == 0
+            || initial.is_zero()
+            || initial >= limit && self.backoff_multiplier >= 1.0
+        {
+            return initial.min(limit);
+        }
+        let exponent = i32::try_from(consecutive).unwrap_or(i32::MAX);
+        let seconds = initial.as_secs_f64() * self.backoff_multiplier.powi(exponent);
+        if seconds <= 0.0 {
+            return Duration::ZERO;
+        }
+        // An overflow saturates at the configured cap. Preserve the public
+        // millisecond granularity, including for fractional multipliers.
+        let scaled = Duration::try_from_secs_f64(seconds)
+            .unwrap_or(limit)
+            .min(limit);
+        Duration::from_millis(u64::try_from(scaled.as_millis()).unwrap_or(self.max_backoff_ms))
+    }
+
     /// Get the window duration.
     #[must_use]
     pub const fn window_duration(&self) -> Duration {
@@ -221,23 +243,9 @@ impl RestartLimiter {
         let now = Instant::now();
         self.restart_timestamps.push(now);
 
-        // Calculate exponential backoff
-        #[allow(clippy::cast_precision_loss)]
-        let backoff_ms = self.config.initial_backoff_ms as f64
-            * self
-                .config
-                .backoff_multiplier
-                .powi(i32::try_from(self.consecutive_restarts).unwrap_or(i32::MAX));
-        #[allow(
-            clippy::cast_sign_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss
-        )]
-        let capped_backoff_ms = (backoff_ms.min(self.config.max_backoff_ms as f64).max(0.0)) as u64;
-
-        self.consecutive_restarts += 1;
-
-        Duration::from_millis(capped_backoff_ms)
+        let delay = self.peek_backoff();
+        self.consecutive_restarts = self.consecutive_restarts.saturating_add(1);
+        delay
     }
 
     /// Reset the consecutive restart counter.
@@ -293,20 +301,7 @@ impl RestartLimiter {
     /// Calculate the backoff for the next restart without recording it.
     #[must_use]
     pub fn peek_backoff(&self) -> Duration {
-        #[allow(clippy::cast_precision_loss)]
-        let backoff_ms = self.config.initial_backoff_ms as f64
-            * self
-                .config
-                .backoff_multiplier
-                .powi(i32::try_from(self.consecutive_restarts).unwrap_or(i32::MAX));
-        #[allow(
-            clippy::cast_sign_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss
-        )]
-        let capped_backoff_ms = (backoff_ms.min(self.config.max_backoff_ms as f64).max(0.0)) as u64;
-
-        Duration::from_millis(capped_backoff_ms)
+        self.config.backoff_for(self.consecutive_restarts)
     }
 
     /// Remove timestamps that are outside the sliding window.
@@ -376,6 +371,35 @@ pub struct RestartStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_backoff_truncates_to_milliseconds_and_caps_overflow() {
+        let config = RestartLimiterConfig {
+            initial_backoff_ms: 101,
+            backoff_multiplier: 1.5,
+            ..RestartLimiterConfig::default()
+        };
+        assert_eq!(config.backoff_for(1), Duration::from_millis(151));
+        assert_eq!(config.backoff_for(2), Duration::from_millis(227));
+        assert_eq!(config.backoff_for(usize::MAX), config.max_backoff());
+        assert_eq!(
+            RestartLimiterConfig::disabled().backoff_for(100),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn initial_backoff_keeps_all_bits_and_obeys_the_cap() {
+        let mut config = RestartLimiterConfig {
+            initial_backoff_ms: u64::MAX - 1,
+            max_backoff_ms: u64::MAX,
+            ..RestartLimiterConfig::default()
+        };
+        assert_eq!(config.backoff_for(0), config.initial_backoff());
+        assert_eq!(config.backoff_for(1), config.max_backoff());
+        config.max_backoff_ms = 17;
+        assert_eq!(config.backoff_for(0), config.max_backoff());
+    }
 
     #[test]
     fn default_config_has_sensible_values() {
