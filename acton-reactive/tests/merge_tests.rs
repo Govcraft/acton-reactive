@@ -1,7 +1,7 @@
 //! Mergeable actors acknowledge local writes and converge across restarts.
 #![cfg(all(feature = "crdt", unix))]
 
-#[path = "support/peers.rs"]
+#[path = "../examples/support/peers.rs"]
 mod peers;
 
 use std::{io, time::Duration};

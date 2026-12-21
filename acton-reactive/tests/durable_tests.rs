@@ -1,7 +1,7 @@
 //! Multi-node durability with real Acton schedulers, sockets and files.
 #![cfg(all(feature = "ordered", unix))]
 
-#[path = "support/peers.rs"]
+#[path = "../examples/support/peers.rs"]
 mod peers;
 
 use std::{io, time::Duration};

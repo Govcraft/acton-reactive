@@ -1,4 +1,4 @@
-//! Ephemeral certificates for loopback integration tests only.
+//! Ephemeral certificates for loopback examples and tests only.
 use std::net::{Ipv4Addr, SocketAddr};
 
 use acton_reactive::distributed::{Identity, PrivateKeyDer, RootCertStore, ServerName};

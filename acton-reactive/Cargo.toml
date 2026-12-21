@@ -99,6 +99,14 @@ workspace = true
 # Examples
 # ============================================================================
 
+[[example]]
+name = "ordered_failover"
+required-features = ["ordered"]
+
+[[example]]
+name = "offline_counter"
+required-features = ["crdt"]
+
 # IPC Bidirectional Demo (request-response pattern)
 [[example]]
 name = "ipc_bidirectional_server"

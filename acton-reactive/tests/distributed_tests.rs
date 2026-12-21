@@ -1,7 +1,7 @@
 //! Real loopback TLS, discovery, dispatch and lifecycle contracts.
 #![cfg(feature = "distributed")]
 
-#[path = "support/peers.rs"]
+#[path = "../examples/support/peers.rs"]
 mod peers;
 
 use std::{net::TcpListener, sync::Arc, time::Duration};

@@ -1,7 +1,7 @@
 //! Full path from an authenticated actor URI to a bounded device mailbox.
 #![cfg(all(feature = "distributed", feature = "portable"))]
 
-#[path = "support/peers.rs"]
+#[path = "../examples/support/peers.rs"]
 mod peers;
 
 use std::{
