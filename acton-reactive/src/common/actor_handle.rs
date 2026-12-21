@@ -39,7 +39,7 @@ use crate::common::clock::{Clock, SystemClock};
 use crate::common::scheduled_send::{
     arm, Cadence, FireAt, Interval, Plan, Schedule, ScheduledSend,
 };
-use crate::common::{ActorRuntime, ActorSender, BrokerRef, OutboundEnvelope};
+use crate::common::{ActorRuntime, ActorSender, BrokerRef, Envelope, OutboundEnvelope};
 use crate::message::{
     BrokerRequest, CascadeTerminate, MessageAddress, RegisterSupervisedChild, RegistrationOutcome,
     ReleaseOutcome, SystemSignal, UnregisterSupervisedChild,
@@ -758,6 +758,18 @@ impl Broadcaster for ActorHandle {
 
 /// Implements the core interface for interacting with an actor.
 impl ActorHandleInterface for ActorHandle {
+    /// A direct send uses the same mailbox for delivery and replies.
+    #[instrument(skip(self, message), fields(message_type = std::any::type_name_of_val(&message)))]
+    async fn send(&self, message: impl ActonMessage) {
+        let address = self.reply_address();
+        let envelope = Envelope::new(Arc::new(message), address.clone(), address);
+        if let Err(error) =
+            OutboundEnvelope::deliver(&self.outbox, &self.cancellation_token, envelope).await
+        {
+            error!(sender = %self.id, %error, "Message delivery failed");
+        }
+    }
+
     /// Returns the [`MessageAddress`] for this actor, used for sending replies.
     #[inline]
     fn reply_address(&self) -> MessageAddress {

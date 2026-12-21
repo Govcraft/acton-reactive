@@ -32,9 +32,7 @@ use crate::actor::supervision::SupervisionRegistry;
 use crate::actor::{
     ActorConfig, Escalation, ManagedActor, RestartPolicy, Started, SupervisionStrategy,
 };
-use crate::common::{
-    ActorHandle, ActorRuntime, Envelope, FutureBox, OutboundEnvelope, ReactorItem,
-};
+use crate::common::{ActorHandle, ActorRuntime, Envelope, FutureBox, ReactorItem};
 use crate::message::MessageContext;
 use crate::prelude::ActonMessage;
 use crate::traits::{ActonMessageReply, ActorHandleInterface};
@@ -164,29 +162,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                         "Downcast successful for message type: {}",
                         std::any::type_name::<M>()
                     );
-                    let mut msg_context = {
-                        let origin_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.reply_to.clone(),
-                            envelope.recipient.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        let reply_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.recipient.clone(),
-                            envelope.reply_to.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        MessageContext {
-                            #[cfg(feature = "ipc")]
-                            ipc_context: crate::common::ipc::security::message_context(
-                                envelope.message.as_ref(),
-                            )
-                            .cloned(),
-                            message: concrete_msg.clone(),
-
-                            origin_envelope,
-                            reply_envelope,
-                        }
-                    };
+                    let mut msg_context = MessageContext::from_delivery(
+                        concrete_msg.clone(),
+                        envelope,
+                        &actor.handle.cancellation_token,
+                    );
                     message_processor(actor, &mut msg_context)
                 } else {
                     error!(
@@ -242,28 +222,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                         "Downcast successful for message type: {}",
                         std::any::type_name::<M>()
                     );
-                    let mut msg_context = {
-                        let origin_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.reply_to.clone(),
-                            envelope.recipient.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        let reply_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.recipient.clone(),
-                            envelope.reply_to.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        MessageContext {
-                            #[cfg(feature = "ipc")]
-                            ipc_context: crate::common::ipc::security::message_context(
-                                envelope.message.as_ref(),
-                            )
-                            .cloned(),
-                            message: concrete_msg.clone(),
-                            origin_envelope,
-                            reply_envelope,
-                        }
-                    };
+                    let mut msg_context = MessageContext::from_delivery(
+                        concrete_msg.clone(),
+                        envelope,
+                        &actor.handle.cancellation_token,
+                    );
                     message_processor(actor, &mut msg_context);
                 } else {
                     error!(
@@ -321,29 +284,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 if let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) {
                     // Downcast the error to &E
                     if let Some(specific_err) = err.downcast_ref::<E>() {
-                        let mut msg_context = {
-                            let origin_envelope = OutboundEnvelope::new_with_recipient(
-                                envelope.reply_to.clone(),
-                                envelope.recipient.clone(),
-                                actor.handle.cancellation_token.clone(),
-                            );
-                            let reply_envelope = OutboundEnvelope::new_with_recipient(
-                                envelope.recipient.clone(),
-                                envelope.reply_to.clone(),
-                                actor.handle.cancellation_token.clone(),
-                            );
-                            MessageContext {
-                                #[cfg(feature = "ipc")]
-                                ipc_context: crate::common::ipc::security::message_context(
-                                    envelope.message.as_ref(),
-                                )
-                                .cloned(),
-                                message: concrete_msg.clone(),
-
-                                origin_envelope,
-                                reply_envelope,
-                            }
-                        };
+                        let mut msg_context = MessageContext::from_delivery(
+                            concrete_msg.clone(),
+                            envelope,
+                            &actor.handle.cancellation_token,
+                        );
                         error_handler(actor, &mut msg_context, specific_err)
                     } else {
                         // If type doesn't match, do nothing
@@ -417,42 +362,23 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding read-only message handler");
         let handler_box = Box::new(
             move |actor: &ManagedActor<Started, State>, envelope: &mut Envelope| -> FutureBox {
-                if let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) {
-                    trace!(
-                        "Downcast successful for message type: {}",
-                        std::any::type_name::<M>()
-                    );
-                    let mut msg_context = {
-                        let origin_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.reply_to.clone(),
-                            envelope.recipient.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        let reply_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.recipient.clone(),
-                            envelope.reply_to.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        MessageContext {
-                            #[cfg(feature = "ipc")]
-                            ipc_context: crate::common::ipc::security::message_context(
-                                envelope.message.as_ref(),
-                            )
-                            .cloned(),
-                            message: concrete_msg.clone(),
-
-                            origin_envelope,
-                            reply_envelope,
-                        }
-                    };
-                    message_processor(actor, &mut msg_context)
-                } else {
+                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Read-only message handler called with incompatible message type (downcast failed)"
                     );
-                    Box::pin(async {})
-                }
+                    return Box::pin(async {});
+                };
+                trace!(
+                    "Downcast successful for message type: {}",
+                    std::any::type_name::<M>()
+                );
+                let mut msg_context = MessageContext::from_delivery(
+                    concrete_msg.clone(),
+                    envelope,
+                    &actor.handle.cancellation_token,
+                );
+                message_processor(actor, &mut msg_context)
             },
         );
         self.read_only_handlers
@@ -499,28 +425,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                         "Downcast successful for message type: {}",
                         std::any::type_name::<M>()
                     );
-                    let mut msg_context = {
-                        let origin_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.reply_to.clone(),
-                            envelope.recipient.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        let reply_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.recipient.clone(),
-                            envelope.reply_to.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        MessageContext {
-                            #[cfg(feature = "ipc")]
-                            ipc_context: crate::common::ipc::security::message_context(
-                                envelope.message.as_ref(),
-                            )
-                            .cloned(),
-                            message: concrete_msg.clone(),
-                            origin_envelope,
-                            reply_envelope,
-                        }
-                    };
+                    let mut msg_context = MessageContext::from_delivery(
+                        concrete_msg.clone(),
+                        envelope,
+                        &actor.handle.cancellation_token,
+                    );
                     message_processor(actor, &mut msg_context);
                 } else {
                     error!(
@@ -597,59 +506,39 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             move |actor: &ManagedActor<Started, State>,
                   envelope: &mut Envelope|
                   -> crate::common::FutureBoxResult {
-                if let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) {
-                    trace!(
-                        "Downcast successful for message type: {}",
-                        std::any::type_name::<M>()
-                    );
-                    let mut msg_context = {
-                        let origin_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.reply_to.clone(),
-                            envelope.recipient.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        let reply_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.recipient.clone(),
-                            envelope.reply_to.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        MessageContext {
-                            #[cfg(feature = "ipc")]
-                            ipc_context: crate::common::ipc::security::message_context(
-                                envelope.message.as_ref(),
-                            )
-                            .cloned(),
-                            message: concrete_msg.clone(),
-
-                            origin_envelope,
-                            reply_envelope,
-                        }
-                    };
-                    let fut = message_processor(actor, &mut msg_context);
-                    Box::pin(async move {
-                        match fut.await {
-                            Ok(val) => {
-                                let boxed: Box<dyn ActonMessageReply + Send> = Box::new(val);
-                                Ok(boxed)
-                            }
-                            Err(e) => {
-                                let error_type_id = TypeId::of::<E>();
-                                let boxed_err: Box<dyn std::error::Error + Send + Sync> =
-                                    Box::new(e);
-                                Err((boxed_err, error_type_id))
-                            }
-                        }
-                    })
-                } else {
+                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Read-only Result handler called with incompatible message type (downcast failed)"
                     );
-                    Box::pin(async {
+                    return Box::pin(async {
                         let boxed: Box<dyn ActonMessageReply + Send> = Box::new(());
                         Ok(boxed)
-                    })
-                }
+                    });
+                };
+                trace!(
+                    "Downcast successful for message type: {}",
+                    std::any::type_name::<M>()
+                );
+                let mut msg_context = MessageContext::from_delivery(
+                    concrete_msg.clone(),
+                    envelope,
+                    &actor.handle.cancellation_token,
+                );
+                let fut = message_processor(actor, &mut msg_context);
+                Box::pin(async move {
+                    match fut.await {
+                        Ok(val) => {
+                            let boxed: Box<dyn ActonMessageReply + Send> = Box::new(val);
+                            Ok(boxed)
+                        }
+                        Err(e) => {
+                            let error_type_id = TypeId::of::<E>();
+                            let boxed_err: Box<dyn std::error::Error + Send + Sync> = Box::new(e);
+                            Err((boxed_err, error_type_id))
+                        }
+                    }
+                })
             },
         );
         self.read_only_handlers
@@ -685,29 +574,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                         "Downcast successful for message type: {}",
                         std::any::type_name::<M>()
                     );
-                    let mut msg_context = {
-                        let origin_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.reply_to.clone(),
-                            envelope.recipient.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        let reply_envelope = OutboundEnvelope::new_with_recipient(
-                            envelope.recipient.clone(),
-                            envelope.reply_to.clone(),
-                            actor.handle.cancellation_token.clone(),
-                        );
-                        MessageContext {
-                            #[cfg(feature = "ipc")]
-                            ipc_context: crate::common::ipc::security::message_context(
-                                envelope.message.as_ref(),
-                            )
-                            .cloned(),
-                            message: concrete_msg.clone(),
-
-                            origin_envelope,
-                            reply_envelope,
-                        }
-                    };
+                    let mut msg_context = MessageContext::from_delivery(
+                        concrete_msg.clone(),
+                        envelope,
+                        &actor.handle.cancellation_token,
+                    );
                     let fut = message_processor(actor, &mut msg_context);
                     Box::pin(async move {
                         match fut.await {

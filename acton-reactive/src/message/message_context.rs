@@ -16,7 +16,9 @@
 
 use static_assertions::assert_impl_all;
 
+use crate::common::Envelope;
 use crate::message::{MessageAddress, OutboundEnvelope};
+use crate::runtime::sync::CancellationToken;
 
 /// Represents a record of an event within the actor system.
 /// This structure maintains the context of a message, including its content,
@@ -31,13 +33,30 @@ pub struct MessageContext<S> {
     pub(crate) ipc_context: Option<crate::common::ipc::IpcConnectionContext>,
     /// The actual message payload being transmitted
     pub(crate) message: S,
-    /// Contains routing information about where the message originated from
-    pub(crate) origin_envelope: OutboundEnvelope,
-    /// Contains routing information about where replies should be sent
-    pub(crate) reply_envelope: OutboundEnvelope,
+    // A reply reverses the same two addresses. Build an outbound
+    // envelope only if the handler actually asks for one.
+    sender: MessageAddress,
+    recipient: MessageAddress,
+    cancellation: CancellationToken,
 }
 
 impl<S> MessageContext<S> {
+    pub(crate) fn from_delivery(
+        message: S,
+        envelope: &Envelope,
+        token: &CancellationToken,
+    ) -> Self {
+        Self {
+            #[cfg(feature = "ipc")]
+            ipc_context: crate::common::ipc::security::message_context(envelope.message.as_ref())
+                .cloned(),
+            message,
+            sender: envelope.reply_to.clone(),
+            recipient: envelope.recipient.clone(),
+            cancellation: token.clone(),
+        }
+    }
+
     /// Trusted connection context for a message admitted over IPC.
     ///
     /// Returns `None` for ordinary actor messages. Outbound sends, replies, and
@@ -48,25 +67,26 @@ impl<S> MessageContext<S> {
         self.ipc_context.as_ref()
     }
 
-    /// Returns a clone of the original message envelope
-    /// This envelope contains the routing information about the message's origin
+    /// Recreates the original route from the sender to this actor.
     pub fn origin_envelope(&self) -> OutboundEnvelope {
-        self.origin_envelope.clone()
+        OutboundEnvelope::new_with_recipient(
+            self.sender.clone(),
+            self.recipient.clone(),
+            self.cancellation.clone(),
+        )
     }
 
-    /// Returns a clone of the reply envelope
-    /// This envelope contains routing information for sending responses
+    /// Addresses a reply from this actor to the sender.
     pub fn reply_envelope(&self) -> OutboundEnvelope {
-        self.reply_envelope.clone()
+        self.new_envelope(&self.sender)
     }
 
-    /// Creates a new envelope for sending messages to a specific recipient
-    /// while maintaining the current message context's return address
+    /// Addresses a message to another actor with this actor as the return address.
     pub fn new_envelope(&self, recipient: &MessageAddress) -> OutboundEnvelope {
         OutboundEnvelope::new_with_recipient(
-            self.reply_envelope.return_address.clone(),
+            self.recipient.clone(),
             recipient.clone(),
-            self.origin_envelope().cancellation_token,
+            self.cancellation.clone(),
         )
     }
 

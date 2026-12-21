@@ -22,9 +22,10 @@ use std::sync::Arc;
 use futures_util::FutureExt;
 use tracing::{error, instrument, trace};
 
-use crate::common::{Envelope, MessageError};
+use crate::common::{ActorSender, Envelope, MessageError};
 use crate::message::message_address::MessageAddress;
 use crate::runtime::mpsc::error::TrySendError;
+use crate::runtime::sync::CancellationToken;
 use crate::traits::ActonMessage;
 
 /// Represents a message prepared for sending, including sender and optional recipient addresses.
@@ -46,7 +47,7 @@ pub struct OutboundEnvelope {
     /// If `None`, the recipient might be implied (e.g., sending back to `return_address`).
     pub(crate) recipient_address: Option<MessageAddress>,
     /// The cancellation token for the sending actor.
-    pub(crate) cancellation_token: crate::runtime::sync::CancellationToken,
+    pub(crate) cancellation_token: CancellationToken,
 }
 
 // Note: The PartialEq impl for MessageAddress is defined here, but ideally should be
@@ -91,10 +92,7 @@ impl OutboundEnvelope {
     ///
     /// A new `OutboundEnvelope` instance.
     #[instrument(skip(return_address))]
-    pub fn new(
-        return_address: MessageAddress,
-        cancellation_token: crate::runtime::sync::CancellationToken,
-    ) -> Self {
+    pub fn new(return_address: MessageAddress, cancellation_token: CancellationToken) -> Self {
         trace!(sender = %return_address.sender, "Creating new OutboundEnvelope");
         Self {
             return_address,
@@ -122,7 +120,7 @@ impl OutboundEnvelope {
     pub(crate) fn new_with_recipient(
         return_address: MessageAddress,
         recipient_address: MessageAddress,
-        cancellation_token: crate::runtime::sync::CancellationToken,
+        cancellation_token: CancellationToken,
     ) -> Self {
         trace!(sender = %return_address.sender, recipient = %recipient_address.sender, "Creating new OutboundEnvelope with recipient");
         Self {
@@ -243,14 +241,19 @@ impl OutboundEnvelope {
             .as_ref()
             .unwrap_or(&self.return_address);
 
-        // Check cancellation synchronously first
-        if self.cancellation_token.is_cancelled() {
+        let envelope = Envelope::new(message, self.return_address.clone(), target_address.clone());
+        Self::deliver(&target_address.address, &self.cancellation_token, envelope).await
+    }
+
+    pub(crate) async fn deliver(
+        channel_sender: &ActorSender,
+        cancellation: &CancellationToken,
+        envelope: Envelope,
+    ) -> Result<(), MessageError> {
+        if cancellation.is_cancelled() {
             return Err(MessageError::Cancelled);
         }
 
-        let channel_sender = &target_address.address;
-
-        let envelope = Envelope::new(message, self.return_address.clone(), target_address.clone());
         // Only allocate a waiter when the inbox is full. The failed attempt
         // gives back the entire envelope, so the payload is never cloned.
         match channel_sender.try_send(envelope) {
@@ -258,7 +261,7 @@ impl OutboundEnvelope {
             Err(TrySendError::Closed(_)) => Err(MessageError::ChannelClosed),
             Err(TrySendError::Full(pending)) => Box::pin(async move {
                 futures_util::select_biased! {
-                    () = self.cancellation_token.cancelled().fuse() => Err(MessageError::Cancelled),
+                    () = cancellation.cancelled().fuse() => Err(MessageError::Cancelled),
                     result = channel_sender.send(pending).fuse() => result.map_err(|_| MessageError::ChannelClosed),
                 }
             }).await,
