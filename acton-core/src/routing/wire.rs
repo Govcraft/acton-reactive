@@ -244,3 +244,15 @@ impl Error {
         }
     }
 }
+
+/// Read the durable identity and command from a complete delivery.
+/// Match the scope against the one granted to the authenticated device.
+pub fn read_delivery(bytes: &[u8]) -> Result<(crate::storage::Scope, u64, &[u8]), Error> {
+    let (scope, rest) = bytes.split_first_chunk::<16>().ok_or(Error::Invalid)?;
+    let (id, input) = rest.split_first_chunk::<8>().ok_or(Error::Invalid)?;
+    let sequence = u64::from_le_bytes(*id);
+    if sequence == 0 {
+        return Err(Error::Invalid);
+    }
+    Ok((crate::storage::Scope::new(*scope), sequence, input))
+}

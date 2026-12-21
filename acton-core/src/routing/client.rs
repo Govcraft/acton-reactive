@@ -138,6 +138,7 @@ impl<T: Exchange, const MAX: usize> Client<T, MAX> {
 pub(super) enum Transfer {
     Resolve,
     Invoke,
+    Deliver,
 }
 
 impl Transfer {
@@ -145,6 +146,7 @@ impl Transfer {
         match self {
             Self::Resolve => Part::Resolve(f),
             Self::Invoke => Part::Invoke(f),
+            Self::Deliver => Part::Deliver(f),
         }
     }
 }

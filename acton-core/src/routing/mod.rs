@@ -6,6 +6,7 @@
 //! Keep one client and one gateway per authenticated device session.
 
 mod client;
+mod durable;
 mod payload;
 mod reference;
 pub mod wire;
@@ -13,6 +14,7 @@ pub mod wire;
 use core::fmt;
 
 pub use client::{Client, Exchange};
+pub use durable::{DurableRef, QueueError, Receipt};
 pub use payload::{Payload, Rpc};
 pub use reference::ActorRef;
 

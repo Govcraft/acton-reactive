@@ -12,8 +12,9 @@ use acton_core::{
     link::{Frame, Route, MAX_FRAME_LEN, MAX_PAYLOAD_LEN},
     routing::{
         wire::{Fragment, Part, DIRECTORY},
-        ActorRef, Client, Error, Exchange, Payload, Rpc,
+        ActorRef, Client, DurableRef, Error, Exchange, Payload, QueueError, Rpc,
     },
+    storage::{RamFlash, Scope},
     Actor, Call, Control, Mailbox, ReplySlot, Request,
 };
 
@@ -95,6 +96,17 @@ impl Exchange for &Link {
                 } else {
                     Part::Continue(f.end())
                 }
+            }
+            Part::Deliver(f) => {
+                assert!(f.is_last());
+                let (scope, sequence, input) = acton_core::routing::wire::read_delivery(f.bytes())?;
+                assert_eq!(scope, SCOPE);
+                self.calls.set(self.calls.get() + 1);
+                if matches!(self.fault.take(), Fault::Timeout) {
+                    return Err(Error::Timeout);
+                }
+                value[0] = u8::decode(input)? + u8::try_from(sequence).unwrap();
+                Part::Output(Fragment::at(&value[..1], 0)?)
             }
             Part::Invoke(f) => {
                 assert_eq!(
@@ -206,4 +218,72 @@ fn cancellation_releases_a_busy_session() {
     }
     assert_eq!(finish(client.ask(URI, Increment(3))), Ok(4));
     assert_eq!(link.calls.get(), 2);
+}
+
+const SCOPE: Scope = Scope::new([42; 16]);
+type Queue = DurableRef<'static, Increment, RamFlash<512>, 2, 128>;
+
+#[test]
+fn queued_commands_keep_their_address_and_identity_across_resets() {
+    let link = Link::default();
+    let client = Client::<_, 64>::new(&link, 1).unwrap();
+    let mut queue = Queue::create(RamFlash::new(), SCOPE, URI).unwrap();
+    assert_eq!(finish(queue.deliver(&client)).unwrap(), None);
+    assert_eq!(queue.enqueue(&Increment(7)).unwrap(), 1);
+    queue.enqueue_at(1, &Increment(7)).unwrap();
+    queue.enqueue_at(2, &Increment(40)).unwrap();
+    link.fault.set(Fault::Timeout);
+    assert_eq!(
+        finish(queue.deliver(&client)),
+        Err(QueueError::Routing(Error::Timeout))
+    );
+    let flash = queue.into_flash();
+    assert!(matches!(
+        Queue::resume(
+            flash.clone(),
+            SCOPE,
+            "agent://lab.example/alt_01h455vb4pex5vsknk084sn02q"
+        ),
+        Err(QueueError::Routing(Error::Conflict))
+    ));
+    let mut queue = Queue::resume(flash, SCOPE, URI).unwrap();
+    client.reconnect(2).unwrap();
+    let receipt = finish(queue.deliver(&client)).unwrap().unwrap();
+    assert_eq!(
+        (receipt.scope, receipt.sequence, receipt.reply),
+        (SCOPE, 1, 8)
+    );
+    let mut queue = Queue::resume(queue.into_flash(), SCOPE, URI).unwrap();
+    assert_eq!(queue.saved().unwrap(), Some(receipt));
+    assert_eq!(finish(queue.deliver(&client)).unwrap(), Some(receipt));
+    assert_eq!(link.calls.get(), 2);
+    queue.acknowledge(1).unwrap();
+    let receipt = finish(queue.deliver(&client)).unwrap().unwrap();
+    assert_eq!((receipt.sequence, receipt.reply), (2, 42));
+    queue.acknowledge(2).unwrap();
+    assert_eq!(queue.status().unwrap().pending, 0);
+}
+
+#[test]
+fn malformed_durable_headers_and_short_buffers_do_not_send() {
+    for len in 0..=24 {
+        assert_eq!(
+            acton_core::routing::wire::read_delivery(&[0; 24][..len]),
+            Err(Error::Invalid)
+        );
+    }
+    let link = Link::default();
+    let client = Client::<_, 24>::new(&link, 1).unwrap();
+    let mut queue = Queue::create(RamFlash::new(), SCOPE, URI).unwrap();
+    queue.enqueue(&Increment(7)).unwrap();
+    assert_eq!(
+        finish(queue.deliver(&client)),
+        Err(QueueError::Routing(Error::TooLarge))
+    );
+    assert_eq!(link.calls.get(), 0);
+    assert_eq!(link.resolves.get(), 0);
+    assert!(matches!(
+        DurableRef::<Increment, _, 1, 16>::create(RamFlash::<256>::new(), SCOPE, URI),
+        Err(QueueError::Routing(Error::TooLarge))
+    ));
 }
