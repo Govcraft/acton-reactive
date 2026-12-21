@@ -113,8 +113,8 @@ returns `None`.
 
 For a device without an allocator, use `acton-core` directly.
 `Mailbox::<Command, 4>::new()` reserves four message slots. Call `open()`
-to get one cloneable handle and one inbox, then call
-`inbox.with_turn_budget(budget).run(&mut model).await` on a host task.
+to get one cloneable handle and one inbox. The call
+`inbox.with_turn_budget(budget).run(&mut model)` returns an actor future.
 The capacity bounds queued messages. The budget limits consecutive ready
 turns. Neither setting changes the other.
 
@@ -128,6 +128,43 @@ the same types under `acton_reactive::portable`. This feature enables
 owned channels and Tokio scheduling. The full runtime still requires
 `std`. The [temperature example](https://github.com/Govcraft/acton-reactive/tree/main/acton-core/examples/temperature)
 shows both actors and the host startup code.
+
+#### Run portable actors without a host runtime
+
+Import `Scheduler` and `Task` from `acton_core::executor`. Reserve one slot
+for each actor or producer you want to run concurrently. The wake signals
+need static storage. Each pinned task can borrow local data.
+
+```rust
+use acton_core::{Actor, Mailbox, executor::{Scheduler, Task}};
+use core::pin::pin;
+
+fn run_once(model: &mut impl Actor<Message = u32>, command: u32) {
+    static SCHEDULER: Scheduler<2> = Scheduler::new();
+    let mailbox = Mailbox::<u32, 4>::new();
+    let (handle, inbox) = mailbox.open().unwrap();
+    let mut actor = pin!(Task::new(inbox.run(model)));
+    let mut producer = pin!(Task::new(async move {
+        handle.send(command).await.unwrap();
+        handle.close();
+    }));
+    let mut runner = SCHEDULER.try_start().unwrap();
+    runner.spawn(actor.as_mut()).unwrap();
+    runner.spawn(producer.as_mut()).unwrap();
+    runner.run().unwrap();
+}
+```
+
+This producer sends one command and closes the mailbox. The example assumes
+the handler needs no external events. Use `runner.tick()` to poll at most
+one ready task per iteration of a device loop. If all remaining tasks
+are waiting, `runner.run()` returns `Err(Idle)` unless you provide a
+`Parker` with `Scheduler::with_parker`. The parker must remember a wake
+that arrives just before the device sleeps.
+
+Run the [complete example](https://github.com/Govcraft/acton-reactive/tree/main/acton-core/examples/standalone)
+from the workspace root with
+`cargo run --locked -p acton-core --no-default-features --example standalone`.
 
 #### Understanding Handler Limits
 

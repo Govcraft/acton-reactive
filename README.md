@@ -76,26 +76,31 @@ Tokio is re-exported via `acton_reactive::prelude::*`, so no separate dependency
 
 ---
 
-## Actor execution on Tokio and embedded targets
+## Run standalone or on an existing runtime
 
-Managed actors use [`acton-executor`](acton-executor/README.md) to run their
-mailboxes. By default an actor yields to Tokio after 64 consecutive ready
-turns. Use `ActorConfig::with_turn_budget` to tune a busy actor independently
-of its inbox capacity. To measure this on a single Tokio thread, run
+[`acton-executor`](acton-executor/README.md) schedules Rust futures on one
+thread without an allocator or a host runtime. [`acton-core`](acton-core/README.md)
+adds typed actors, bounded mailboxes, lifecycle hooks and request/reply.
+Both support `no_std`. Try the [standalone example](acton-core/examples/temperature/standalone.rs)
+from the workspace root.
+
+```sh
+cargo run --locked -p acton-core --no-default-features --example standalone
+```
+
+Acton schedules the client, sensor and monitor independently. The example
+runs twice to verify shutdown and storage reuse. Run `make check-scheduler`
+to exercise the [standalone release checks](acton-executor/ARCHITECTURE.md).
+The same actors also run on Embassy with `cargo run -p acton-core --example temperature`.
+Add `--features tokio` to use Tokio.
+
+Managed actors in `acton-reactive` use Tokio and `std`. Each yields after
+64 consecutive ready turns by default. Set `ActorConfig::with_turn_budget`
+independently of inbox capacity and measure its effect with
 `cargo run --release -p acton-reactive --example turn_budget`.
-
-For a `no_std` application, [`acton-core`](acton-core/README.md) provides
-typed actors, bounded mailboxes, lifecycle hooks and request/reply without
-an allocator. The [temperature demo](acton-core/examples/temperature/model.rs)
-runs the same two actors on Tokio, Embassy and an ATmega328P. To run it
-locally on Embassy, use `cargo run -p acton-core --example temperature`.
-Add `--features tokio` to run it on Tokio.
-
-The full `acton-reactive` runtime still uses Tokio and `std`. Its optional
-`portable` feature exposes `acton_reactive::portable` so a managed actor can
-[call a portable actor](acton-reactive/tests/portable_tests.rs). For custom
-mailbox implementations, see the lower-level
-[`acton-executor` API](acton-executor/README.md).
+The optional `portable` feature lets a managed actor
+[call a portable actor](acton-reactive/tests/portable_tests.rs) through
+`acton_reactive::portable`.
 
 ---
 

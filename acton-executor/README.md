@@ -28,8 +28,9 @@ assert_eq!(peak.as_mut().take_output(), Some(Some(34)));
 assert_eq!(count.as_mut().take_output(), Some(6));
 ```
 
-Each `tick()` polls at most one ready task and rotates past it. A wake
-during that poll schedules another turn. Repeated wakes coalesce.
+Each `tick()` checks up to `N` slots, polls at most one ready task and
+rotates past it. A wake during that poll schedules another turn.
+Repeated wakes coalesce.
 `run_until_idle()` returns `Poll::Pending` if tasks remain suspended and
 `Poll::Ready(())` after the last task exits. Call it again when an event
 arrives. Use `tick()` when some tasks are always runnable.
@@ -41,8 +42,12 @@ On targets without native atomic operations provide the platform's
 `critical-section` implementation.
 
 Dropping the runner or calling `cancel_all()` drops unfinished futures.
+Wakers contain only a reference to static wake storage. A late wake can
+cause a spurious poll of a new task in that slot, but cannot access the old
+future or deliver a message.
 For graceful shutdown, close actor mailboxes and keep running until all
-cleanup hooks finish. See the [release requirements](ARCHITECTURE.md).
+cleanup hooks finish. The [standalone example](../acton-core/examples/temperature/standalone.rs)
+runs a client and two actors twice with the same storage.
 
 ## Hosted actors
 
@@ -144,6 +149,10 @@ flushes without receiving the backlog. Dropping the actor future skips
 asynchronous cleanup.
 
 ## Verification
+
+Run `make check-scheduler` from the workspace root for the
+[standalone release checks](ARCHITECTURE.md). To check the adapters and
+cross-compile the library, use the following commands.
 
 ```sh
 cargo nextest run --locked -p acton-executor --all-features

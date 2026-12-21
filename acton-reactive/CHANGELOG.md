@@ -12,8 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ActorConfig::with_turn_budget` sets a cooperative scheduling limit per actor.
   The default is 64 consecutive ready turns. A suspension restores the budget.
   `TurnBudget` is available from the prelude.
-- The new `acton-executor` crate runs typed mailboxes without an allocator.
-  It supports bounded Tokio and Embassy receivers through optional features.
+- The new `acton-executor` crate schedules independent futures and runs typed
+  mailboxes on a single thread without a host runtime or an allocator.
+  It supports scoped tasks, round-robin polling, cancellation and optional
+  sleep on external events. Tokio and Embassy receiver adapters are optional.
 - `acton-core` provides portable actors, fixed-capacity mailboxes, and typed
   request/reply. It supports caller-provided storage by default and offers
   owned handles and reply slots through `alloc`. The portable API is separate
@@ -26,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Managed actors use the portable driver for scheduling and shutdown.
   Tokio still provides task execution, cancellation, and timers.
   Yielding preserves the existing read barrier and graceful shutdown contract.
+- CI and the Makefile release targets require `make check-scheduler` to pass
+  with default features disabled.
 
 ## [10.0.0] - 2026-09-29
 
