@@ -6,7 +6,8 @@
 
 use acton_core::{
     executor::{Scheduler, Task},
-    Actor, ActorHandle, Control, Exit, Inbox, Mailbox,
+    link::{Binding, Error, Frame, Route, HEADER_LEN},
+    Actor, Control, Exit, Inbox, Mailbox,
 };
 use core::{
     future::{ready, Future},
@@ -27,19 +28,16 @@ impl Actor for Sensor {
     }
 }
 
-fn deliver(handle: &ActorHandle<'_, u8, 1>, inbox: Inbox<'_, u8, 1>, value: u8) -> Option<u8> {
-    static SCHEDULER: Scheduler<2> = Scheduler::new();
+fn receive(inbox: Inbox<'_, u8, 1>) -> Option<u8> {
+    static SCHEDULER: Scheduler<1> = Scheduler::new();
     let mut sensor = Sensor(0);
     {
         let mut worker = pin!(Task::new(inbox.run(&mut sensor)));
-        let mut client = pin!(Task::new(handle.send(value)));
         {
             let mut runner = SCHEDULER.try_start().ok()?;
             runner.spawn(worker.as_mut()).ok()?;
-            runner.spawn(client.as_mut()).ok()?;
             runner.run().ok()?;
         }
-        client.as_mut().take_output()?.ok()?;
         if worker.as_mut().take_output()? != Exit::Drained {
             return None;
         }
@@ -47,30 +45,43 @@ fn deliver(handle: &ActorHandle<'_, u8, 1>, inbox: Inbox<'_, u8, 1>, value: u8) 
     Some(sensor.0)
 }
 
-// Example frames for one connection. A gateway assigns an alias and a
-// generation at registration. Never send a scheduler slot or a Rust handle.
-type Frame = [u8; 4];
-const FRAMES: [Frame; 4] = [[7, 1, 0, 21], [7, 1, 0, 99], [8, 2, 0, 88], [7, 2, 0, 34]];
-
-fn resolve_frame([alias, lo, hi, value]: Frame, generation: u16) -> Option<u8> {
-    (alias == 7 && u16::from_le_bytes([lo, hi]) == generation).then_some(value)
+// This gateway sends a single-byte telemetry message over a trusted link.
+fn admit(
+    binding: &Binding<'_, u8, 1>,
+    route: Route,
+    correlation: u32,
+    value: u8,
+) -> Result<(), Error> {
+    let mut packet = [0; HEADER_LEN + 1];
+    Frame::tell(route, correlation, &[value])?.encode(&mut packet)?;
+    let incoming = Frame::decode(core::hint::black_box(&packet))?;
+    binding.try_send(incoming, |payload| match payload {
+        [sample] => Some(*sample),
+        _ => None,
+    })?;
+    Ok(())
 }
 
 fn compact_routes() -> Option<[u8; 2]> {
-    let frames = core::hint::black_box(FRAMES);
     let mailbox = Mailbox::new();
     let (original, inbox) = mailbox.open().ok()?;
-    let first = deliver(&original, inbox, resolve_frame(frames[0], 1)?)?;
+    let route = Route::new(1, 7, 1).ok()?;
+    let mut binding = Binding::new(route, original.clone()).ok()?;
+    admit(&binding, route, 1, 21).ok()?;
+    let first = receive(inbox)?;
 
     let (replacement, inbox) = mailbox.open().ok()?;
+    let next = route.next_generation().ok()?;
+    binding.rebind(next, replacement).ok()?;
+    let unknown = Route::new(1, 8, 2).ok()?;
     if !original.is_closed()
-        || resolve_frame(frames[1], 2).is_some()
-        || resolve_frame(frames[2], 2).is_some()
+        || admit(&binding, route, 2, 99) != Err(Error::Stale)
+        || admit(&binding, unknown, 3, 88) != Err(Error::Stale)
     {
         return None;
     }
-    let second = deliver(&replacement, inbox, resolve_frame(frames[3], 2)?)?;
-    Some([first, second])
+    admit(&binding, next, 4, 34).ok()?;
+    Some([first, receive(inbox)?])
 }
 
 #[cfg(all(target_os = "none", target_arch = "arm"))]

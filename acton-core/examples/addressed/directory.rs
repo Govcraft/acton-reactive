@@ -1,7 +1,10 @@
 //! The application chooses which actors to export. Matching an address
 //! locates a live mailbox. Authorization belongs at the transport boundary.
 
-use acton_core::{ActorHandle, Mailbox};
+use acton_core::{
+    link::{Binding, Route},
+    ActorHandle, Mailbox,
+};
 use acton_ern::ErnRef;
 use agent_uri::InlineAgentUri;
 
@@ -55,7 +58,10 @@ pub fn route_reading() -> Option<u8> {
 
     let incoming = InlineAgentUri::parse(INCOMING).ok()?;
     let handle = sensor.resolve(&incoming)?;
-    let reading = super::deliver(handle, inbox, 34)?;
+    let route = Route::new(1, 7, 1).ok()?;
+    let binding = Binding::new(route, handle.clone()).ok()?;
+    super::admit(&binding, route, 1, 34).ok()?;
+    let reading = super::receive(inbox)?;
     let (next, _inbox) = mailbox.open().ok()?;
     // Starting the replacement cannot silently revive an old registration.
     (sensor.resolve(&incoming).is_none() && !next.is_closed()).then_some(reading)
