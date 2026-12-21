@@ -3,9 +3,10 @@
 //! One timer thread parks until the first deadline. Only timers actually
 //! waiting for a wake occupy a slot. Dropping one removes it immediately.
 
-use core::future::{poll_fn, Future};
-use core::pin::{pin, Pin};
+use core::future::Future;
+use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
+use pin_project_lite::pin_project;
 use std::collections::BTreeMap;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 pub use std::time::{Duration, Instant};
@@ -174,22 +175,50 @@ impl fmt::Display for Elapsed {
 
 impl std::error::Error for Elapsed {}
 
+pin_project! {
+    // Pin the operation in its original slot. Moving it from an async
+    // capture into a local pin would reserve space for it twice.
+    struct Timeout<F> {
+        #[pin]
+        operation: Option<F>,
+        timer: Sleep,
+    }
+}
+
+impl<F: Future> Future for Timeout<F> {
+    type Output = Result<F::Output, Elapsed>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
+        let operation = this
+            .operation
+            .as_mut()
+            .as_pin_mut()
+            .expect("polled completed timeout");
+        let result = match operation.poll(cx) {
+            Poll::Ready(value) => {
+                this.timer.disarm();
+                Ok(value)
+            }
+            Poll::Pending => {
+                core::task::ready!(Pin::new(this.timer).poll(cx));
+                Err(Elapsed)
+            }
+        };
+        this.operation.set(None);
+        Poll::Ready(result)
+    }
+}
+
 /// Polls the operation first, then its deadline. An immediately ready result
 /// therefore wins even with a zero timeout. Expiration drops the operation.
 pub fn timeout<F: Future>(
     duration: Duration,
     future: F,
 ) -> impl Future<Output = Result<F::Output, Elapsed>> {
-    let mut timer = sleep(duration);
-    async move {
-        let mut operation = pin!(future);
-        poll_fn(|cx| {
-            if let Poll::Ready(result) = operation.as_mut().poll(cx) {
-                return Poll::Ready(Ok(result));
-            }
-            Pin::new(&mut timer).poll(cx).map(|()| Err(Elapsed))
-        })
-        .await
+    Timeout {
+        operation: Some(future),
+        timer: sleep(duration),
     }
 }
 

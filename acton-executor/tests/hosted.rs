@@ -177,6 +177,29 @@ impl Drop for DropCount {
 }
 
 #[test]
+fn timeouts_store_one_operation_and_drop_it_as_soon_as_the_deadline_wins() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let token = DropCount(drops.clone());
+    let work = [7_u8; 4096];
+    let operation = async move {
+        pending::<()>().await;
+        drop(token);
+        work[0]
+    };
+    let size = size_of_val(&operation);
+    let timed = timeout(Duration::ZERO, operation);
+    let total = size_of_val(&timed);
+    assert!(
+        total < size + 128,
+        "timed {total} bytes for {size} bytes of work"
+    );
+    let mut timed = pin!(timed);
+    let result = timed.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert_eq!(result, Poll::Ready(Err(Elapsed)));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn closing_a_group_prevents_late_startup_but_keeps_admitted_work() {
     let rt = local();
     let tasks = TaskTracker::new();
