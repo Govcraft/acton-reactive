@@ -73,7 +73,9 @@ struct Queue {
     // Tasks stay FIFO. The most recently parked thread is most likely
     // to still have a short wake latency and the relevant data in cache.
     sleepers: Vec<usize>,
-    idle: Box<[bool]>,
+    // At most one idle worker is already on its way to the queue. It
+    // brings up the next one before polling if parallel work remains.
+    waking: Option<usize>,
 }
 
 impl Queue {
@@ -99,7 +101,6 @@ impl Pool {
         Self {
             queue: Mutex::new(Queue {
                 sleepers: Vec::with_capacity(workers),
-                idle: vec![false; workers].into_boxed_slice(),
                 ..Queue::default()
             }),
             work: (0..workers).map(|_| Condvar::new()).collect(),
@@ -111,8 +112,11 @@ impl Pool {
     }
 
     fn notify(&self, mut queue: MutexGuard<'_, Queue>) {
+        if queue.waking.is_some() {
+            return;
+        }
         if let Some(worker) = queue.sleepers.pop() {
-            queue.idle[worker] = false;
+            queue.waking = Some(worker);
             drop(queue);
             self.work[worker].notify_one();
         } else if let Some(driver) = queue.driver.clone() {
@@ -221,21 +225,25 @@ impl Pool {
     pub(super) fn worker(&self, index: usize) {
         loop {
             let mut queue = self.lock();
-            // The idle flag and the stack change under the same lock.
+            // The wake destination and idle stack change under the same lock.
             // A selected worker may lose the job to a busy peer. In that
             // case it registers afresh on the next trip around the loop.
             if queue.ready.is_empty() && !queue.stopped {
                 queue.sleepers.push(index);
-                queue.idle[index] = true;
                 queue = self.work[index]
-                    .wait_while(queue, |q| !q.stopped && q.idle[index])
+                    .wait_while(queue, |q| !q.stopped && q.waking != Some(index))
                     .unwrap_or_else(PoisonError::into_inner);
+                queue.waking = None;
             }
             if queue.stopped {
                 return;
             }
             let turn = queue.take();
-            drop(queue);
+            if queue.ready.is_empty() {
+                drop(queue);
+            } else {
+                self.notify(queue);
+            }
             if let Some(turn) = turn {
                 self.run(turn);
             }
