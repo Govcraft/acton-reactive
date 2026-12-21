@@ -71,6 +71,12 @@ Dropping a task's join handle detaches it. Use `abort` to cancel the
 task, or let it finish and await the handle. Dropping the runtime stops
 its workers and cancels unfinished work. Complete graceful shutdown first.
 
+On hosts with more than one available CPU, repeated joins and single-slot
+replies can avoid a trip through the operating system scheduler. A driver
+and at most one idle worker per pool briefly check for a handoff before
+sleeping. The first wait after a pause parks immediately. A current-thread
+runtime always services its own queue without this extra wait.
+
 ## Pick a mailbox
 
 `run_mailbox` passes one typed message at a time to an async handler.

@@ -141,6 +141,52 @@ fn two_drivers_can_share_one_worker_across_bursts_and_idle_wakes() {
 }
 
 #[test]
+fn concurrent_callers_receive_their_own_replies_across_worker_handoffs() {
+    // Mix a steady stream of short exchanges with abandoned requests.
+    // Closing one reply channel must not strand another driver or the server.
+    for workers in [1, 4] {
+        let rt = Builder::new_multi_thread()
+            .worker_threads(workers)
+            .build()
+            .unwrap();
+        let (requests, mut inbox) = mpsc::channel::<(usize, mpsc::Sender<usize>)>(2);
+        let server = rt.spawn(async move {
+            let mut delivered = 0;
+            while let Some((value, reply)) = inbox.recv().await {
+                if reply.try_send(value).is_ok() {
+                    delivered += 1;
+                }
+            }
+            delivered
+        });
+        let start = Barrier::new(4);
+        thread::scope(|scope| {
+            let (start, rt, requests) = (&start, &rt, &requests);
+            for client in 0..4 {
+                scope.spawn(move || {
+                    start.wait();
+                    rt.block_on(timeout(LIMIT, async {
+                        for turn in 0..256 {
+                            let value = client * 256 + turn;
+                            let (reply, mut pending) = mpsc::channel(1);
+                            if turn % 16 == 0 {
+                                pending.close();
+                            }
+                            requests.send((value, reply)).await.unwrap();
+                            let expected = (turn % 16 != 0).then_some(value);
+                            assert_eq!(pending.recv().await, expected);
+                        }
+                    }))
+                    .unwrap();
+                });
+            }
+        });
+        drop(requests);
+        assert_eq!(rt.block_on(timeout(LIMIT, server)), Ok(Ok(4 * 240)));
+    }
+}
+
+#[test]
 fn remote_spawns_wake_a_parked_current_thread_driver() {
     let rt = local();
     let (tx, rx) = mpsc::channel(1);

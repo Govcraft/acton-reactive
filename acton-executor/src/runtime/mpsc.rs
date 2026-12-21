@@ -56,6 +56,9 @@ impl<T> Mailbox<T> {
         let reader = queue.reader.take();
         drop(queue);
         if let Some(wake) = reader {
+            if self.capacity == 1 {
+                super::hint_handoff();
+            }
             wake.wake();
         }
         Ok(())
@@ -347,6 +350,9 @@ impl<T> Future for Receive<'_, T> {
             let previous = queue.reader.replace(wake);
             drop(queue);
             drop(previous);
+            if mailbox.capacity == 1 {
+                super::hint_handoff();
+            }
             Poll::Pending
         } else {
             self.registered = false;

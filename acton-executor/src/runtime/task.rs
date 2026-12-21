@@ -96,6 +96,7 @@ impl<T> Future for JoinHandle<T> {
             let previous = waiter.replace(wake);
             drop(state);
             drop(previous);
+            super::hint_handoff();
             Poll::Pending
         } else if let Outcome::Finished(result) = core::mem::replace(&mut *state, Outcome::Taken) {
             Poll::Ready(result)
@@ -144,6 +145,7 @@ where
                 core::mem::replace(&mut *state, Outcome::Finished(result))
             };
             if let Outcome::Pending(Some(wake)) = previous {
+                super::hint_handoff();
                 wake.wake();
             }
         }

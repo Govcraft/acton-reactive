@@ -5,7 +5,7 @@
 //! foreign executors through a lazy process-wide runtime. The portable
 //! [`crate::Scheduler`] remains available without this feature.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll};
@@ -110,6 +110,9 @@ impl Builder {
 
 thread_local! {
     static CURRENT: RefCell<Option<Handle>> = const { RefCell::new(None) };
+    // A hint belongs to this poll on this thread. A different driver
+    // sharing the same pool must not consume it.
+    static HANDOFF: Cell<bool> = const { Cell::new(false) };
 }
 
 static DEFAULT: LazyLock<Runtime> = LazyLock::new(|| {
@@ -212,10 +215,10 @@ impl Runtime {
         let mut burst = Burst::default();
         loop {
             if signal.ready.swap(false, Ordering::Acquire) {
-                if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
+                if let Poll::Ready(value) = burst.poll(|| root.as_mut().poll(&mut cx)) {
                     return value;
                 }
-                if pool.take_submission_hint() && burst.is_active(Instant::now()) {
+                if pool.can_handoff && burst.should_wait() {
                     wait_for_handoff(&signal.ready);
                 }
             }
@@ -242,14 +245,32 @@ impl Drop for Runtime {
     }
 }
 
+// A pending join or single-slot receive and the matching delivery are
+// likely to hand work straight back. Bulk sends and detached tasks are not.
+fn hint_handoff() {
+    HANDOFF.set(true);
+}
+
 // Skip the kernel round trip when a peer is about to hand work back.
 // The first idle wait and isolated I/O wakes go straight to sleep.
 #[derive(Default)]
 struct Burst {
     last: Option<Instant>,
+    hinted: bool,
 }
 
 impl Burst {
+    fn poll<T>(&mut self, poll: impl FnOnce() -> T) -> T {
+        HANDOFF.set(false);
+        let result = poll();
+        self.hinted = HANDOFF.get();
+        result
+    }
+
+    fn should_wait(&mut self) -> bool {
+        self.hinted && self.is_active(Instant::now())
+    }
+
     fn is_active(&mut self, now: Instant) -> bool {
         self.last
             .replace(now)
@@ -260,8 +281,10 @@ impl Burst {
 fn wait_for_handoff(ready: &AtomicBool) {
     // This is only a hint. The caller always checks its authoritative
     // predicate again with acquire ordering or under the queue lock.
-    // Bound the CPU cost even if the other thread is descheduled.
-    for _ in 0..96 {
+    // Cover a short request through a relay, with a fixed cap even if
+    // the peer is descheduled. A clock read on each pass costs extra.
+    const MAX_SPINS: usize = 288;
+    for _ in 0..MAX_SPINS {
         if ready.load(Ordering::Relaxed) {
             return;
         }
@@ -300,7 +323,50 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Burst, Duration, Instant};
+    use super::{mpsc, Burst, Context, Duration, Future, Instant, Poll, Waker};
+    use core::pin::pin;
+
+    #[test]
+    fn handoff_hints_follow_one_poll_and_only_a_waiting_reader() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut burst = Burst::default();
+        for capacity in [1, 64] {
+            let (tx, mut rx) = mpsc::channel(capacity);
+            burst.poll(|| tx.try_send(1)).unwrap();
+            assert!(!burst.hinted);
+            assert_eq!(rx.try_recv().unwrap(), 1);
+
+            let mut read = pin!(rx.recv());
+            assert!(burst.poll(|| read.as_mut().poll(&mut cx)).is_pending());
+            assert_eq!(burst.hinted, capacity == 1);
+            burst.poll(|| tx.try_send(2)).unwrap();
+            assert_eq!(burst.hinted, capacity == 1);
+            assert_eq!(
+                burst.poll(|| read.as_mut().poll(&mut cx)),
+                Poll::Ready(Some(2))
+            );
+            assert!(!burst.hinted);
+        }
+    }
+
+    #[test]
+    fn a_join_hints_at_a_handoff_only_while_a_waiter_is_registered() {
+        let rt = super::Builder::new_current_thread().build().unwrap();
+        let mut burst = Burst::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        for detached in [false, true] {
+            let handle = burst.poll(|| rt.spawn(async { 42 }));
+            assert!(!burst.hinted);
+            let mut handle = Box::pin(handle);
+            assert!(burst.poll(|| handle.as_mut().poll(&mut cx)).is_pending());
+            assert!(burst.hinted);
+            if detached {
+                drop(handle);
+            }
+            assert!(burst.poll(|| rt.handle.0.tick()));
+            assert_eq!(burst.hinted, !detached);
+        }
+    }
 
     #[test]
     fn the_first_idle_wait_and_the_first_after_a_pause_park_immediately() {
