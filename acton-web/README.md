@@ -110,6 +110,16 @@ yourself to host one.
 - Browsers clamp nested `setTimeout` calls to about 4 ms. A workload
   that never goes idle therefore runs in 8 ms slices with short gaps.
 
+## See it in a browser
+
+The [firefly meadow](../demos/fireflies/README.md) is a page in which
+every light is a supervised actor. Clicking a firefly stops its actor and
+its supervisor starts a new one.
+
+```shell
+make fireflies
+```
+
 ## Test in Node
 
 The tests run the actors on Node's event loop. `wasm-pack` installs the

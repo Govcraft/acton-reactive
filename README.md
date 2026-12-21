@@ -134,7 +134,9 @@ adapter when you need its specific integration.
   `embassy-sync` channel without allocating.
 - [acton-web](acton-web/README.md) drives managed actors from the
   JavaScript event loop in a browser or Node. Enable the `web` feature
-  of `acton-reactive` with it.
+  of `acton-reactive` with it. To watch thousands of supervised actors
+  run in one tab, start the [firefly meadow](demos/fireflies/README.md)
+  with `make fireflies`.
 
 No adapter is a dependency of the three crates above, even with all
 features enabled. See the [execution architecture](acton-executor/ARCHITECTURE.md)
