@@ -240,3 +240,71 @@ async fn a_surviving_majority_replaces_the_primary_but_one_voter_cannot_act() ->
     close(&group).await;
     app.shutdown_all().await
 }
+
+#[path = "support/sites.rs"]
+mod sites;
+
+#[acton_test]
+async fn factory_failure_actor_loss_and_worker_exit_have_separate_recovery_paths(
+) -> anyhow::Result<()> {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+    let sites = sites::Sites::start().await?;
+    let [a, b] = sites.workers.each_ref().map(Node::id);
+    let admin = sites.caller.id();
+    let plan = Placement::new(address(), "worker.counter.v1", sites.ids)
+        .admin(admin)
+        .allow(admin)
+        .eligible(a)
+        .eligible(b)
+        .request::<Add>()?
+        .checkpoint(Read)?;
+    let dir = tempfile::tempdir()?;
+    let group = controllers(&sites.voters, &plan, dir.path(), false).await?;
+    let control = sites.caller.deployment(&plan)?;
+    let remote = sites.caller.actor(&address());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let current = Arc::new(Mutex::new(None));
+    let offer = sites.workers[0].offer(&plan, {
+        let attempts = attempts.clone();
+        let current = current.clone();
+        move |ctx, actor: &mut ManagedActor<Idle, Counter>| {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(DeliveryError::Unavailable);
+            }
+            *current.lock().unwrap() = Some(actor.handle().clone());
+            configure(ctx, actor)
+        }
+    })?;
+    let first = control.wait_running(WAIT).await?;
+    assert_eq!(first.worker, Some(a));
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    assert_eq!(sites.hosts[0].actor_count(), 1);
+    assert_eq!(sites.app.actor_count(), 0);
+    remote.wait_available(WAIT).await?;
+    assert_eq!(remote.ask(Add(11)).await?, 11);
+    let spare = sites.workers[1].offer(&plan, configure)?;
+    let actor = current.lock().unwrap().take().unwrap();
+    actor.stop().await?;
+    let moved = control.wait_for(WAIT, |s| s.worker == Some(b)).await?;
+    assert_eq!(offer.epoch(), None);
+    assert_eq!(sites.hosts[0].actor_count(), 0);
+    assert_eq!(sites.hosts[1].actor_count(), 1);
+    remote.wait_available(WAIT).await?;
+    assert_eq!(remote.ask(Add(20)).await?, 31);
+    sites.workers[1].shutdown().await;
+    let returned = control
+        .wait_for(WAIT, |s| s.worker == Some(a) && s.epoch > moved.epoch)
+        .await?;
+    assert_eq!(returned.primary, first.primary);
+    assert_eq!(spare.epoch(), None);
+    assert_eq!(sites.hosts[1].actor_count(), 0);
+    remote.wait_available(WAIT).await?;
+    assert_eq!(remote.ask(Add(11)).await?, 42);
+    offer.shutdown().await;
+    assert_eq!(sites.hosts[0].actor_count(), 0);
+    close(&group).await;
+    sites.shutdown().await
+}
