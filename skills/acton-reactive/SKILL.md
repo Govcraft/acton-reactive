@@ -354,6 +354,12 @@ actor processed a message or that a detached task finished.
   standalone `acton-executor` scheduler. A host gateway can connect a
   trusted device stream to an authenticated export. Use `acton-core`
   with `secure-link` for authenticated device datagrams.
+- Inside a WebAssembly module, managed actors share one thread. On
+  `wasm32-wasip1` the caller of `#[acton_main]` or `runtime::block_on`
+  polls them. In a browser or Node, enable `web` and start the entry
+  point with `acton_web::spawn`, because `block_on` cannot wait there.
+  A panic aborts the whole module on both targets, so return errors from
+  `try_*` handlers. `ipc` and `distributed` do not build for either.
 - In 11.1, use [`routing::ActorRef`](references/portable.md) to ask a
   local actor or an authorized host through one typed interface. For a
   mutation that must survive a lost reply, pair `DurableRef` with an
