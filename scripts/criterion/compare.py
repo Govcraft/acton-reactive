@@ -112,15 +112,17 @@ def executable(directory, env):
     raise RuntimeError("Missing scheduler benchmark executable")
 
 
-def measurements(directory):
+def measurements(directory, batches):
     result = {}
     for point in directory.glob("*/*/v*/estimates.json"):
         run = point.parent
         meta = json.loads((run / "benchmark.json").read_text())
         batch = meta["throughput"]["Elements"]
         ns = json.loads(point.read_text())["median"]["point_estimate"]
-        if not (batch > 0 and math.isfinite(ns) and ns > 0):
+        if not (isinstance(batch, int) and batch > 0 and math.isfinite(ns) and ns > 0):
             raise RuntimeError(f"Invalid benchmark measurement in {run}")
+        if batches.setdefault(meta["full_id"], batch) != batch:
+            raise RuntimeError(f"Inconsistent operations per iteration in {run}")
         series = result.setdefault(meta["full_id"], {})
         if run.name in series:
             raise RuntimeError(f"Duplicate benchmark in {run}")
@@ -138,13 +140,16 @@ def check_workloads(groups, names):
 
 def summarize(folder, min_improvement=None):
     metadata = json.loads((folder / "run.json").read_text())
+    batches = {}
     rounds = [
-        measurements(folder / f"round-{index + 1}")
+        measurements(folder / f"round-{index + 1}", batches)
         for index in range(metadata["rounds"])
     ]
     if not rounds or any(r.keys() != rounds[0].keys() for r in rounds):
         raise RuntimeError("Every round must cover the same nonempty set of workloads")
     groups = {f"workers_{n}" if n else "current" for n in metadata["workers"]}
+    if not groups:
+        raise RuntimeError("Missing scheduler configurations")
     for group in groups:
         if not any(name.startswith(f"{group}/") for name in rounds[0]):
             raise RuntimeError(f"Missing scheduler configuration {group}")
@@ -213,6 +218,7 @@ def run(args, temp):
         "options": args.options,
     }
     (folder / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    batches = {}
     for index in range(args.rounds):
         home = folder / f"round-{index + 1}"
         home.mkdir()
@@ -240,7 +246,7 @@ def run(args, temp):
                     stderr=subprocess.STDOUT,
                     check=True,
                 )
-        measurements(home)
+        measurements(home, batches)
     summarize(folder, args.min_improvement)
 
 

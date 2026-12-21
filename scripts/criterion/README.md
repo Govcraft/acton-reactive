@@ -83,6 +83,10 @@ python3 scripts/criterion/compare.py --summarize target/scheduler-study --min-im
 ```
 
 You can also pass the threshold when collecting a fresh comparison.
+The script also checks that the operation count per iteration stays
+the same across both versions and every round. To verify the comparison
+logic without running Cargo, use `python3 -B -m unittest discover -s scripts/criterion`.
+
 A single slow pair deserves investigation. Inspect its raw samples and
 repeat the full comparison on a quiet machine before drawing conclusions.
 Keep the original run for comparison.
