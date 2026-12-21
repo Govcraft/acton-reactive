@@ -66,6 +66,9 @@ impl Builder {
     }
 
     /// Runs owned tasks on a worker pool sized to available parallelism.
+    ///
+    /// A target without threads cannot start a pool. The runtime then polls
+    /// tasks on the thread that drives it, as [`Self::new_current_thread`] does.
     pub fn new_multi_thread() -> Self {
         Self {
             workers: thread::available_parallelism().map_or(1, usize::from),
@@ -74,7 +77,8 @@ impl Builder {
     }
 
     /// Selects the number of pool threads. Use [`Self::new_current_thread`]
-    /// for a scheduler with no background workers.
+    /// for a scheduler with no background workers. A target without threads
+    /// ignores the count.
     #[must_use]
     pub fn worker_threads(mut self, workers: usize) -> Self {
         assert!(workers > 0, "a worker pool needs at least one worker");
@@ -98,12 +102,13 @@ impl Builder {
 
     /// Starts the workers. Failure stops any threads already created.
     pub fn build(self) -> io::Result<Runtime> {
+        let workers = pool_size(self.workers, THREADS);
         let mut runtime = Runtime {
-            handle: Handle(Arc::new(Pool::new(self.workers))),
+            handle: Handle(Arc::new(Pool::new(workers))),
             threads: Vec::new(),
             context: self.context,
         };
-        for index in 0..self.workers {
+        for index in 0..workers {
             let handle = runtime.handle.clone();
             let context = runtime.context.clone();
             let thread = thread::Builder::new()
@@ -116,6 +121,16 @@ impl Builder {
             runtime.threads.push(thread);
         }
         Ok(runtime)
+    }
+}
+
+/// Returns how many workers to start. Without threads the driving thread
+/// is the only one that can poll a task.
+const fn pool_size(requested: usize, threads: bool) -> usize {
+    if threads {
+        requested
+    } else {
+        0
     }
 }
 
@@ -183,15 +198,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Constructs a runtime with default settings. It has a worker pool
-    /// sized to available parallelism. On a target without threads it runs
-    /// tasks on the thread that drives it, as [`Builder::new_current_thread`] does.
+    /// Constructs a worker pool with default settings. A target without
+    /// threads has no pool. See [`Builder::new_multi_thread`].
     pub fn new() -> io::Result<Self> {
-        if THREADS {
-            Builder::new_multi_thread().build()
-        } else {
-            Builder::new_current_thread().build()
-        }
+        Builder::new_multi_thread().build()
     }
 
     /// Returns a handle for submitting work from any thread.
@@ -353,6 +363,14 @@ where
 mod tests {
     use super::{mpsc, Burst, Context, Duration, Future, Instant, Poll, Waker};
     use core::pin::pin;
+
+    #[test]
+    fn a_pool_keeps_its_requested_size_only_where_threads_can_start() {
+        assert_eq!(super::pool_size(4, true), 4);
+        assert_eq!(super::pool_size(0, true), 0);
+        assert_eq!(super::pool_size(4, false), 0);
+        assert_eq!(super::pool_size(0, false), 0);
+    }
 
     #[test]
     fn handoff_hints_follow_one_poll_and_only_a_waiting_reader() {
