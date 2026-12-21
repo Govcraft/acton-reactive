@@ -7,7 +7,7 @@ mod actors;
 mod link;
 
 pub use actors::{Tick, drive};
-pub use link::{Backlog, Decision, Observation, Packet, Transport};
+pub use link::{Backlog, Decision, Incoming, Observation, Packet, Response, Transport};
 
 pub const CAPACITY: usize = 32;
 pub const NORMAL: u8 = 30;

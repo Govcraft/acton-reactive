@@ -8,6 +8,22 @@ use crate::{CAPACITY, NORMAL};
 
 pub type Packet = [u8; MAX_PACKET_LEN];
 
+// Routing uses aliases 1..=253 and reserves 255 for discovery. Readings
+// have their own retry and acknowledgement rules on the same channel.
+const TELEMETRY: u8 = 254;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Incoming<'a> {
+    Reading(Frame<'a>, Observation),
+    Rpc(Frame<'a>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Response<'a> {
+    Recorded(Decision),
+    Rpc(Frame<'a>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observation {
     pub sequence: u32,
@@ -129,16 +145,47 @@ impl Transport {
         sample: Observation,
         output: &'a mut Packet,
     ) -> Result<&'a [u8], Error> {
-        let route = Route::new(self.session, 1, 1)?;
+        let route = Route::new(self.session, TELEMETRY, 1)?;
         let bytes = sample.encode();
         self.channel
             .seal(Frame::request(route, sample.sequence, &bytes)?, output)
     }
 
+    /// Seal either end of an RPC with the same counters as the reading stream.
+    pub fn seal_rpc<'a>(
+        &mut self,
+        frame: Frame<'_>,
+        output: &'a mut Packet,
+    ) -> Result<&'a [u8], Error> {
+        if frame.route().session() != self.session || frame.route().alias() == TELEMETRY {
+            return Err(Error::Stale);
+        }
+        self.channel.seal(frame, output)
+    }
+
+    /// For senders that only submit readings and expect no other responses.
     pub fn accept(&mut self, packet: &mut [u8], backlog: &mut Backlog) -> Result<Decision, Error> {
+        match self.accept_packet(packet, backlog)? {
+            Response::Recorded(ack) => Ok(ack),
+            Response::Rpc(_) => Err(Error::Stale),
+        }
+    }
+
+    pub fn accept_packet<'a>(
+        &mut self,
+        packet: &'a mut [u8],
+        backlog: &mut Backlog,
+    ) -> Result<Response<'a>, Error> {
         let reply = self.channel.open(packet)?;
+        if reply.route().session() != self.session {
+            return Err(Error::Stale);
+        }
+        if reply.route().alias() != TELEMETRY {
+            return Ok(Response::Rpc(reply));
+        }
         let front = backlog.front().ok_or(Error::Stale)?;
-        let original = Frame::request(Route::new(self.session, 1, 1)?, front.sequence, &[])?;
+        let original =
+            Frame::request(Route::new(self.session, TELEMETRY, 1)?, front.sequence, &[])?;
         if !reply.is_response_to(original) || reply.kind() != Kind::Reply {
             return Err(Error::Stale);
         }
@@ -147,21 +194,35 @@ impl Transport {
         };
         backlog.queue.pop_front();
         backlog.limit = limit;
-        Ok(Decision {
+        Ok(Response::Recorded(Decision {
             limit,
             disconnect: flag == 1,
-        })
+        }))
     }
 
     pub fn receive<'a>(&mut self, packet: &'a mut [u8]) -> Result<(Frame<'a>, Observation), Error> {
+        match self.receive_packet(packet)? {
+            Incoming::Reading(call, sample) => Ok((call, sample)),
+            Incoming::Rpc(_) => Err(Error::Stale),
+        }
+    }
+
+    pub fn receive_packet<'a>(&mut self, packet: &'a mut [u8]) -> Result<Incoming<'a>, Error> {
         let call = self.channel.open(packet)?;
         let route = call.route();
-        if route.alias() != 1 || route.generation() != 1 || route.session() < self.session {
+        if route.session() < self.session {
             return Err(Error::Stale);
         }
-        let sample = Observation::decode(call).ok_or(Error::Payload)?;
+        let incoming = if route.alias() == TELEMETRY {
+            if route.generation() != 1 {
+                return Err(Error::Stale);
+            }
+            Incoming::Reading(call, Observation::decode(call).ok_or(Error::Payload)?)
+        } else {
+            Incoming::Rpc(call)
+        };
         self.session = route.session();
-        Ok((call, sample))
+        Ok(incoming)
     }
 
     pub fn answer<'a>(

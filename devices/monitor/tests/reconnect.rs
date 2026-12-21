@@ -1,9 +1,10 @@
 use acton_core::{
     executor::Scheduler,
-    link::{Error, datagram::MAX_PACKET_LEN},
+    link::{Error, Frame, Route, datagram::MAX_PACKET_LEN},
 };
 use acton_monitor::{
-    ADJUSTED, Backlog, CAPACITY, Decision, NORMAL, Observation, Tick, Transport, drive,
+    ADJUSTED, Backlog, CAPACITY, Decision, Incoming, NORMAL, Observation, Response, Tick,
+    Transport, drive,
 };
 
 fn sample(sequence: u32) -> Observation {
@@ -15,6 +16,51 @@ fn sample(sequence: u32) -> Observation {
         signal: None,
         dropped: 0,
     }
+}
+
+#[test]
+fn rpc_with_the_same_correlation_and_payload_cannot_acknowledge_a_reading() {
+    let mut host = Transport::gateway(&[4; 32]);
+    let mut board = Transport::device(&[4; 32]);
+    let mut pending = Backlog::default();
+    pending.record(sample(1));
+    let session = board.connected().unwrap();
+    let mut a = [0; MAX_PACKET_LEN];
+    let mut b = [0; MAX_PACKET_LEN];
+
+    let rpc = Frame::request(Route::new(session, 1, 1).unwrap(), 1, b"test").unwrap();
+    let n = board.seal_rpc(rpc, &mut a).unwrap().len();
+    assert_eq!(host.receive_packet(&mut a[..n]), Ok(Incoming::Rpc(rpc)));
+    let reply = rpc.reply(&[ADJUSTED, 1]).unwrap();
+    let reply_len = host.seal_rpc(reply, &mut b).unwrap().len();
+    let mut replay = b;
+    assert_eq!(
+        board.accept_packet(&mut b[..reply_len], &mut pending),
+        Ok(Response::Rpc(reply))
+    );
+    assert_eq!(pending.front(), Some(sample(1)));
+    assert_eq!(pending.limit(), NORMAL);
+
+    let n = board.send(sample(1), &mut a).unwrap().len();
+    let (call, _) = host.receive(&mut a[..n]).unwrap();
+    assert_eq!(board.seal_rpc(call, &mut b), Err(Error::Stale));
+    let command = Decision {
+        limit: ADJUSTED,
+        disconnect: true,
+    };
+    let m = host.answer(call, command, &mut b).unwrap().len();
+    assert_eq!(board.accept(&mut b[..m], &mut pending), Ok(command));
+    assert_eq!(pending.pending(), 0);
+    assert_eq!(
+        board.accept_packet(&mut replay[..reply_len], &mut pending),
+        Err(Error::Stale)
+    );
+    let n = host.seal_rpc(reply, &mut b).unwrap().len();
+    board.connected().unwrap();
+    assert_eq!(
+        board.accept_packet(&mut b[..n], &mut pending),
+        Err(Error::Stale)
+    );
 }
 
 #[test]
