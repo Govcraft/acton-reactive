@@ -68,7 +68,7 @@ impl<'a> Frame<'a> {
         Self::new(Kind::Request, route, correlation, payload)
     }
 
-    const fn new(
+    pub(super) const fn new(
         kind: Kind,
         route: Route,
         correlation: u32,
