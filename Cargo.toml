@@ -15,9 +15,6 @@ repository = "https://github.com/Govcraft/acton-reactive"
 [workspace.dependencies]
 async-trait = "0.1.80"
 
-# Error handling
-anyhow = "1.0.82"
-
 # Tracing/logging
 tracing = "0.1.40"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
@@ -43,7 +40,6 @@ rand = "0.9.1"
 crossterm = { version = "0.28.1", features = ["event-stream"] }
 zerocopy = "0.8.24"
 ansi_term = "0.12.1"
-tempfile = "3.10.0"
 
 # Shared lints
 [workspace.lints.rust]
