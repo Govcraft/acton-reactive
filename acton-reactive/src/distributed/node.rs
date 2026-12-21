@@ -142,6 +142,7 @@ impl ActorRuntime {
             state: Mutex::default(),
             changed: Event::new(),
             catalogue: watch::Sender::new(()),
+            local_calls: std::sync::atomic::AtomicUsize::new(0),
             tasks: TaskTracker::new(),
             #[cfg(any(feature = "ordered", feature = "crdt"))]
             services: TaskTracker::new(),
@@ -248,7 +249,12 @@ impl Node {
     }
 
     fn validate(&self, export: &Export) -> Result<(), DeliveryError> {
-        if !export.enabled() || !export.peers.iter().all(|&peer| self.trusts(peer)) {
+        if !export.enabled()
+            || !export
+                .peers
+                .iter()
+                .all(|&peer| peer == self.id() || self.trusts(peer))
+        {
             return Err(DeliveryError::Denied);
         }
         Ok(())
@@ -280,7 +286,7 @@ impl Node {
                 export: Some(Arc::new(export)),
             },
         )?;
-        self.shared().catalogue.send_replace(());
+        self.shared().catalogue_changed();
         Ok(())
     }
 
@@ -296,12 +302,13 @@ impl Node {
             }
             state.exports.remove(&address)
         };
-        shared.catalogue.send_replace(());
+        shared.catalogue_changed();
         drop(retired);
         true
     }
 
-    /// Resolve the canonical address on every call. Ambiguous routes fail.
+    /// Resolve an authorized export on every call. Ambiguous routes fail.
+    /// Include a local export by granting access to this node's own ID.
     pub fn actor(&self, address: &AgentUri) -> RemoteActor {
         RemoteActor::new(self.clone(), None, address)
     }
@@ -343,13 +350,25 @@ pub(super) struct Shared {
     state: Mutex<State>,
     pub changed: Event,
     pub catalogue: watch::Sender<()>,
+    pub local_calls: std::sync::atomic::AtomicUsize,
     pub tasks: TaskTracker,
     #[cfg(any(feature = "ordered", feature = "crdt"))]
     services: TaskTracker,
-    stop: CancellationToken,
+    pub stop: CancellationToken,
+}
+
+pub(super) struct Resolved {
+    pub peer: PeerId,
+    pub session: Option<Arc<Session>>,
+    pub grant: String,
 }
 
 impl Shared {
+    fn catalogue_changed(&self) {
+        self.catalogue.send_replace(());
+        self.changed.notify(usize::MAX);
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("node state lock")
     }
@@ -500,17 +519,31 @@ impl Shared {
         &self,
         selected: Option<PeerId>,
         address: &str,
-    ) -> Result<(PeerId, Arc<Session>, String), DeliveryError> {
+    ) -> Result<Resolved, DeliveryError> {
         let state = self.state();
         self.ensure_running()?;
-        let mut routes = state.connected.iter().filter_map(|(&peer, link)| {
+        let id = self.config.identity.id();
+        let local = state
+            .exports
+            .get(address)
+            .and_then(|slot| slot.export.as_ref())
+            .filter(|export| selected.is_none_or(|peer| peer == id) && export.peers.contains(&id))
+            .map(|export| Resolved {
+                peer: id,
+                session: None,
+                grant: export.grant.clone(),
+            });
+        let remote = state.connected.iter().filter_map(|(&peer, link)| {
             if selected.is_some_and(|expected| expected != peer) {
                 return None;
             }
-            link.offers
-                .get(address)
-                .map(|grant| (peer, link.connection.clone(), grant.clone()))
+            link.offers.get(address).map(|grant| Resolved {
+                peer,
+                session: Some(link.connection.clone()),
+                grant: grant.clone(),
+            })
         });
+        let mut routes = local.into_iter().chain(remote);
         let route = routes.next().ok_or(DeliveryError::NoRoute)?;
         if routes.next().is_some() {
             return Err(DeliveryError::Ambiguous);
@@ -609,7 +642,7 @@ impl Registration {
             drop(state);
             old
         };
-        shared.catalogue.send_replace(());
+        shared.catalogue_changed();
         drop(retired);
         Ok(())
     }
@@ -623,7 +656,7 @@ impl Drop for Registration {
         let shared = self.node.shared();
         let retired = shared.state().exports.remove(&self.address);
         if self.visible {
-            shared.catalogue.send_replace(());
+            shared.catalogue_changed();
         }
         drop(retired);
     }

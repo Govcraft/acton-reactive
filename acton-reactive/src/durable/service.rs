@@ -182,15 +182,12 @@ fn peer_export<A: DurableActor>(
 }
 
 fn client_export<A: DurableActor>(
-    node: &Node,
     group: &Arc<Group>,
     submissions: mpsc::Sender<Submission>,
 ) -> Result<Export, DeliveryError> {
     let mut export = Export::gateway(&group.address);
     for &peer in &group.clients {
-        if peer != node.id() {
-            export = export.allow(peer);
-        }
+        export = export.allow(peer);
     }
     let group = group.clone();
     export.forward::<DurableRequest<A::Command>, _, _>(move |peer, request| {
@@ -394,10 +391,9 @@ impl<A: DurableActor> Worker<A> {
                 }
             }
         }
-        if self.machine.primary() && self.machine.group.clients.as_slice() != [self.node.id()] {
+        if self.machine.primary() {
             if !self.public.visible() {
                 self.public.publish(client_export::<A>(
-                    &self.node,
                     &self.machine.group,
                     self.submissions.clone(),
                 )?)?;

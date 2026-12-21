@@ -1,12 +1,18 @@
 //! A remote actor reference carries a logical address across reconnects.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+
+use futures_util::FutureExt;
 
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
     export::{decode, encode, valid_name, Invocation, Operation, Response},
-    wire::{self, MAX_WAIT},
+    node::Shared,
+    wire::{self, Frame, Packet, MAX_IN_FLIGHT, MAX_WAIT},
     AgentUri, DeliveryError, Node, PeerId, RemoteMessage, RemoteRequest,
 };
 
@@ -40,7 +46,7 @@ impl RemoteActor {
         self.node
             .shared()
             .resolve(self.selected, &self.address)
-            .map(|(peer, _, _)| peer)
+            .map(|route| route.peer)
     }
 
     /// Wait for the first unambiguous advertisement. Returns immediately
@@ -120,15 +126,65 @@ impl RemoteActor {
             return Err(DeliveryError::Timeout);
         }
         let shared = self.node.shared();
-        let (_, session, grant) = shared.resolve(self.selected, &self.address)?;
+        let route = shared.resolve(self.selected, &self.address)?;
         let call = Invocation {
             address: self.address.clone(),
-            grant,
+            grant: route.grant,
             op,
             name: name.to_owned(),
             payload: encode(&message)?,
         };
         let timeout = timeout.min(MAX_WAIT);
-        wire::within(shared.clock(), timeout, session.call(call, timeout)).await
+        wire::within(shared.clock(), timeout, async move {
+            if let Some(session) = route.session {
+                session.call(call, timeout).await
+            } else {
+                local_call(shared, call, timeout).await
+            }
+        })
+        .await
     }
+}
+
+struct Permit<'a>(&'a AtomicUsize);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+// A service may move onto the caller's own node. Keep its wire contract,
+// deadline and grants identical, without establishing a TCP session to self.
+async fn local_call(shared: &Shared, call: Invocation, timeout: Duration) -> Response {
+    shared
+        .local_calls
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < MAX_IN_FLIGHT).then_some(n + 1)
+        })
+        .map_err(|_| DeliveryError::Busy)?;
+    let _permit = Permit(&shared.local_calls);
+    let timeout_ms = u64::try_from(timeout.as_millis())
+        .map_err(|_| DeliveryError::Timeout)?
+        .max(1);
+    let frame = Frame::Call {
+        id: 1,
+        timeout_ms,
+        call,
+    };
+    Packet::encode(&frame)?;
+    let Frame::Call { call, .. } = frame else {
+        unreachable!()
+    };
+    let export = shared.lookup(&call.address)?;
+    let result = futures_util::select_biased! {
+        () = shared.stop.cancelled().fuse() => Err(DeliveryError::Shutdown),
+        reply = export.invoke(shared.config.identity.id(), call, timeout).fuse() => reply,
+    };
+    let frame = Frame::Answer { id: 1, result };
+    Packet::encode(&frame)?;
+    let Frame::Answer { result, .. } = frame else {
+        unreachable!()
+    };
+    result
 }

@@ -45,8 +45,8 @@ impl Node {
     ) -> io::Result<DurableClient<A>> {
         let mut voters = voters.into_iter().collect::<Vec<_>>();
         let (_, target) = placement::<A>(address, &mut voters)?;
-        if !voters.iter().all(|&id| self.trusts(id)) {
-            return Err(invalid("every voter must be a trusted remote peer"));
+        if !voters.iter().all(|&id| id == self.id() || self.trusts(id)) {
+            return Err(invalid("every other voter must be a trusted peer"));
         }
         let routes = voters
             .into_iter()

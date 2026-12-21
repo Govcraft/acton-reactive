@@ -498,3 +498,41 @@ async fn oversized_requests_and_replies_fail_only_the_affected_call() -> anyhow:
     }
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn local_exports_require_explicit_grants_and_observe_ordinary_limits() -> anyhow::Result<()> {
+    let [identity, other] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let node = app.start_node(NodeConfig::new(loopback(), identity).allow(other.id()))?;
+    let counter = start_counter(&mut app).await;
+    let local = node.actor_at(node.id(), &uri());
+    node.export(
+        Export::actor(&uri(), counter.clone())
+            .allow(other.id())
+            .request::<Read>()?,
+    )?;
+    assert_eq!(local.ask(Read).await, Err(DeliveryError::NoRoute));
+    assert!(node.withdraw(&uri()));
+    let waiting = runtime::spawn({
+        let local = local.clone();
+        async move { local.wait_available(WAIT).await }
+    });
+    node.export(
+        Export::actor(&uri(), counter)
+            .allow(node.id())
+            .message::<Increment>()?
+            .request::<Read>()?,
+    )?;
+    assert_eq!(waiting.await??, node.id());
+    assert_eq!(node.actor(&uri()).peer()?, node.id());
+    local.send(Increment(23)).await?;
+    assert_eq!(local.ask(Read).await?, 23);
+    assert_eq!(local.ask(Silent).await, Err(DeliveryError::Denied));
+    assert_eq!(
+        local.ask(TextEcho("x".repeat(256 * 1024))).await,
+        Err(DeliveryError::TooLarge)
+    );
+    assert!(node.withdraw(&uri()));
+    assert_eq!(local.peer(), Err(DeliveryError::NoRoute));
+    app.shutdown_all().await
+}
