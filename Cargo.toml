@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 
-members = ["acton-macro", "acton-test", "acton-reactive", "acton-test-macro", "acton-executor", "acton-core", "acton-tokio", "acton-embassy"]
+members = ["acton-macro", "acton-test", "acton-reactive", "acton-test-macro", "acton-executor", "acton-core", "acton-tokio", "acton-embassy", "acton-consensus"]
 
 # Shared package metadata
 [workspace.package]

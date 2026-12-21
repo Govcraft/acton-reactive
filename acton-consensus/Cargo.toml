@@ -1,0 +1,14 @@
+[package]
+name = "acton-consensus"
+description = "A deterministic viewstamped replication engine for durable Acton actors."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "rc"] }
+
+[lints]
+workspace = true
