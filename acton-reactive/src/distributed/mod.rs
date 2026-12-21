@@ -9,6 +9,8 @@
 mod device;
 mod error;
 mod export;
+#[cfg(feature = "fleet")]
+pub mod fleet;
 mod identity;
 mod node;
 mod remote;

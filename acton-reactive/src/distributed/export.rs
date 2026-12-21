@@ -207,6 +207,25 @@ impl Export {
         )
     }
 
+    // A proxy still needs a separate registered name for each allowed operation.
+    #[cfg(feature = "fleet")]
+    pub(super) fn proxy(
+        self,
+        op: Operation,
+        name: &str,
+        handler: impl Fn(PeerId, Value, Duration) -> BoxFuture<'static, Response>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<Self, DeliveryError> {
+        self.register(
+            op,
+            name,
+            true,
+            Box::new(move |_, peer, value, timeout| handler(peer, value, timeout)),
+        )
+    }
+
     fn register(
         mut self,
         op: Operation,

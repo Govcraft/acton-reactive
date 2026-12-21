@@ -6,7 +6,9 @@
 //! The `durable` feature enables both policies.
 
 mod journal;
-mod shared;
+pub(crate) mod shared;
+#[cfg(feature = "fleet")]
+pub(crate) use shared::{bytes, digest, endpoint, invalid, rejected, Lease};
 mod store;
 
 #[cfg(feature = "ordered")]

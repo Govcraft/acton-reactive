@@ -82,6 +82,8 @@ distributed = [
 durable = ["ordered", "crdt"]
 ## Ordered actors that require a durable quorum for new commands.
 ordered = ["distributed", "dep:acton-consensus"]
+## Place and supervise a logical actor across eligible Acton nodes.
+fleet = ["ordered"]
 ## Mergeable actors that can commit locally while disconnected.
 crdt = ["distributed"]
 

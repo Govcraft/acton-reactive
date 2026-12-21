@@ -149,6 +149,8 @@ impl ActorRuntime {
         let shared = Arc::new(Shared {
             config,
             address,
+            #[cfg(feature = "fleet")]
+            runtime: self.clone(),
             executor: self.0.executor.clone().unwrap_or_else(Handle::current),
             state: Mutex::default(),
             changed: Event::new(),
@@ -361,6 +363,8 @@ struct State {
 
 pub(super) struct Shared {
     pub config: NodeConfig,
+    #[cfg(feature = "fleet")]
+    pub runtime: ActorRuntime,
     address: SocketAddr,
     executor: Handle,
     state: Mutex<State>,

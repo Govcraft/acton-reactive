@@ -70,6 +70,8 @@ pub(crate) mod common;
 
 #[cfg(feature = "distributed")]
 pub mod distributed;
+#[cfg(feature = "fleet")]
+pub use distributed::fleet;
 
 #[cfg(any(feature = "ordered", feature = "crdt"))]
 pub mod durable;
