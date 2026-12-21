@@ -31,6 +31,8 @@ Choose additional features explicitly.
 | `distributed` | Authenticated nodes and explicit typed exports |
 | `ordered`, `crdt` | Replication by majority or local commit and merge, each including `distributed` |
 | `durable` | Both replication policies |
+| `fleet` | Distributed placement and checkpointed native workers, includes `ordered` |
+| `wasm` | Deployable Wasm actors, includes `fleet` |
 | `portable` | `acton_core` with `alloc` under `acton_reactive::portable` |
 
 Add `serde` with `derive` directly for `#[acton_message(wire)]` or
@@ -193,8 +195,13 @@ cancellation when the actor drops, and report outcomes by message.
 
 ## Runtime lifetime
 
-Clones share the root registry in 11.0.0. `actor_count()` counts registered
-roots, including stopped ones. Reuse long-lived actors for repeated requests.
+Runtime clones share a registry. `actor_count()` counts registered idle
+builders and live roots, including separate incarnations with the same
+ERN. Dropping an idle builder, stopping it before startup or exiting the
+actor task retires its entry. Keeping a completed handle does not retain
+the registration. Dropping the last user handle to a live actor does not
+stop it. From outside the actor, await `handle.stop().await?` to retire a
+temporary root. For a hot loop, compare its setup cost with actor reuse.
 `shutdown_all()` shuts down distributed nodes when enabled, attempts a
 broker flush, concurrently stops roots within
 the system shutdown timeout, then stops the broker. Root failures are logged
@@ -447,4 +454,6 @@ Macros from `acton_macro`, all of `acton_ern`, `async_trait`,
 
 **Under `ipc` or `distributed`** the prelude exports `RemoteRequest`.
 Import network types from `acton_reactive::distributed` and replicated
-state types from `acton_reactive::durable`. These are separate modules.
+state types from `acton_reactive::durable`. Use `acton_reactive::fleet`
+for [placement and Wasm](placement.md). Ordered client queues and
+outgoing commands use [transactional delivery](transactions.md).

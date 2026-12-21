@@ -154,6 +154,15 @@ monotonic updates and associative, commutative, idempotent merges.
 Exercise reorderings, duplicates, partitions and restarts. The encoded
 state limit is 64 KiB.
 
+## Select the recovery point
+
+When the caller must survive a restart before contact, use a
+`DurableInbox`. When the actor must forward a command with a committed
+state change, implement `DurableActor::emit`. Read
+[transactional delivery](transactions.md) for routing and recovery.
+To assign an actor to another worker under a stable URI, use
+[distributed supervision](placement.md) with native or Wasm state.
+
 ## Exercise failures from the workspace
 
 ```sh

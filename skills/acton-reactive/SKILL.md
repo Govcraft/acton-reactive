@@ -1,6 +1,6 @@
 ---
 name: acton-reactive
-description: Design, review, migrate and test Rust actor systems with Acton Reactive 11. Use for state ownership, message ordering, Acton futures and timers, supervision, Unix IPC, authenticated agent-URI routing, replicated state, offline merges, bounded device links and no_std actors.
+description: Design, review, migrate and test Rust actor systems with Acton Reactive 11. Use for state ownership, message ordering, Acton futures and timers, supervision, Unix IPC, authenticated agent-URI routing, replicated state, durable inboxes and outboxes, offline merges, distributed supervision, Wasm deployments, bounded device links and no_std actors.
 ---
 
 # Writing Acton Reactive applications
@@ -341,12 +341,19 @@ actor processed a message or that a detached task finished.
 - Choose `crdt` when nodes need to update offline and states can merge
   associatively, commutatively and idempotently. A successful update
   acknowledges the local journal. `durable` enables both policies.
+- For a queued command across client restarts or delivery between two
+  ordered actors, see [transactional delivery](references/transactions.md).
+  Distinguish the local write, majority commit and destination receipt.
+- Choose [placement](references/placement.md) with `fleet` for a managed
+  actor that can move between eligible hosts. Use a native factory and a
+  checkpoint, or enable `wasm` to deploy code with portable state.
 - Keep clocks, random samples and external effects outside replayed
   transitions. Built-in disk journals require Unix. Supervision alone
   reconstructs actors from a blueprint and cannot restore application state.
 - On a constrained device, choose a bounded `acton-core` mailbox and the
   standalone `acton-executor` scheduler. A host gateway can connect a
-  trusted device stream to an authenticated export.
+  trusted device stream to an authenticated export. Use `acton-core`
+  with `secure-link` for authenticated device datagrams.
 
 ## Part 6: Before you say it is done
 
@@ -368,6 +375,9 @@ Then read it once against these questions:
 - Can a handler wait for its own mailbox, directly or through another actor?
 - Do tests wait for the actual effect with a query, event or generation? Would each test
   actually fail if the behaviour it names were broken?
+- Does each temporary root reach `stop().await` or exit on its own? Dropping
+  a running handle alone leaves the actor alive. A dropped idle builder
+  and a completed root both leave the shared runtime registry.
 - Does shutdown end active I/O and release outstanding callers? Are the
   documented tuning keys actually read by the runtime version in use?
 
@@ -387,6 +397,8 @@ Read the references relevant to the task.
 | Cross-process actors over Unix sockets (`ipc` feature) | `references/ipc.md` |
 | Network identity, URI exports, typed calls and deadlines | `references/distributed.md` |
 | Ordered replication, replay, failover and offline merging | `references/durability.md` |
+| Client journals and replicated outgoing messages | `references/transactions.md` |
+| Distributed supervision, native checkpoints and Wasm | `references/placement.md` |
 | `no_std` scheduling, typed mailboxes and device links | `references/portable.md` |
 | Upgrading from 8.x, 9.x or 10.x | `references/migration.md` |
 
@@ -394,4 +406,5 @@ When ordering or failure handling matters, follow the matching source
 and regression tests. In the workspace start with
 `acton-reactive/src/actor/managed_actor/started/driver.rs` for the loop,
 `actor/supervision/` for restarts, `distributed/` for peer messaging,
-`durable/` for replicated state and `acton-executor/src/` for scheduling.
+`durable/` for replicated state, `distributed/fleet/` for placement and `acton-executor/src/`
+for scheduling.

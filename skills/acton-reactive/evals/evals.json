@@ -77,6 +77,48 @@
       "prompt": "My Reporter actor on one machine needs to send a measurement to a counter actor on another machine. Can I do that inside its handler? Show the code and tell me what I can safely retry.",
       "expected_output": "Use a distributed RemoteActor in the local handler, clone it before Reply::pending, send an authorized wire message and ask for a typed reply. Propagate delivery errors. Explain mailbox admission, separate operations, possible blocking of the sending actor and the risk of duplicate effects if a reply is lost.",
       "files": []
+    },
+    {
+      "id": 11,
+      "name": "root-turn-cleanup",
+      "prompt": "A session starts a root actor per turn. Which registrations remain in v11 after I drop a builder, drop a running handle or await stop? Show how to test this with runtime clones.",
+      "expected_output": "Explain that idle builders and running roots are registered across clones. Dropping an idle builder retires it, dropping a live handle alone leaves the actor running, and task exit or completed stop removes the entry even with handles retained. Verify the baseline count from another clone after stop and keep child supervision separate.",
+      "files": []
+    },
+    {
+      "id": 12,
+      "name": "client-reply-recovery",
+      "prompt": "An ordered meter may be offline. I want to enqueue a command, crash after seeing its reply and complete it on restart. What do I persist and what can run twice?",
+      "expected_output": "Give the client exclusive ownership of its sequence and journal. Enqueue the stable request and input, call next and acknowledge only after consuming the saved result. Resume the same inbox. Differentiate local enqueue, majority commit and possible replay of the local effect. Use an idempotency key.",
+      "files": []
+    },
+    {
+      "id": 13,
+      "name": "replicated-outbox",
+      "prompt": "My Collector should forward every committed reading to a Meter. Meter can be offline when Collector answers. How do I keep retrying if the primary changes?",
+      "expected_output": "Declare both typed routes with matching rosters. Implement deterministic emit using Outbox::send. Describe source state and intent, destination receipt, retries, confirmation and limits. Test lost acknowledgement and failover. A source reply does not confirm destination completion.",
+      "files": []
+    },
+    {
+      "id": 14,
+      "name": "move-worker",
+      "prompt": "A counter lives on one host and must keep the same address after its worker dies. Show how to recover native state, and how to avoid reinstalling the code manually on each worker.",
+      "expected_output": "Use fleet, a Placement contract, authorized callers and administrators, a majority of voters, eligible workers and retained handles. Restore native state through Activation and a serialized checkpoint. For mobile code enable wasm, offer_wasm and deploy module bytes through an administrator. Check epoch and committed state through the original reference after losing the first worker.",
+      "files": []
+    },
+    {
+      "id": 15,
+      "name": "wifi-reconnect",
+      "prompt": "Can my ESP32 retry a reading after Wi-Fi reconnects and still reject a stale datagram? What did the C6 tests exercise?",
+      "expected_output": "Use secure-link with a fresh session key and opposite roles. Reseal retries, retain counters across reconnect and rotate the key if state is lost. Deduplicate the logical reading at the gateway. Distinguish the volatile 32-entry monitor queue, the classic ESP32 hardware test and C6 firmware emulation.",
+      "files": []
+    },
+    {
+      "id": 16,
+      "name": "compare-v10",
+      "prompt": "How do I check whether v11 on its native runtime costs more time per delivered message than v10 on Tokio? Averages have hidden stalls for me before.",
+      "expected_output": "Run the matched Criterion script with the v10 tag and consistent affinity. Count completed work, compare both runtime modes, inspect every pair and use a per-workload threshold. Distinguish time reductions from throughput and use per-request traces for tail latency.",
+      "files": []
     }
   ]
 }

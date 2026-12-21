@@ -139,6 +139,13 @@ after internal bookkeeping. With `Escalation::NotifyParent`, the supervisor's
 parent receives `SupervisionEscalated` directly. Guard on
 `TerminationReason::ParentShutdown` for planned cascade shutdowns.
 
+A replacement can exit before its startup report reaches the supervisor.
+The v11 engine keeps an early termination notice and processes it for
+the matching incarnation after the report. The configured restart policy
+and limit still apply. A generation change alone cannot confirm that a
+client has reconnected. Wait for a successful operation or explicit
+readiness signal from the current generation.
+
 In 11.0.0 the existence of the `ChildSupervised` and `ChildRestarted` types
 does not mean the restart engine publishes them through the broker.
 Rebuild state or connections inside the child blueprint. For network

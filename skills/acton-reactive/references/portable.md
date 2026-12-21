@@ -110,3 +110,28 @@ Increase the generation when reusing an alias and avoid wraparound.
 
 Run `cargo nextest run --locked -p acton-reactive --features distributed,portable --test device_gateway_tests`
 from the workspace to exercise the host path.
+
+## Connect a Wi-Fi device
+
+For device-initiated datagrams use `acton-core` with `secure-link`.
+Provision a fresh 32-byte key for the pair of `link::datagram::Channel`
+instances. Use `Role::Device` and `Role::Gateway`. `open` verifies direction,
+authenticity and the packet counter. Retry a logical request with a new
+`seal`. Keep counters through a route change. If either counter is lost,
+provision a fresh key before reconnecting. Keep credentials out of source,
+firmware images, logs and diagnostics.
+
+See `devices/monitor/README.md` in the Acton workspace. The gateway
+acknowledges a reading after syncing the CSV. The device queues up to 32
+readings in RAM across wireless outages. That queue does not survive
+a power loss. A separate authenticated controller observes `APPLIED`
+only after the threshold is reflected in a stored reading.
+
+```sh
+make check-edge
+make emulate-esp32c6
+```
+
+The emulator boots the RISC-V ESP32-C6 firmware and uses virtual Wi-Fi.
+The classic ESP32 uses Xtensa. Check radio behavior and GPIO wiring on
+the intended physical board before drawing hardware conclusions.

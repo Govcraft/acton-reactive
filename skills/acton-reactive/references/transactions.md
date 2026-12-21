@@ -1,0 +1,71 @@
+# Recover requests and outgoing messages in Acton 11
+
+Use `ordered` on Unix. Read [ordered actors](durability.md) for wire
+types, journal ownership and retry identity. A client inbox protects work
+before a majority sees it. An actor outbox protects work created by a
+replicated transition. A client and an actor can use both.
+
+## Persist requests before sending
+
+Give each `DurableClient<A>` queue one private path and exclusive use of
+that caller identity for this destination. Start its sequence at one.
+Never interleave direct commands under the same caller identity.
+
+1. Create the queue with `client.create_inbox(path).await?`. Reopen with
+   `client.resume_inbox(path).await?` after restarting.
+2. Build a `DurableRequest::new(sequence, command).with_input(input)`.
+   Await `inbox.enqueue(&request).await?` to persist it locally.
+3. Await `inbox.next(timeout).await?` to drive the oldest request and
+   save its response. A locally saved reply can be returned with all
+   voters offline. An empty queue returns `None`.
+4. Consume `Some((sequence, reply))`. After making the result durable
+   downstream, call `inbox.acknowledge(sequence).await?`. Repeating the
+   latest acknowledgement is safe. A crash before acknowledgement can
+   repeat the external effect, so use an idempotency key at that boundary.
+
+Check `inbox.status().await?` for `acknowledged`, `pending` and `ready`.
+When the majority is unreachable, leave the request queued. Resolve
+storage errors before resuming the same file. Allow 64 pending entries,
+including a reply waiting for acknowledgement.
+
+## Commit an outgoing command with the state
+
+Define a stable route such as `"meter"` on the source replica configuration
+with `send_to::<Meter>("meter", &meter_uri, meter_voters)?`. At the receiver,
+use `receive_from::<Collector>(&collector_uri, collector_voters)?`. Use the
+opposite group's voter set at each end. The bindings are part of journal
+identity. Connect the groups with authenticated sessions.
+
+For a `Collector` whose command is also the meter's command, implement this
+method inside `impl DurableActor for Collector`. Import `Outbox` and
+`RecordedInput` from `durable` and `DeliveryError` from `distributed`.
+
+```rust
+fn emit(
+    &self,
+    command: &Self::Command,
+    input: RecordedInput,
+    _reply: &Self::Reply,
+    outbox: &mut Outbox<'_>,
+) -> Result<(), DeliveryError> {
+    outbox.send::<Meter>("meter", command, input)
+}
+```
+
+`emit` sees the proposed state and reply. Keep it deterministic and free
+of I/O, like `apply`. A missing route or full outbox rejects the change.
+A successful source reply confirms the state, reply and intent to deliver.
+The destination commits separately. The primary retries in order per
+destination. The destination commits a receipt with its state, so a lost
+acknowledgement can be retried. Source confirmation retires the pending
+item. Use `status().pending_deliveries` to observe progress.
+
+Budget 64 messages across at most 16 destinations. Queued requests,
+including their envelope, must fit in 7,680 bytes. The model has 32 KiB
+for state, receipts and pending work, and one change must fit in 8 KiB.
+Test a lost acknowledgement, offline destination, primary change and a
+restart with a reply waiting for local acknowledgement.
+
+```sh
+cargo nextest run --locked -p acton-reactive --features ordered --test transaction_tests
+```

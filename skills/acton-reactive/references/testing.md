@@ -151,6 +151,21 @@ the same ordered command with the same sequence and recorded input across a
 lost reply. Verify an offline merge both before and after reconnect, then
 reopen the journal. See [durability](durability.md).
 
+## Verify cleanup, recovery and performance
+
+- In a fresh app, capture `actor_count()`, start a root, query it and
+  await its stop from outside. Keep a handle and check the count on a
+  runtime clone. Also cover dropping an unstarted builder.
+- Test [queued delivery](transactions.md) by losing an acknowledgement
+  and reopening the journal. Test [placement](placement.md) by losing a
+  worker, observing a new epoch and checking the committed value through
+  the original reference.
+- In the Acton workspace, `cargo bench --locked -p acton-reactive --bench scheduler`
+  measures completed work. Compare against the v10 release on a quiet
+  host with `python3 scripts/criterion/compare.py --min-improvement 10`
+  to check a 10% median time target. This option flags any slower pair.
+  Check the paired range. Use separate per-request traces for tail latency.
+
 ## Is the test testing anything?
 
 Assert an observable state change or reply. Verify a test would fail

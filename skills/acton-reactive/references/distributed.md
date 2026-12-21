@@ -152,6 +152,24 @@ on the host certificate. Each private directory contains `ca.der`, its
 own `cert.der` and `key.der`, and a trusted copy of the other leaf in
 `peer.der`. The example expects leaves signed directly by the root.
 
+## Discover a changing address
+
+Use `NodeConfig::seed` for a known address. A seed wins over learned
+addresses. To learn a new endpoint for a pinned peer, select it with
+`discover(peer_id, server_name)` and choose a discovery mechanism.
+
+- With a hub, both workers seed the hub and call `introduce(hub_id)`.
+  The hub calls `introduce(worker_id)` for each participating worker,
+  up to 256. Each worker chooses which peers to discover.
+- On the same IPv4 LAN, use `multicast(group, interface)`. Choose a
+  group in `239.0.0.0/8` with a nonzero port. This exposes the leaf
+  fingerprint and listener port to that link.
+
+Treat hints as addresses only. Direct connections still verify the pinned
+leaf and server name and apply the receiving peer's grants. Both endpoints
+must be reachable. A hub introduces peers without relaying traffic. When
+the actor itself must move, use [distributed supervision](placement.md).
+
 ## Review failure handling
 
 - `wait_connected` observes a session. `wait_available` observes an

@@ -89,6 +89,9 @@ threshold and inbox depth.
 to the actors at construction. Check startup logs for parse errors.
 Configure peer identity, authorization and journal paths through the
 [network](distributed.md) and [replication](durability.md) APIs.
+Declare discovery with `NodeConfig`. Keep each journal path private to
+one writer. Put the worker set, operations and administrator grants on a
+[placement](placement.md) and keep the contract identical across peers.
 
 ## IPC configuration is separate
 

@@ -45,9 +45,11 @@ offline updates. These features bring in `distributed`. See
   `read_timeout_ms` now controls established idle connections only. Explicitly
   set admission to preserve a customized 9.x read-timeout admission deadline.
 - Runtime clones share their root registry. `shutdown_all` reaches actors
-  registered through any clone; use a separate runtime for an independent
-  lifecycle. The registry retains handles for stopped roots. Reuse
-  long-lived actors for repeated work.
+  registered through any clone. Use separate runtimes for independent
+  lifecycles. In v11, dropping an idle builder or completing a root task
+  unregisters it. Await `stop` when a running actor has finished its job.
+  Dropping a live handle alone does not stop the task. Treat `actor_count`
+  as the current registration count, never a cumulative creation count.
 
 ## Earlier changes from 8.x to 9.0
 
