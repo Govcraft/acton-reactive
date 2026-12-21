@@ -5,17 +5,26 @@ All notable changes to `acton-reactive` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [11.0.0] - 2026-12-21
 
-### Breaking changes for 11.0.0
+[Upgrade from Acton 10](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide)
+for the scheduler, test harness and IPC changes.
+
+### Breaking changes
 
 - Acton schedules managed actors, timers, supervision and IPC tasks.
   `#[acton_main]` and `#[acton_test]` create Acton runtimes. Replace imports
   of the Tokio re-export with `acton_reactive::runtime` or import Tokio
   directly in applications that need it. The test harness also exposes
   `acton_test::runtime`.
+- Both entry macros reject unknown or repeated options, zero workers and
+  `worker_threads` with `flavor = "current_thread"`. The test macro needs
+  `acton_test` as a dev dependency. Use `async fn` and return `()` or
+  another type that implements `std::process::Termination`.
 - The runtime types exposed by task tracking, scheduled sends, cancellation
-  and channels now come from Acton. IPC uses `async-io` sockets and
+  and channels now come from Acton. Implementations of
+  `ActorHandleInterface::tracker` must return `runtime::task::TaskTracker`.
+  IPC uses `async-io` sockets and
   `futures-io` traits. Applications working directly with sockets should
   use `acton_reactive::ipc::transport`.
 - Managed identities use `acton-ern` 4 and MTI 2. Update direct dependencies
@@ -44,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checkpoint. `wasm` also replicates a deployable module.
 - Bounded streams and authenticated datagrams support device links. The
   ESP32 monitor demonstrates recovery after a Wi-Fi outage.
+- `#[acton_test]` runs each test with two workers by default. The harness
+  reports caught task panics unless a test opts into `allow_panics`.
 - The Acton 11 skill ships in the crate and as a standalone archive.
 - The Criterion suite compares completed workloads against the v10 release.
 
@@ -53,7 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builders and running roots from all clones. Completed roots retire their
   registrations, built-in subscriptions and owned IPC names.
 - The hosted scheduler reuses task slots and wakes recently parked workers
-  first. Bounded mailboxes notify waiting producers as capacity opens.
+  first. A single worker on a multi-CPU host briefly checks for new
+  work after a burst of task completions. Bounded mailboxes notify
+  waiting producers as capacity opens.
   Managed actors build reply envelopes on demand and share broadcast data.
 
 ### Fixed
@@ -1066,3 +1079,5 @@ and every one predates this release: they reproduce unchanged on 8.2.0.
   undocumented) and its server trade line (no trade-ID suffix), and the
   `rgb_keyboard` claim of "request-response", which is really fire-and-forget
   with an application-level correlation ID.
+
+[11.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v10.0.0...acton-reactive-v11.0.0
