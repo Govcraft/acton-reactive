@@ -1,0 +1,15 @@
+[package]
+name = "monitor-host"
+publish = false
+license = "Apache-2.0 OR MIT"
+edition = "2024"
+
+[dependencies]
+acton-monitor = { version = "0.0.0", path = ".." }
+acton-reactive = { version = "11.0.0", path = "../../../acton-reactive", default-features = false }
+anyhow = "1.0.105"
+async-io = "2.7.0"
+zeroize = { version = "1.9.2", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"
