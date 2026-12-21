@@ -8,10 +8,14 @@
 
 mod contract;
 mod controller;
+#[cfg(feature = "wasm")]
+mod guest;
 mod protocol;
 mod state;
 mod witness;
 mod worker;
+#[cfg(feature = "wasm")]
+pub use guest::WasmModule;
 
 pub use contract::{Activation, Placement};
 pub use controller::{Deployment, PlacementHandle};

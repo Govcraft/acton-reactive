@@ -43,6 +43,8 @@ pub enum DeliveryError {
     OutOfOrder,
     /// This replica cannot admit writes in the current view.
     NotPrimary,
+    /// An isolated actor trapped or exhausted its execution budget.
+    GuestTrap,
     /// The peer violated the framing or session protocol.
     Protocol,
 }
@@ -67,6 +69,7 @@ impl fmt::Display for DeliveryError {
             Self::Conflict => "command conflicts with a recorded request",
             Self::OutOfOrder => "unexpected client sequence",
             Self::NotPrimary => "replica is not the current primary",
+            Self::GuestTrap => "guest execution trapped",
             Self::Protocol => "invalid peer frame",
         };
         f.write_str(message)
