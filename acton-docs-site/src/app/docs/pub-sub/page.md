@@ -190,23 +190,21 @@ graph TB
 
 ## Subscription Lifecycle
 
+Calling `subscribe::<PriceUpdate>().await` queues a request in the broker's
+inbox. The broker processes requests in order, so a broadcast queued after
+the subscription includes the new subscriber if it is still active.
+
 ```mermaid
 sequenceDiagram
-    participant Actor
-    participant Handle as ActorHandle
-    participant Broker as Broker
-    participant Registry
+    participant S as Subscriber
+    participant B as Broker
+    participant P as Publisher
 
-    Actor->>Handle: subscribe::<MsgType>()
-    Handle->>Broker: Register subscription
-    Broker->>Registry: Add subscriber
-    Registry-->>Actor: Subscribed
-
-    Note over Actor,Registry: Later...
-
-    Broker->>Registry: Lookup MsgType subscribers
-    Registry-->>Broker: [Actor, ...]
-    Broker->>Actor: Deliver broadcast
+    S->>B: Queue subscription for PriceUpdate
+    B->>B: Record subscriber by message type
+    P->>B: Broadcast PriceUpdate
+    B->>B: Find current subscribers
+    B->>S: Deliver update to inbox
 ```
 
 ---
