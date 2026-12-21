@@ -11,6 +11,8 @@ mod error;
 mod export;
 #[cfg(feature = "fleet")]
 pub mod fleet;
+#[cfg(feature = "portable")]
+mod gateway;
 mod identity;
 mod node;
 mod remote;
@@ -25,6 +27,8 @@ pub use error::DeliveryError;
 #[cfg(any(feature = "ordered", feature = "crdt"))]
 pub(crate) use export::{bounded_value, valid_name};
 pub use export::{Export, RemoteMessage};
+#[cfg(feature = "portable")]
+pub use gateway::DeviceGateway;
 pub use identity::{CertificateDer, Identity, PeerId, PrivateKeyDer, RootCertStore, ServerName};
 #[cfg(feature = "ordered")]
 pub(crate) use node::Registration;
