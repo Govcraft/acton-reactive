@@ -4,26 +4,203 @@
 //! Discarding the receiver releases them even when a message contains a
 //! clone of its own return address.
 
-use async_channel::{Receiver as Queue, Sender as Producer};
 use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+use event_listener::Event;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Delivery errors preserve ownership of an unsent message.
-pub mod error {
-    pub use async_channel::{SendError, TryRecvError, TrySendError};
-}
+pub mod error;
 
 use error::{SendError, TryRecvError, TrySendError};
 
+struct State<T> {
+    messages: VecDeque<T>,
+    reader: Option<Waker>,
+    writers: BTreeMap<u64, Waker>,
+    next_writer: u64,
+    closed: bool,
+}
+
+struct Mailbox<T> {
+    capacity: usize,
+    queue: Mutex<State<T>>,
+    closed: Event,
+}
+
+impl<T> fmt::Debug for Mailbox<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Mailbox")
+            .field("capacity", &self.capacity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> Mailbox<T> {
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, value: T) -> Result<(), TrySendError<T>> {
+        let mut queue = self.lock();
+        if queue.closed {
+            return Err(TrySendError::Closed(value));
+        }
+        if queue.messages.len() == self.capacity {
+            return Err(TrySendError::Full(value));
+        }
+        queue.messages.push_back(value);
+        let reader = queue.reader.take();
+        drop(queue);
+        if let Some(wake) = reader {
+            wake.wake();
+        }
+        Ok(())
+    }
+
+    fn pop(mut queue: MutexGuard<'_, State<T>>) -> Result<T, TryRecvError> {
+        if let Some(message) = queue.messages.pop_front() {
+            let writer = queue.writers.pop_first();
+            drop(queue);
+            if let Some((_, wake)) = writer {
+                wake.wake();
+            }
+            Ok(message)
+        } else if queue.closed {
+            Err(TryRecvError::Closed)
+        } else {
+            Err(TryRecvError::Empty)
+        }
+    }
+
+    fn close(&self) -> bool {
+        let mut queue = self.lock();
+        if queue.closed {
+            return false;
+        }
+        queue.closed = true;
+        let reader = queue.reader.take();
+        let writers = core::mem::take(&mut queue.writers);
+        drop(queue);
+        if self.closed.total_listeners() > 0 {
+            self.closed.notify(usize::MAX);
+        }
+        for wake in writers.into_values() {
+            wake.wake();
+        }
+        if let Some(wake) = reader {
+            wake.wake();
+        }
+        true
+    }
+}
+
+// Writers wait in registration order. A read wakes one writer. It must
+// still retry admission because a concurrent try_send may fill that slot.
+struct Space<'a, T> {
+    mailbox: &'a Mailbox<T>,
+    ticket: Option<u64>,
+}
+
+impl<T> Future for Space<'_, T> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mailbox = self.mailbox;
+        let wake = cx.waker().clone();
+        let mut queue = mailbox.lock();
+        if queue.closed || queue.messages.len() < mailbox.capacity {
+            let old = self
+                .ticket
+                .take()
+                .and_then(|key| queue.writers.remove(&key));
+            drop(queue);
+            drop(old);
+            return Poll::Ready(());
+        }
+        let key = *self.ticket.get_or_insert_with(|| {
+            let key = queue.next_writer;
+            queue.next_writer = key.checked_add(1).expect("mailbox ticket overflow");
+            key
+        });
+        let old = queue.writers.insert(key, wake);
+        drop(queue);
+        drop(old);
+        Poll::Pending
+    }
+}
+
+impl<T> Drop for Space<'_, T> {
+    fn drop(&mut self) {
+        let Some(key) = self.ticket else {
+            return;
+        };
+        let mut queue = self.mailbox.lock();
+        let old = queue.writers.remove(&key);
+        // If the reader already selected this writer, cancellation must
+        // transfer the unused notification to another blocked producer.
+        let next = if old.is_none() && queue.messages.len() < self.mailbox.capacity {
+            queue.writers.pop_first()
+        } else {
+            None
+        };
+        drop(queue);
+        drop(old);
+        if let Some((_, wake)) = next {
+            wake.wake();
+        }
+    }
+}
+
+// All producer clones share one lease. Dropping the last producer closes
+// admission without making the receiver participate in the producer count.
+#[derive(Debug)]
+struct Lease<T> {
+    mailbox: Arc<Mailbox<T>>,
+}
+
+impl<T> Drop for Lease<T> {
+    fn drop(&mut self) {
+        self.mailbox.close();
+    }
+}
+
+type Producer<T> = Arc<Lease<T>>;
+
+fn pair<T>(capacity: usize) -> (Producer<T>, Receiver<T>) {
+    let mailbox = Arc::new(Mailbox {
+        capacity,
+        queue: Mutex::new(State {
+            messages: VecDeque::new(),
+            reader: None,
+            writers: BTreeMap::new(),
+            next_writer: 0,
+            closed: false,
+        }),
+        closed: Event::new(),
+    });
+    (
+        Arc::new(Lease {
+            mailbox: mailbox.clone(),
+        }),
+        Receiver(mailbox),
+    )
+}
+
 /// Opens a bounded mailbox. Capacity must be positive.
 pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    let (sender, receiver) = async_channel::bounded(capacity);
-    (Sender(sender), Receiver(receiver))
+    assert!(capacity > 0, "a mailbox needs at least one slot");
+    let (producer, receiver) = pair(capacity);
+    (Sender(producer), receiver)
 }
 
 /// Opens a channel without producer backpressure.
 pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
-    let (sender, receiver) = async_channel::unbounded();
-    (UnboundedSender(sender), Receiver(receiver))
+    let (producer, receiver) = pair(usize::MAX);
+    (UnboundedSender(producer), receiver)
 }
 
 /// A cloneable producer for a bounded mailbox.
@@ -38,60 +215,87 @@ impl<T> Clone for Sender<T> {
 
 impl<T> Sender<T> {
     /// Waits for room. Dropping this future cancels a pending send.
-    pub fn send(&self, value: T) -> impl Future<Output = Result<(), SendError<T>>> + '_ {
-        self.0.send(value)
+    pub async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
+        loop {
+            match self.try_send(value) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Closed(item)) => return Err(SendError(item)),
+                Err(TrySendError::Full(item)) => value = item,
+            }
+            Space {
+                mailbox: &self.0.mailbox,
+                ticket: None,
+            }
+            .await;
+        }
     }
 
     /// Attempts immediate admission.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-        self.0.try_send(value)
+        self.0.mailbox.push(value)
     }
 
     /// Rejects new messages and wakes blocked senders. A receiver may still
     /// drain messages that were accepted before this call.
     pub fn close(&self) -> bool {
-        self.0.close()
+        self.0.mailbox.close()
     }
 
     /// Whether admission has stopped.
     pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.0.mailbox.lock().closed
     }
 
     /// Completes once new sends are impossible.
-    pub fn closed(&self) -> impl Future<Output = ()> + '_ {
-        self.0.closed()
+    pub async fn closed(&self) {
+        if self.is_closed() {
+            return;
+        }
+        let closed = self.0.mailbox.closed.listen();
+        if !self.is_closed() {
+            closed.await;
+        }
     }
 
     /// The channel's initial capacity.
     pub fn max_capacity(&self) -> usize {
-        self.0.capacity().unwrap_or(usize::MAX)
+        self.0.mailbox.capacity
     }
 
     /// A snapshot of the available message slots.
     pub fn capacity(&self) -> usize {
-        self.max_capacity().saturating_sub(self.0.len())
+        self.max_capacity() - self.0.mailbox.lock().messages.len()
     }
 
     /// Whether both handles target the same mailbox.
     pub fn same_channel(&self, other: &Self) -> bool {
-        self.0.same_channel(&other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
 /// The sole consumer. An empty, closed channel yields `None`.
 #[derive(Debug)]
-pub struct Receiver<T>(Queue<T>);
+pub struct Receiver<T>(Arc<Mailbox<T>>);
 
 impl<T> Receiver<T> {
     /// Waits for one accepted message or a drained, closed channel.
     pub async fn recv(&mut self) -> Option<T> {
-        self.0.recv().await.ok()
+        match self.try_recv() {
+            Ok(message) => Some(message),
+            Err(TryRecvError::Closed) => None,
+            Err(TryRecvError::Empty) => {
+                Receive {
+                    mailbox: &self.0,
+                    registered: false,
+                }
+                .await
+            }
+        }
     }
 
     /// Retrieves a message without waiting.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
-        self.0.try_recv()
+        Mailbox::pop(self.0.lock())
     }
 
     /// Rejects further sends while preserving the backlog.
@@ -101,24 +305,62 @@ impl<T> Receiver<T> {
 
     /// Whether further messages are rejected.
     pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.0.lock().closed
     }
 
     /// The number of queued messages.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.lock().messages.len()
     }
 
     /// Whether no messages are queued.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.lock().messages.is_empty()
     }
 }
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
         self.close();
-        while self.0.try_recv().is_ok() {}
+        // Drop values outside the lock. They can contain their own sender.
+        let backlog = core::mem::take(&mut self.0.lock().messages);
+        drop(backlog);
+    }
+}
+
+// Only one receive can be outstanding. Replace its waker on every pending
+// poll and remove it when a select branch abandons this future.
+struct Receive<'a, T> {
+    mailbox: &'a Mailbox<T>,
+    registered: bool,
+}
+
+impl<T> Future for Receive<'_, T> {
+    type Output = Option<T>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let wake = cx.waker().clone();
+        let mailbox = self.mailbox;
+        let mut queue = mailbox.lock();
+        if queue.messages.is_empty() && !queue.closed {
+            self.registered = true;
+            let previous = queue.reader.replace(wake);
+            drop(queue);
+            drop(previous);
+            Poll::Pending
+        } else {
+            self.registered = false;
+            Poll::Ready(Mailbox::pop(queue).ok())
+        }
+    }
+}
+
+impl<T> Drop for Receive<'_, T> {
+    fn drop(&mut self) {
+        if self.registered {
+            let previous = self.mailbox.lock().reader.take();
+            drop(previous);
+        }
     }
 }
 
@@ -136,13 +378,14 @@ impl<T> UnboundedSender<T> {
     /// Enqueues the message or returns it if the receiver is closed.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         self.0
-            .try_send(value)
+            .mailbox
+            .push(value)
             .map_err(|error| SendError(error.into_inner()))
     }
 
     /// Whether admission has stopped.
     pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.0.mailbox.lock().closed
     }
 }
 

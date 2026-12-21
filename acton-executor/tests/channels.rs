@@ -1,0 +1,185 @@
+//! Backpressure, closure and cancellation across runtime boundaries.
+#![cfg(feature = "std")]
+
+use acton_executor::runtime::{
+    mpsc::{self, error::TryRecvError},
+    task::yield_now,
+    time::timeout,
+    Builder,
+};
+use std::{
+    future::Future,
+    pin::pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
+    time::Duration,
+};
+
+#[derive(Default)]
+struct Probe(AtomicUsize);
+
+impl Probe {
+    fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn cancelling_a_selected_writer_hands_the_slot_to_the_next_waiter() {
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(1).unwrap();
+    let second = Arc::new(Probe::default());
+    let third = Arc::new(Probe::default());
+    let mut last = pin!(tx.send(3));
+    let waker = Waker::from(third.clone());
+    let mut cx = Context::from_waker(&waker);
+    {
+        let mut next = pin!(tx.send(2));
+        let wake = Waker::from(second.clone());
+        assert!(next
+            .as_mut()
+            .poll(&mut Context::from_waker(&wake))
+            .is_pending());
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert_eq!(second.count(), 1);
+        assert_eq!(third.count(), 0);
+    }
+    assert_eq!(third.count(), 1);
+    assert_eq!(last.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(3));
+    assert_eq!(tx.capacity(), 1);
+}
+
+#[test]
+fn a_competing_send_can_take_a_slot_before_the_selected_writer_resumes() {
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(1).unwrap();
+    let mut queued = pin!(tx.send(2));
+    let probe = Arc::new(Probe::default());
+    let waker = Waker::from(probe.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(queued.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(probe.count(), 1);
+    tx.try_send(3).unwrap();
+    assert!(queued.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(rx.try_recv(), Ok(3));
+    assert_eq!(probe.count(), 2);
+    assert_eq!(queued.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(2));
+}
+
+#[test]
+fn dropping_a_read_releases_the_replacement_waker_without_accepting_mail() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let first = Arc::new(Probe::default());
+    let second = Arc::new(Probe::default());
+    {
+        let mut read = pin!(rx.recv());
+        for wake in [&first, &second] {
+            let waker = Waker::from(wake.clone());
+            assert!(read
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        }
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(Arc::strong_count(&second), 2);
+    }
+    assert_eq!(Arc::strong_count(&second), 1);
+    tx.try_send(17).unwrap();
+    assert_eq!(second.count(), 0);
+    assert_eq!(rx.try_recv(), Ok(17));
+}
+
+#[test]
+fn the_last_sender_wakes_the_reader_and_drains_in_order() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let other = tx.clone();
+    tx.send(1).unwrap();
+    drop(tx);
+    other.send(2).unwrap();
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(rx.try_recv(), Ok(2));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    let wake = Arc::new(Probe::default());
+    let waker = Waker::from(wake.clone());
+    let mut read = pin!(rx.recv());
+    let mut cx = Context::from_waker(&waker);
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    drop(other);
+    assert_eq!(wake.count(), 1);
+    assert_eq!(read.as_mut().poll(&mut cx), Poll::Ready(None));
+}
+
+#[test]
+fn closing_wakes_every_blocked_send_and_close_observer() {
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(42).unwrap();
+    let mut send1 = pin!(tx.send(1));
+    let mut send2 = pin!(tx.send(2));
+    let mut observer = pin!(tx.closed());
+    let wake = Arc::new(Probe::default());
+    let waker = Waker::from(wake.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(send1.as_mut().poll(&mut cx).is_pending());
+    assert!(send2.as_mut().poll(&mut cx).is_pending());
+    assert!(observer.as_mut().poll(&mut cx).is_pending());
+    rx.close();
+    assert_eq!(wake.count(), 3);
+    assert_eq!(
+        send1.as_mut().poll(&mut cx),
+        Poll::Ready(Err(mpsc::error::SendError(1)))
+    );
+    assert_eq!(
+        send2.as_mut().poll(&mut cx),
+        Poll::Ready(Err(mpsc::error::SendError(2)))
+    );
+    assert!(observer.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(rx.try_recv(), Ok(42));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+}
+
+#[test]
+fn many_producers_keep_their_own_order_through_a_tiny_mailbox() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+    let (tx, mut rx) = mpsc::channel(3);
+    let mut producers = Vec::new();
+    for id in 0..8 {
+        let writer = tx.clone();
+        producers.push(rt.spawn(async move {
+            for n in 0..512 {
+                writer.send((id, n)).await.unwrap();
+            }
+        }));
+    }
+    drop(tx);
+    rt.block_on(timeout(Duration::from_secs(5), async {
+        let mut next = [0; 8];
+        while let Some((id, n)) = rx.recv().await {
+            assert_eq!(n, next[id]);
+            next[id] += 1;
+            if n % 128 == 0 {
+                yield_now().await;
+            }
+        }
+        for producer in producers {
+            producer.await.unwrap();
+        }
+        assert_eq!(next, [512; 8]);
+    }))
+    .unwrap();
+}
