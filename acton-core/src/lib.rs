@@ -55,6 +55,7 @@ pub mod link;
 mod mailbox;
 mod request;
 mod shared;
+pub mod storage;
 
 /// The standalone future scheduler and cooperative actor driver.
 pub use acton_executor as executor;
