@@ -457,3 +457,44 @@ async fn a_supervised_export_follows_replacements_and_a_fixed_export_does_not() 
     assert_eq!(fixed.ask(Read).await, Err(DeliveryError::Unavailable));
     app.shutdown_all().await
 }
+
+#[acton_message(wire)]
+struct TextEcho(String);
+
+impl Request for TextEcho {
+    type Response = String;
+}
+
+impl RemoteRequest for TextEcho {
+    const MESSAGE_TYPE: &'static str = "test.text_echo.v1";
+}
+
+#[acton_test]
+async fn oversized_requests_and_replies_fail_only_the_affected_call() -> anyhow::Result<()> {
+    let [a, b] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(loopback(), a).allow(b.id()))?;
+    let client =
+        app.start_node(NodeConfig::new(loopback(), b).seed(host.id(), host.local_addr(), name()))?;
+    host.export(
+        Export::gateway(&uri())
+            .allow(client.id())
+            .forward::<TextEcho, _, _>(|_, message| async move {
+                if message.0 == "expand" {
+                    Ok("x".repeat(256 * 1024))
+                } else {
+                    Ok(message.0)
+                }
+            })?,
+    )?;
+    let remote = client.actor(&uri());
+    remote.wait_available(WAIT).await?;
+    for input in ["x".repeat(256 * 1024), "expand".to_owned()] {
+        assert_eq!(
+            remote.ask(TextEcho(input)).await,
+            Err(DeliveryError::TooLarge)
+        );
+        assert_eq!(remote.ask(TextEcho("ok".into())).await?, "ok");
+    }
+    app.shutdown_all().await
+}

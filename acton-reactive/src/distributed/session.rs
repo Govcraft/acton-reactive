@@ -345,3 +345,75 @@ impl Link<'_> {
         (id, result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::distributed::export::Operation;
+    use serde_json::Value;
+
+    fn call() -> Invocation {
+        Invocation {
+            address: "agent://lab.example/meters/meter_01h455vb4pex5vsknk084sn02q".to_owned(),
+            grant: "test".to_owned(),
+            op: Operation::Ask,
+            name: "test.read.v1".to_owned(),
+            payload: Value::Null,
+        }
+    }
+
+    #[test]
+    fn a_late_reply_cannot_take_a_reused_slot_or_resolve_a_future_call() {
+        let (session, _rx) = Session::new();
+        let mut calls: Vec<_> = (0..MAX_IN_FLIGHT)
+            .map(|_| session.begin(call(), MAX_WAIT).unwrap())
+            .collect();
+        assert!(matches!(
+            session.begin(call(), MAX_WAIT),
+            Err(DeliveryError::Busy)
+        ));
+        let (cancelled, mut original) = calls.pop().unwrap();
+        let old = cancelled.id;
+        drop(cancelled);
+        assert!(original.try_recv().is_err());
+        let (replacement, mut answer) = session.begin(call(), MAX_WAIT).unwrap();
+        assert!(replacement.id > old);
+        session.finish(old, Ok(Value::Null)).unwrap();
+        assert_eq!(
+            session.finish(0, Ok(Value::Null)),
+            Err(DeliveryError::Protocol)
+        );
+        assert_eq!(
+            session.finish(replacement.id + 1, Ok(Value::Null)),
+            Err(DeliveryError::Protocol)
+        );
+        assert_eq!(answer.try_recv().unwrap(), None);
+        session.finish(replacement.id, Ok(Value::from(17))).unwrap();
+        assert_eq!(answer.try_recv().unwrap(), Some(Ok(Value::from(17))));
+        session.close();
+        for (_, mut pending) in calls {
+            assert!(pending.try_recv().is_err());
+        }
+        assert!(matches!(
+            session.begin(call(), MAX_WAIT),
+            Err(DeliveryError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn backpressure_does_not_consume_request_ids_or_leave_dangling_calls() {
+        let (session, mut rx) = Session::new();
+        // A caller can cancel faster than the transport can drain its output.
+        for _ in 0..2 * MAX_IN_FLIGHT {
+            drop(session.begin(call(), MAX_WAIT).unwrap());
+        }
+        assert!(matches!(
+            session.begin(call(), MAX_WAIT),
+            Err(DeliveryError::Busy)
+        ));
+        assert!(rx.try_recv().is_ok());
+        let (ticket, _answer) = session.begin(call(), MAX_WAIT).unwrap();
+        assert_eq!(ticket.id, (2 * MAX_IN_FLIGHT) as u64 + 1);
+        assert_eq!(session.pending.lock().unwrap().replies.len(), 1);
+    }
+}
