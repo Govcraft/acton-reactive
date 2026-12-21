@@ -43,6 +43,8 @@ pub struct ReplicaStatus {
     pub view: u64,
     /// Local incarnation, increased at each restart.
     pub generation: u64,
+    /// Highest retained log position, which may still be awaiting a quorum.
+    pub prepared: u64,
     /// Highest committed command position, including compacted operations.
     pub committed: u64,
     /// Position represented by the current snapshot.
@@ -239,6 +241,7 @@ impl<A: DurableActor> Machine<A> {
                 .then(|| self.group.peer(self.replica.primary())),
             view: self.replica.view(),
             generation: self.replica.generation(),
+            prepared: self.replica.op_number(),
             committed: self.applied.through,
             snapshot_through: self.snapshot.through,
             state_root: self.applied.root()?,

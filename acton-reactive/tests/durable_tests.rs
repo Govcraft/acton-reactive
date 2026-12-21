@@ -404,3 +404,6 @@ async fn a_failed_disk_write_releases_neither_votes_nor_replies() -> anyhow::Res
     assert_eq!(route.ask(add(2, 1)).await?, (6, 8, 14));
     app.shutdown_all().await
 }
+
+#[path = "support/crash.rs"]
+mod crash;
