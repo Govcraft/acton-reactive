@@ -55,8 +55,8 @@ emulate-esp32c6: check-esp32c6
 	cargo build --manifest-path devices/monitor/Cargo.toml --locked -p monitor-host
 	python3 -B devices/monitor/emulate.py
 
-# Publish the verified workspace versions in dependency order. These targets
-# are explicit so preparing a release never changes versions or uploads crates.
+# Local Cargo publishing targets use local credentials. For trusted publishing
+# from a release tag, see RELEASING.md and .github/workflows/publish.yml.
 publish-all publish-force: prepare-release
 	cargo publish --workspace --locked
 

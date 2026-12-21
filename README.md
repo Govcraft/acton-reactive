@@ -234,7 +234,9 @@ Total greetings: 2
 
 ## Contributing
 
-Contributions welcome! Open an issue to discuss changes, then submit a pull request.
+Open an issue to discuss changes, then submit a pull request.
+Maintainers can follow the [release guide](RELEASING.md) for package checks,
+signed tags and trusted publishing.
 
 ---
 
