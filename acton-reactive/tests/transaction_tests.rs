@@ -8,7 +8,10 @@ mod peers;
 
 use acton_reactive::{
     distributed::{AgentUri, DeliveryError, RemoteRequest},
-    durable::{DurableActor, DurableRequest, Outbox, RecordedInput, ReplicaConfig, ReplicaHandle},
+    durable::{
+        DurableActor, DurableRequest, Outbox, RecordedInput, ReplicaConfig, ReplicaHandle,
+        ReplicaRole,
+    },
     prelude::*,
 };
 use acton_test::prelude::acton_test;
@@ -185,6 +188,48 @@ async fn state_receipt_and_outputs_recover_together_after_compaction() -> anyhow
             .ask(DurableRequest::new(2, Entry::Inspect), WAIT)
             .await?,
         (45, 900)
+    );
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn a_new_primary_relays_the_committed_head_after_the_sender_stops() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = ActonApp::launch_async().await;
+    let mesh = Mesh::start(&app)?;
+    let mut group = senders(&mesh, dir.path(), false).await?;
+    let orders = mesh
+        .caller
+        .durable_actor::<Orders>(&address("orders"), mesh.ids)?;
+    assert_eq!(orders.ask(order(1, 17), WAIT).await?, (17, 100));
+    for member in &group {
+        member.wait_for(WAIT, |s| s.pending_deliveries == 1).await?;
+    }
+    let old = group
+        .iter()
+        .position(|m| m.status().role == ReplicaRole::Primary)
+        .unwrap();
+    group.remove(old).shutdown().await;
+    let targets = receivers(&mesh, dir.path()).await?;
+    assert_eq!(orders.ask(order(2, 25), WAIT).await?, (42, 200));
+    for member in &group {
+        member
+            .wait_for(WAIT, |s| {
+                s.view > 0 && s.pending_deliveries == 0 && s.committed == 4
+            })
+            .await?;
+    }
+    for member in &targets {
+        member.wait_for(WAIT, |s| s.committed == 2).await?;
+    }
+    let ledger = mesh
+        .caller
+        .durable_actor::<Accounts>(&address("ledger"), mesh.ids)?;
+    assert_eq!(
+        ledger
+            .ask(DurableRequest::new(1, Entry::Inspect), WAIT)
+            .await?,
+        (42, 200)
     );
     app.shutdown_all().await
 }

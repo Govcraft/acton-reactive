@@ -336,3 +336,5 @@ fn divergence_is_detected_before_releasing_a_vote_or_installing_a_snapshot() {
         Err(DeliveryError::Protocol)
     );
 }
+
+mod transactions;
