@@ -233,3 +233,99 @@ async fn a_new_primary_relays_the_committed_head_after_the_sender_stops() -> any
     );
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn offline_inbox_restarts_before_delivery_and_before_consuming_the_reply(
+) -> anyhow::Result<()> {
+    use acton_reactive::durable::InboxError;
+    let dir = tempfile::tempdir()?;
+    let mut app = ActonApp::launch_async().await;
+    let mesh = Mesh::start(&app)?;
+    let path = dir.path().join("inbox");
+    let account = mesh
+        .caller
+        .durable_actor::<Accounts>(&address("ledger"), mesh.ids)?;
+    assert!(account.resume_inbox(&path).await.is_err());
+    let mut mail = account.create_inbox(&path).await?;
+    assert!(account.resume_inbox(&path).await.is_err());
+    mail.enqueue(&order(1, 17)).await?;
+    mail.enqueue(&order(1, 17)).await?;
+    assert!(matches!(
+        mail.enqueue(&order(1, 19)).await,
+        Err(InboxError::Delivery(DeliveryError::Conflict))
+    ));
+    assert!(mail.enqueue(&order(3, 99)).await.is_err());
+    mail.enqueue(&order(2, 25)).await?;
+    assert!(matches!(
+        mail.next(Duration::from_millis(30)).await,
+        Err(InboxError::Delivery(DeliveryError::Timeout))
+    ));
+    assert!(mail.acknowledge(1).await.is_err());
+    drop(mail);
+    let other = mesh
+        .caller
+        .durable_actor::<Accounts>(&address("different"), mesh.ids)?;
+    assert!(other.resume_inbox(&path).await.is_err());
+    let voter = mesh.voters[0].durable_actor::<Accounts>(&address("ledger"), mesh.ids)?;
+    assert!(voter.resume_inbox(&path).await.is_err());
+    let targets = receivers(&mesh, dir.path()).await?;
+    // The remote commit can arrive before the local reply hits disk.
+    assert_eq!(account.ask(order(1, 17), WAIT).await?, (17, 100));
+    let mut mail = account.resume_inbox(&path).await?;
+    assert_eq!(mail.status().await?.pending, 2);
+    assert_eq!(mail.next(WAIT).await?, Some((1, (17, 100))));
+    assert!(mail.status().await?.ready);
+    assert!(mail.acknowledge(2).await.is_err());
+    drop(mail);
+    let mut mail = account.resume_inbox(&path).await?;
+    assert_eq!(mail.next(Duration::ZERO).await?, Some((1, (17, 100))));
+    mail.acknowledge(1).await?;
+    mail.acknowledge(1).await?;
+    assert_eq!(mail.next(WAIT).await?, Some((2, (42, 200))));
+    mail.acknowledge(2).await?;
+    drop(mail);
+    let mut mail = account.resume_inbox(&path).await?;
+    assert_eq!(mail.status().await?.acknowledged, 2);
+    assert_eq!(mail.next(WAIT).await?, None);
+    for member in &targets {
+        member.wait_for(WAIT, |s| s.committed == 2).await?;
+    }
+    app.shutdown_all().await
+}
+
+#[acton_test]
+async fn inbox_is_bounded_and_stops_on_uncertain_local_writes() -> anyhow::Result<()> {
+    use acton_reactive::durable::InboxError;
+    let dir = tempfile::tempdir()?;
+    let mut app = ActonApp::launch_async().await;
+    let mesh = Mesh::start(&app)?;
+    let path = dir.path().join("queue");
+    let account = mesh
+        .caller
+        .durable_actor::<Accounts>(&address("ledger"), mesh.ids)?;
+    let mut mail = account.create_inbox(&path).await?;
+    for n in 1..=64 {
+        mail.enqueue(&order(n, n)).await?;
+    }
+    mail.enqueue(&order(64, 64)).await?;
+    assert!(matches!(
+        mail.enqueue(&order(65, 65)).await,
+        Err(InboxError::Delivery(DeliveryError::Busy))
+    ));
+    drop(mail);
+    assert_eq!(
+        account.resume_inbox(&path).await?.status().await?.pending,
+        64
+    );
+    let path = dir.path().join("damaged");
+    let mut mail = account.create_inbox(&path).await?;
+    std::fs::remove_file(path.with_added_extension("lock"))?;
+    assert!(matches!(
+        mail.enqueue(&order(1, 17)).await,
+        Err(InboxError::Storage(_))
+    ));
+    assert!(matches!(mail.status().await, Err(InboxError::Storage(_))));
+    drop(mail);
+    assert!(account.resume_inbox(&path).await.is_err());
+    app.shutdown_all().await
+}

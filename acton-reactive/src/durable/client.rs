@@ -18,7 +18,8 @@ use crate::{
 /// same request. A retry uses the original caller identity, sequence and
 /// recorded inputs. A timeout still leaves the outcome uncertain.
 pub struct DurableClient<A: DurableActor> {
-    target: [u8; 32],
+    pub(super) target: [u8; 32],
+    pub(super) caller: PeerId,
     routes: Arc<[RemoteActor]>,
     clock: Arc<dyn Clock>,
     actor: PhantomData<fn() -> A>,
@@ -28,6 +29,7 @@ impl<A: DurableActor> Clone for DurableClient<A> {
     fn clone(&self) -> Self {
         Self {
             target: self.target,
+            caller: self.caller,
             routes: self.routes.clone(),
             clock: self.clock.clone(),
             actor: PhantomData,
@@ -54,6 +56,7 @@ impl Node {
             .collect();
         Ok(DurableClient {
             target,
+            caller: self.id(),
             routes,
             clock: self.clock(),
             actor: PhantomData,

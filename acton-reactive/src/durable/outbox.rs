@@ -24,7 +24,7 @@ use crate::{
 const MAX_PENDING: usize = 64;
 const MAX_DESTINATIONS: usize = 16;
 // Leave room for a receiving transition's caller index and proof.
-const MAX_REQUEST: usize = MAX_CHANGE - 512;
+pub(super) const MAX_REQUEST: usize = MAX_CHANGE - 512;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Route {

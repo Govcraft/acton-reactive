@@ -2,7 +2,7 @@
 
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -22,17 +22,8 @@ pub(super) struct Store(Arc<Mutex<Journal>>);
 impl Store {
     pub async fn open(path: PathBuf, start: Start) -> io::Result<(Self, Option<Vec<u8>>)> {
         spawn_blocking(move || {
-            if start == Start::Resume && !path.try_exists()? {
-                return Err(io::ErrorKind::NotFound.into());
-            }
-            let (journal, image) = Journal::open(&path)?;
-            match (start, &image) {
-                (Start::Resume, None) => Err(io::ErrorKind::NotFound.into()),
-                (other, Some(_)) if other != Start::Resume => {
-                    Err(io::ErrorKind::AlreadyExists.into())
-                }
-                _ => Ok((Self(Arc::new(Mutex::new(journal))), image)),
-            }
+            let (journal, image) = acquire(&path, start)?;
+            Ok((Self(Arc::new(Mutex::new(journal))), image))
         })
         .await
         .map_err(io::Error::other)?
@@ -48,5 +39,17 @@ impl Store {
         })
         .await
         .map_err(io::Error::other)?
+    }
+}
+
+pub(super) fn acquire(path: &Path, start: Start) -> io::Result<(Journal, Option<Vec<u8>>)> {
+    if start == Start::Resume && !path.try_exists()? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let (journal, image) = Journal::open(path)?;
+    match (start, &image) {
+        (Start::Resume, None) => Err(io::ErrorKind::NotFound.into()),
+        (other, Some(_)) if other != Start::Resume => Err(io::ErrorKind::AlreadyExists.into()),
+        _ => Ok((journal, image)),
     }
 }

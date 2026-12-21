@@ -18,6 +18,10 @@ pub use client::DurableClient;
 #[cfg(feature = "ordered")]
 mod group;
 #[cfg(feature = "ordered")]
+mod inbox;
+#[cfg(feature = "ordered")]
+pub use inbox::{DurableInbox, InboxError, InboxStatus};
+#[cfg(feature = "ordered")]
 mod machine;
 #[cfg(feature = "ordered")]
 mod model;
