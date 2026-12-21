@@ -50,6 +50,9 @@ jobs:
       - name: Build with Next.js
         run: pnpm run build
 
+      - name: Check rendered Cargo examples against the workspace
+        run: python3 scripts/check-dependencies.py
+
       - name: Check links
         run: python3 scripts/check-links.py --base-path /acton-reactive
 

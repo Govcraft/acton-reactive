@@ -2,9 +2,7 @@ import nodes from './nodes.js'
 import tags from './tags.js'
 import { siteConfig } from '../lib/config'
 
-// Extract version from workspace Cargo.toml
-// This should be kept in sync with the workspace version
-const ACTON_VERSION = '9.4.1'
+import { VERSION as ACTON_VERSION } from '../lib/version'
 
 // Helper function to build dependency string
 function buildDep(features) {

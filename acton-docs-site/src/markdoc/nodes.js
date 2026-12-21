@@ -66,11 +66,10 @@ const nodes = {
       },
     },
     transform(node, config) {
-      const attributes = node.transformAttributes(config)
-      const children = node.children[0]
-
-      // Get the fence content
-      let content = children?.attributes?.content || ''
+      const { language } = node.transformAttributes(config)
+      // Markdoc splits fences into children around variables. Use the
+      // original source so lines on both sides survive substitution.
+      let content = node.attributes.content ?? ''
 
       // Replace {% $variable.path %} with actual values from config.variables
       if (config.variables) {
@@ -90,7 +89,7 @@ const nodes = {
         })
       }
 
-      return new Tag(this.render, attributes, [content])
+      return new Tag(this.render, { language }, [content])
     },
   },
 }
