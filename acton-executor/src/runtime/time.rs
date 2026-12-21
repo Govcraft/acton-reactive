@@ -19,6 +19,9 @@ struct Alarm(Instant, u64);
 struct Deadlines {
     next: u64,
     pending: BTreeMap<Alarm, Waker>,
+    // A cancelled timeout need not wake the clock. Even after its waker
+    // is removed the thread will recheck the queue by this instant.
+    sleeping_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -49,12 +52,14 @@ impl Clock {
                         return wake;
                     }
                 }
+                queue.sleeping_until = Some(deadline);
                 queue = self
                     .changed
                     .wait_timeout(queue, remaining)
                     .unwrap_or_else(PoisonError::into_inner)
                     .0;
             } else {
+                queue.sleeping_until = None;
                 queue = self
                     .changed
                     .wait(queue)
@@ -85,12 +90,16 @@ impl Clock {
             Alarm(deadline, index)
         });
         let previous = queue.pending.insert(key, wake);
-        let earliest = queue
-            .pending
-            .first_key_value()
-            .is_some_and(|(&first, _)| first == key);
+        // A stream of completed requests usually arms a later timeout
+        // on every turn. Only interrupt the sleeping thread for an earlier one.
+        let interrupt = previous.is_none()
+            && queue.sleeping_until.is_none_or(|until| deadline < until)
+            && queue
+                .pending
+                .first_key_value()
+                .is_some_and(|(&first, _)| first == key);
         drop(queue);
-        if earliest && previous.is_none() {
+        if interrupt {
             self.changed.notify_one();
         }
         drop(previous);

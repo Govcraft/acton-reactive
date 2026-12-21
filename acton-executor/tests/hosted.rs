@@ -395,6 +395,20 @@ fn cancelling_a_timer_drops_its_waker_and_an_earlier_timer_fires_first() {
 }
 
 #[test]
+fn cancelling_the_earliest_deadline_preserves_later_timers() {
+    let rt = local();
+    {
+        let mut discarded = pin!(sleep(Duration::from_millis(2)));
+        let _ = discarded
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+    }
+    let due = Instant::now() + Duration::from_millis(4);
+    rt.block_on(sleep_until(due));
+    assert!(Instant::now() >= due);
+}
+
+#[test]
 fn close_releases_pending_senders_and_preserves_the_backlog() {
     let rt = local();
     let (tx, mut rx) = mpsc::channel(1);
