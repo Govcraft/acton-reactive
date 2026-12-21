@@ -24,6 +24,7 @@ check-distributed:
 	cargo clippy --locked -p acton-reactive --no-default-features --features crdt --all-targets -- -D warnings
 	cargo nextest run --locked -p acton-reactive --no-default-features --features durable,portable \
 		--lib --test distributed_tests --test device_gateway_tests --test durable_tests --test merge_tests
+	cargo run --locked -p acton-reactive --no-default-features --features distributed --example distributed_counter
 	cargo run --locked -p acton-reactive --no-default-features --features ordered --example ordered_failover
 	cargo run --locked -p acton-reactive --no-default-features --features crdt --example offline_counter
 

@@ -100,6 +100,10 @@ workspace = true
 # ============================================================================
 
 [[example]]
+name = "distributed_counter"
+required-features = ["distributed"]
+
+[[example]]
 name = "ordered_failover"
 required-features = ["ordered"]
 
