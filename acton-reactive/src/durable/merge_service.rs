@@ -282,6 +282,7 @@ async fn start<A: MergeActor>(
     mode: Start,
 ) -> io::Result<MergeHandle<A>> {
     let group = Group::new::<A>(node, &settings)?;
+    let mut registration = node.reserve(&group.endpoint).map_err(invalid)?;
     let (store, image) = Store::open(settings.path, mode).await?;
     let current = if let Some(data) = image {
         Current::restore(&group, &data)?
@@ -329,7 +330,7 @@ async fn start<A: MergeActor>(
             }
         })
         .map_err(invalid)?;
-    let registration = node.register(export).map_err(invalid)?;
+    registration.publish(export).map_err(invalid)?;
     let stop = node.service_token();
     let lease = Arc::new(Lease(stop.clone()));
     node.start_service(async move {

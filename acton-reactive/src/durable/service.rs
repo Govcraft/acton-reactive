@@ -159,7 +159,7 @@ fn peer_export<A: DurableActor>(
     node: &Node,
     group: &Arc<Group>,
     inbound: mpsc::Sender<PeerInput>,
-) -> Result<Registration, DeliveryError> {
+) -> Result<Export, DeliveryError> {
     let mut export = Export::gateway(&group.endpoint);
     for &peer in &group.members {
         if peer != node.id() {
@@ -167,7 +167,7 @@ fn peer_export<A: DurableActor>(
         }
     }
     let group = group.clone();
-    node.register(export.forward::<Replication, _, _>(move |peer, packet| {
+    export.forward::<Replication, _, _>(move |peer, packet| {
         let inbound = inbound.clone();
         let group = group.clone();
         async move {
@@ -178,25 +178,22 @@ fn peer_export<A: DurableActor>(
                 .try_send((from, packet))
                 .map_err(|error| rejected(&error))
         }
-    })?)
+    })
 }
 
 fn client_export<A: DurableActor>(
     node: &Node,
     group: &Arc<Group>,
     submissions: mpsc::Sender<Submission>,
-) -> Result<Option<Registration>, DeliveryError> {
+) -> Result<Export, DeliveryError> {
     let mut export = Export::gateway(&group.address);
     for &peer in &group.clients {
         if peer != node.id() {
             export = export.allow(peer);
         }
     }
-    if group.clients.as_slice() == [node.id()] {
-        return Ok(None);
-    }
     let group = group.clone();
-    let export = export.forward::<DurableRequest<A::Command>, _, _>(move |peer, request| {
+    export.forward::<DurableRequest<A::Command>, _, _>(move |peer, request| {
         let group = group.clone();
         let tx = submissions.clone();
         async move {
@@ -205,8 +202,7 @@ fn client_export<A: DurableActor>(
             }
             submit::<A>(&tx, group.caller(peer)?, request).await
         }
-    })?;
-    node.register(export).map(Some)
+    })
 }
 
 async fn start<A: DurableActor>(
@@ -223,6 +219,8 @@ async fn start<A: DurableActor>(
     {
         return Err(invalid("replica voters and clients must be trusted peers"));
     }
+    let public = node.reserve(&group.address).map_err(invalid)?;
+    let mut control = node.reserve(&group.endpoint).map_err(invalid)?;
     let (store, image) = Store::open(settings.path, start).await?;
     let (machine, mut initial) = Machine::<A>::open(group.clone(), start, image.as_deref())?;
     store
@@ -236,7 +234,9 @@ async fn start<A: DurableActor>(
     let (inbound, peer_rx) = mpsc::channel(128);
     let (submissions, user_rx) = mpsc::channel(MAX_CALLERS);
     let (progress, status) = watch::channel(machine.status().map_err(invalid)?);
-    let control = peer_export::<A>(node, &group, inbound).map_err(invalid)?;
+    control
+        .publish(peer_export::<A>(node, &group, inbound).map_err(invalid)?)
+        .map_err(invalid)?;
     let stop = node.service_token();
     let mut worker = Worker {
         node: node.clone(),
@@ -245,7 +245,7 @@ async fn start<A: DurableActor>(
         stop: stop.clone(),
         progress: progress.clone(),
         submissions: submissions.clone(),
-        public: None,
+        public,
         waiting: Vec::new(),
         outbound: BTreeMap::new(),
     };
@@ -314,7 +314,7 @@ struct Worker<A> {
     stop: CancellationToken,
     progress: watch::Sender<ReplicaStatus>,
     submissions: mpsc::Sender<Submission>,
-    public: Option<Registration>,
+    public: Registration,
     waiting: Vec<Submission>,
     outbound: BTreeMap<PeerId, mpsc::Sender<Replication>>,
 }
@@ -394,13 +394,16 @@ impl<A: DurableActor> Worker<A> {
                 }
             }
         }
-        if self.machine.primary() {
-            if self.public.is_none() {
-                self.public =
-                    client_export::<A>(&self.node, &self.machine.group, self.submissions.clone())?;
+        if self.machine.primary() && self.machine.group.clients.as_slice() != [self.node.id()] {
+            if !self.public.visible() {
+                self.public.publish(client_export::<A>(
+                    &self.node,
+                    &self.machine.group,
+                    self.submissions.clone(),
+                )?)?;
             }
         } else {
-            self.public = None;
+            self.public.hide()?;
         }
         let status = self.machine.status()?;
         if *self.progress.borrow() != status {

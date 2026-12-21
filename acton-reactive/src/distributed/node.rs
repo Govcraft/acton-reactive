@@ -247,37 +247,58 @@ impl Node {
         self.shared().config.peers.contains_key(&peer)
     }
 
-    /// Publish an address and its authorized operations to selected peers.
-    pub fn export(&self, export: Export) -> Result<(), DeliveryError> {
+    fn validate(&self, export: &Export) -> Result<(), DeliveryError> {
         if !export.enabled() || !export.peers.iter().all(|&peer| self.trusts(peer)) {
             return Err(DeliveryError::Denied);
         }
-        let shared = self.shared();
-        {
-            let mut state = shared.state();
-            shared.ensure_running()?;
-            if state.exports.contains_key(&export.address) {
-                return Err(DeliveryError::Duplicate);
-            }
-            if state.exports.len() == wire::MAX_EXPORTS {
-                return Err(DeliveryError::Busy);
-            }
-            state
-                .exports
-                .insert(export.address.clone(), Arc::new(export));
-        }
-        shared.catalogue.send_replace(());
         Ok(())
     }
 
-    /// Revoke admission for future calls. Calls already admitted can finish.
+    fn insert(&self, address: String, slot: Slot) -> Result<(), DeliveryError> {
+        let shared = self.shared();
+        let mut state = shared.state();
+        shared.ensure_running()?;
+        if state.exports.contains_key(&address) {
+            return Err(DeliveryError::Duplicate);
+        }
+        if state.exports.len() == wire::MAX_EXPORTS {
+            return Err(DeliveryError::Busy);
+        }
+        state.exports.insert(address, slot);
+        drop(state);
+        Ok(())
+    }
+
+    /// Publish an address and its authorized operations to selected peers.
+    /// A standby reserves its address even while it is not advertising it.
+    pub fn export(&self, export: Export) -> Result<(), DeliveryError> {
+        self.validate(&export)?;
+        self.insert(
+            export.address.clone(),
+            Slot {
+                reserved: false,
+                export: Some(Arc::new(export)),
+            },
+        )?;
+        self.shared().catalogue.send_replace(());
+        Ok(())
+    }
+
+    /// Revoke future admission through a manual [`Self::export`]. Calls already
+    /// admitted can finish. Stop a durable actor through its own handle.
     pub fn withdraw(&self, address: &AgentUri) -> bool {
         let shared = self.shared();
-        let removed = shared.state().exports.remove(&address.canonical());
-        if removed.is_some() {
-            shared.catalogue.send_replace(());
-        }
-        removed.is_some()
+        let address = address.canonical();
+        let retired = {
+            let mut state = shared.state();
+            if state.exports.get(&address).is_none_or(|slot| slot.reserved) {
+                return false;
+            }
+            state.exports.remove(&address)
+        };
+        shared.catalogue.send_replace(());
+        drop(retired);
+        true
     }
 
     /// Resolve the canonical address on every call. Ambiguous routes fail.
@@ -304,9 +325,14 @@ struct Active {
     offers: BTreeMap<String, String>,
 }
 
+struct Slot {
+    reserved: bool,
+    export: Option<Arc<Export>>,
+}
+
 #[derive(Default)]
 struct State {
-    exports: BTreeMap<String, Arc<Export>>,
+    exports: BTreeMap<String, Slot>,
     connected: BTreeMap<PeerId, Active>,
 }
 
@@ -419,6 +445,7 @@ impl Shared {
         self.state()
             .exports
             .values()
+            .filter_map(|slot| slot.export.as_ref())
             .filter(|export| export.peers.contains(&peer))
             .map(|export| Offer {
                 address: export.address.clone(),
@@ -464,6 +491,7 @@ impl Shared {
         self.state()
             .exports
             .get(address)
+            .and_then(|slot| slot.export.as_ref())
             .cloned()
             .ok_or(DeliveryError::StaleRoute)
     }
@@ -515,14 +543,21 @@ impl Node {
         Ok(())
     }
 
-    pub(crate) fn register(&self, export: Export) -> Result<Registration, DeliveryError> {
-        let address = export.address.clone();
-        let grant = export.grant.clone();
-        self.export(export)?;
+    // Reserve capacity before opening a journal. The address stays hidden
+    // until its owner has persisted enough state to serve this role.
+    pub(crate) fn reserve(&self, address: &AgentUri) -> Result<Registration, DeliveryError> {
+        let address = address.canonical();
+        self.insert(
+            address.clone(),
+            Slot {
+                reserved: true,
+                export: None,
+            },
+        )?;
         Ok(Registration {
             node: self.clone(),
             address,
-            grant,
+            visible: false,
         })
     }
 }
@@ -531,25 +566,65 @@ impl Node {
 pub struct Registration {
     node: Node,
     address: String,
-    grant: String,
+    visible: bool,
+}
+
+#[cfg(any(feature = "ordered", feature = "crdt"))]
+impl Registration {
+    pub(crate) fn publish(&mut self, export: Export) -> Result<(), DeliveryError> {
+        self.node.validate(&export)?;
+        if self.address != export.address || self.visible {
+            return Err(DeliveryError::Duplicate);
+        }
+        self.replace(Some(Arc::new(export)))
+    }
+
+    #[cfg(feature = "ordered")]
+    pub(crate) const fn visible(&self) -> bool {
+        self.visible
+    }
+
+    #[cfg(feature = "ordered")]
+    pub(crate) fn hide(&mut self) -> Result<(), DeliveryError> {
+        if self.visible {
+            self.replace(None)?;
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, next: Option<Arc<Export>>) -> Result<(), DeliveryError> {
+        let shared = self.node.shared();
+        let retired = {
+            let mut state = shared.state();
+            shared.ensure_running()?;
+            let Some(Slot {
+                reserved: true,
+                export: slot,
+            }) = state.exports.get_mut(&self.address)
+            else {
+                return Err(DeliveryError::StaleRoute);
+            };
+            self.visible = next.is_some();
+            let old = std::mem::replace(slot, next);
+            drop(state);
+            old
+        };
+        shared.catalogue.send_replace(());
+        drop(retired);
+        Ok(())
+    }
 }
 
 #[cfg(any(feature = "ordered", feature = "crdt"))]
 impl Drop for Registration {
     fn drop(&mut self) {
+        // Only this guard can remove a reserved slot. A stopped node
+        // clears the registry and permanently closes it to new exports.
         let shared = self.node.shared();
-        let retired = {
-            let mut state = shared.state();
-            if state
-                .exports
-                .get(&self.address)
-                .is_none_or(|entry| entry.grant != self.grant)
-            {
-                return;
-            }
-            state.exports.remove(&self.address)
-        };
-        shared.catalogue.send_replace(());
+        let retired = shared.state().exports.remove(&self.address);
+        if self.visible {
+            shared.catalogue.send_replace(());
+        }
         drop(retired);
     }
 }

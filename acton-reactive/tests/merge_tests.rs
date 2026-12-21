@@ -152,3 +152,24 @@ async fn a_custom_merge_actor_rejects_regressions_and_invalid_recovery() -> anyh
     assert_eq!(restored.current(), accepted);
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn a_duplicate_merge_group_cannot_leave_a_second_journal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = ActonApp::launch_async().await;
+    let [a, b] = identities();
+    let mut config = MergeConfig::new(address(), [a.id(), b.id()], dir.path().join("first"));
+    let node = app.start_node(NodeConfig::new(loopback(), a).allow(b.id()))?;
+    let first = node
+        .create_merge_actor::<GrowOnlyCounter>(config.clone())
+        .await?;
+    config.path.set_file_name("duplicate");
+    assert!(node
+        .create_merge_actor::<GrowOnlyCounter>(config.clone())
+        .await
+        .is_err());
+    assert!(!config.path.exists());
+    assert!(!config.path.with_added_extension("lock").exists());
+    assert_eq!(first.update(8).await?.state.total(), 8);
+    app.shutdown_all().await
+}

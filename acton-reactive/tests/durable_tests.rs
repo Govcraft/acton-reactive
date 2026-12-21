@@ -505,3 +505,45 @@ async fn a_client_reaches_the_quorum_while_the_old_primary_still_advertises() ->
     }
     Ok(())
 }
+
+#[acton_test]
+async fn a_standby_reserves_its_public_address_before_journal_creation() -> anyhow::Result<()> {
+    use acton_reactive::distributed::Export;
+
+    let mut app = ActonApp::launch_async().await;
+    let cluster = Cluster::start(&app).await?;
+    let primary = cluster.index(cluster.remote().peer()?);
+    let standby = (primary + 1) % 3;
+    let node = &cluster.nodes[standby];
+    let collision = || {
+        Export::gateway(&address())
+            .allow(cluster.client.id())
+            .forward::<Add, _, _>(|_, _| async { Ok((999, 0, 0)) })
+    };
+    assert_eq!(node.export(collision()?), Err(DeliveryError::Duplicate));
+    assert!(!cluster.nodes[primary].withdraw(&address()));
+    assert_eq!(cluster.remote().ask(add(1, 8)).await?, (8, 4, 7));
+
+    let mut duplicate = cluster.settings[standby].clone();
+    duplicate.path.set_file_name("duplicate.journal");
+    assert!(node
+        .create_replica::<Meter>(duplicate.clone())
+        .await
+        .is_err());
+    assert!(!duplicate.path.exists());
+    assert!(!duplicate.path.with_added_extension("lock").exists());
+
+    cluster.replicas[standby].shutdown().await;
+    node.export(collision()?)?;
+    assert!(node
+        .create_replica::<Meter>(duplicate.clone())
+        .await
+        .is_err());
+    assert!(!duplicate.path.exists());
+    assert!(node.withdraw(&address()));
+    let restored = node
+        .resume_replica::<Meter>(cluster.settings[standby].clone())
+        .await?;
+    restored.wait_for(WAIT, |s| s.committed == 1).await?;
+    app.shutdown_all().await
+}
