@@ -113,6 +113,15 @@ Built-in journals require Unix. Run `make check-distributed` for the
 replication and placement tests. `make check-edge` exercises the monitor
 on the host. `make emulate-esp32c6` boots the firmware in esp-emu.
 
+## Run inside a WASI module
+
+Managed actors, timers and supervision also run on `wasm32-wasip1` with
+no source changes. The module has no threads, so the thread that enters
+`#[acton_main]` or `block_on` polls every actor. See the
+[installation guide](acton-docs-site/src/app/docs/quick-start/installation/page.md)
+for the limits. `make check-wasi` runs the supervised thermometer in
+wasmtime.
+
 ## Integrate with an existing application
 
 Portable actor futures run on any executor that can poll them. Only add an

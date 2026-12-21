@@ -77,6 +77,24 @@ and at most one idle worker per pool briefly check for a handoff before
 sleeping. The first wait after a pause parks immediately. A current-thread
 runtime always services its own queue without this extra wait.
 
+## Run without threads
+
+A WebAssembly module built for `wasm32-wasip1` cannot start a thread, so
+the hosted runtime has no worker pool and no timer thread there. The
+thread that calls `block_on` polls every task and sleeps until the next
+deadline.
+
+| Call | Without threads |
+| --- | --- |
+| `Builder::new_multi_thread`, `worker_threads`, `Runtime::new` | Return a runtime with no pool |
+| `runtime::spawn` outside `block_on` | Queues the task until the next `block_on` |
+| `task::spawn_blocking` | Runs the operation on the driving thread |
+| `block_on` with no ready task and no armed timer | Panics, because nothing could wake it |
+
+The same source therefore builds for a native host and for WASI. Run
+`make check-wasi` to execute the single-thread tests in wasmtime. The
+threaded WASI targets are untested.
+
 ## Let a host event loop drive the runtime
 
 Some hosts own the thread and must never be blocked, such as a browser
@@ -155,6 +173,7 @@ cross-compile the library, use the following commands.
 ```sh
 cargo nextest run --locked -p acton-executor --all-features
 cargo check --locked -p acton-executor --lib --no-default-features --target wasm32v1-none
+cargo test --locked -p acton-executor --features std --target wasm32-wasip1 --test single_thread
 cargo nextest run --locked -p acton-tokio -p acton-embassy
 cargo check --locked -p acton-embassy --lib --no-default-features --target riscv32imac-unknown-none-elf
 ```

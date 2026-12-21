@@ -114,6 +114,18 @@ jobs:
         for target in riscv32imac-unknown-none-elf thumbv6m-none-eabi thumbv7em-none-eabi; do
           cargo check --locked -p acton-embassy --lib --no-default-features --target "$target"
         done
+    - name: Run the hosted runtime and managed actors on WASI without threads
+      run: |
+        rustup target add wasm32-wasip1
+        tools="$RUNNER_TEMP/acton-wasi"
+        mkdir -p "$tools"
+        (
+          \cd "$tools"
+          curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.0/wasmtime-v52.0.0-x86_64-linux.tar.xz -o wasmtime.tar.xz
+          echo "40b9eea23f28010d0de957433dd90bb55e00f985a130b96eb4c4255c8328dab7  wasmtime.tar.xz" | sha256sum --check
+          tar -xJf wasmtime.tar.xz --strip-components=1 wasmtime-v52.0.0-x86_64-linux/wasmtime
+        )
+        PATH="$tools:$PATH" make check-wasi
     - name: Test disconnected operation and boot the ESP32-C6 monitor
       run: |
         make check-edge

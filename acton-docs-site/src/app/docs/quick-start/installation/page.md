@@ -71,6 +71,29 @@ journal needs a Unix host. For `#[acton_message(wire)]` or
 `#[acton_message(ipc)]`, also run `cargo add serde --features derive`.
 See [Integration](/docs/advanced/integration) for optional adapters.
 
+## Build for WASI
+
+The same application runs as a WebAssembly module on `wasm32-wasip1`.
+Use the default features or `portable`.
+
+```shell
+rustup target add wasm32-wasip1
+cargo build --target wasm32-wasip1
+wasmtime target/wasm32-wasip1/debug/my-first-actor.wasm
+```
+
+A WASI module has no threads. Plan for these differences.
+
+| On a native host | In a WASI module |
+| --- | --- |
+| A worker pool polls actors | The thread inside `#[acton_main]` or `runtime::block_on` polls every actor and timer |
+| `worker_threads` sizes the pool | The count is ignored |
+| A handler panic is caught and logged | A panic stops the whole module |
+| `ipc`, `distributed` and the features built on them are available | They do not build for this target |
+
+Report an expected failure as an error from a `try_mutate_on` or
+`try_act_on` handler instead of panicking.
+
 ## Verify It Works
 
 Replace the contents of `src/main.rs` with:
