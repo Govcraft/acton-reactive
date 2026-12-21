@@ -1004,6 +1004,8 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     /// 6.  Returns the actor's [`ActorHandle`] for external interaction.
     ///
     /// After this method returns, the actor is running and ready to process messages sent to its handle.
+    /// If shutdown closed this builder before its task could register, the
+    /// returned handle is already stopped and the actor will never run.
     ///
     /// # Returns
     ///
@@ -1012,6 +1014,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     pub async fn start(mut self) -> ActorHandle {
         trace!("Starting actor: {}", self.id());
         trace!("Model state before start: {:?}", self.model);
+
+        let tracker = self.handle.tracker();
+        if tracker.is_closed() {
+            return self.handle;
+        }
 
         // Take ownership of handlers before converting state.
         let message_handlers = mem::take(&mut self.message_handlers);
@@ -1040,7 +1047,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
 
         trace!("Spawning main task (wake) for actor: {}", active_actor.id());
         let executor = actor_ref.executor();
-        actor_ref.tracker().spawn_on(
+        let submitted = tracker.try_spawn_on(
             async move {
                 active_actor
                     .wake(message_handlers, read_only_handlers)
@@ -1048,8 +1055,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             },
             &executor,
         );
-        // Close the tracker to indicate the main task is launched.
-        actor_ref.tracker().close();
+        if submitted.is_none() {
+            // Shutdown won while a before_start hook was running.
+            return actor_ref;
+        }
+        tracker.close();
 
         // Register for IPC access if requested
         #[cfg(feature = "ipc")]

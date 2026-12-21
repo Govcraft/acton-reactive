@@ -20,7 +20,6 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use acton_ern::Ern;
-use async_trait::async_trait;
 use dashmap::DashMap;
 use std::sync::Arc;
 
@@ -458,6 +457,14 @@ impl ActorHandle {
     /// [`TerminationReason`](crate::actor::TerminationReason) the actor records.
     async fn stop_with_signal<M: ActonMessage + 'static>(&self, signal: M) -> anyhow::Result<()> {
         let tracker = self.tracker();
+        // A builder registers its handle before start. Stop must also work
+        // when that builder still owns a full inbox, or before_start is
+        // suspended. Closing serializes with start's conditional registration.
+        tracker.close();
+        if tracker.is_empty() {
+            self.outbox.close();
+            return Ok(());
+        }
 
         // Create an envelope to send the signal from self to self.
         let self_envelope = self.create_envelope(Some(self.reply_address()));
@@ -748,7 +755,6 @@ impl Broadcaster for ActorHandle {
 }
 
 /// Implements the core interface for interacting with an actor.
-#[async_trait]
 impl ActorHandleInterface for ActorHandle {
     /// Returns the [`MessageAddress`] for this actor, used for sending replies.
     #[inline]
@@ -870,10 +876,9 @@ impl ActorHandleInterface for ActorHandle {
     /// An `anyhow::Result<()>` indicating success or failure. Failure typically occurs
     /// if sending the `Terminate` signal to the actor's inbox fails (e.g., if the channel
     /// is already closed).
-    #[allow(clippy::manual_async_fn)] // Keep async_trait style
     #[instrument(skip(self))]
-    fn stop(&self) -> impl Future<Output = anyhow::Result<()>> + Send + Sync + '_ {
-        self.stop_with_signal(SystemSignal::Terminate)
+    async fn stop(&self) -> anyhow::Result<()> {
+        self.stop_with_signal(SystemSignal::Terminate).await
     }
 
     /// Sends a boxed message to the actor.

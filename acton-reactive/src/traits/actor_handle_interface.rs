@@ -19,7 +19,6 @@ use std::future::Future;
 
 use crate::runtime::task::TaskTracker;
 use acton_ern::Ern;
-use async_trait::async_trait;
 use dashmap::DashMap;
 use tracing::{instrument, trace}; // Removed error, warn as they weren't used in defaults
 
@@ -35,7 +34,6 @@ use crate::traits::request::Request;
 /// and navigating the supervision hierarchy. It is typically implemented by [`ActorHandle`].
 ///
 /// Implementors of this trait provide the concrete mechanisms for these operations.
-#[async_trait]
 pub trait ActorHandleInterface: Send + Sync + Debug + Clone + 'static {
     // Added bounds
     /// Returns the [`MessageAddress`] associated with this actor handle.
