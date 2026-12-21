@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::config::ClusterConfig;
@@ -6,6 +6,7 @@ use crate::effect::{Effect, Effects};
 use crate::error::{ProposeError, ReplicaError, StepDownError};
 use crate::id::ReplicaId;
 use crate::message::{batch_end, log_head, suffix_start, Message};
+use crate::roster::Roster;
 
 const MAX_TRACKED_VIEWS: usize = 8;
 
@@ -38,6 +39,24 @@ struct DvcEntry<O> {
     last_normal_view: u64,
     op_number: u64,
     commit_number: u64,
+}
+
+// Both phases of a view change share one retention limit and lifetime.
+#[derive(Debug)]
+struct ViewVotes<O> {
+    started: Roster,
+    sent: bool,
+    entries: BTreeMap<ReplicaId, DvcEntry<O>>,
+}
+
+impl<O> Default for ViewVotes<O> {
+    fn default() -> Self {
+        Self {
+            started: Roster::empty(),
+            sent: false,
+            entries: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -81,9 +100,7 @@ pub struct Replica<O> {
     last_normal_view: u64,
     // Each vote acknowledges a prefix. Keep at most one watermark per peer.
     prepare_ok: BTreeMap<ReplicaId, u64>,
-    start_view_change: BTreeMap<u64, BTreeSet<ReplicaId>>,
-    do_view_change_sent: BTreeSet<u64>,
-    do_view_change: BTreeMap<u64, BTreeMap<ReplicaId, DvcEntry<O>>>,
+    view_votes: BTreeMap<u64, ViewVotes<O>>,
     recovery_nonce: Option<u64>,
     recovery_snapshot: Option<RecoverySnapshot>,
     recovery_responses: BTreeMap<ReplicaId, RecoveryEntry<O>>,
@@ -118,9 +135,7 @@ where
             commit_number: 0,
             last_normal_view: 0,
             prepare_ok: BTreeMap::new(),
-            start_view_change: BTreeMap::new(),
-            do_view_change_sent: BTreeSet::new(),
-            do_view_change: BTreeMap::new(),
+            view_votes: BTreeMap::new(),
             recovery_nonce: None,
             recovery_snapshot: None,
             recovery_responses: BTreeMap::new(),
@@ -316,11 +331,7 @@ where
     /// Number of distinct views with incoming votes retained.
     #[must_use]
     pub fn tracked_views(&self) -> usize {
-        self.start_view_change
-            .keys()
-            .chain(self.do_view_change.keys())
-            .collect::<BTreeSet<_>>()
-            .len()
+        self.view_votes.len()
     }
 
     /// Recover a log for which only the snapshot boundary is known committed.
@@ -647,9 +658,7 @@ where
         self.commit_number = 0;
         self.last_normal_view = 0;
         self.prepare_ok.clear();
-        self.start_view_change.clear();
-        self.do_view_change_sent.clear();
-        self.do_view_change.clear();
+        self.view_votes.clear();
         self.recovery_nonce = Some(nonce);
         self.recovery_snapshot = None;
         self.recovery_responses.clear();
@@ -691,7 +700,8 @@ where
         }
         let head = self.op_number();
         if first > head.saturating_add(1) {
-            return self.ask_state(from, self.view, self.op_number());
+            self.idle_pulses = 0;
+            return self.ask_state(from, self.view, head);
         }
         for (number, op) in (first..=last).zip(ops) {
             if number > head {
@@ -935,7 +945,7 @@ where
         self.view = view;
         self.idle_pulses = 0;
         self.prepare_ok.clear();
-        self.clear_view_change_state();
+        self.view_votes.clear();
         self.enter_normal(view);
         self.advance_commit(commit_number, &mut effects);
         self.ack_suffix(commit_number, &mut effects);
@@ -962,25 +972,29 @@ where
         self.status = Status::ViewChange;
         self.idle_pulses = 0;
         self.prepare_ok.clear();
-        self.clear_view_change_state();
+        self.view_votes.clear();
         self.ask_state(from, view, self.commit_number)
     }
 
     fn begin_view_change(&mut self, view: u64) -> Effects<O> {
         if matches!(self.status, Status::ViewChange)
-            && self.do_view_change_sent.contains(&self.view)
+            && self
+                .view_votes
+                .get(&self.view)
+                .is_some_and(|votes| votes.sent)
         {
             self.failed_view_changes = self.failed_view_changes.saturating_add(1);
         }
         self.view = view;
         self.status = Status::ViewChange;
         self.idle_pulses = 0;
-        self.start_view_change
+        self.view_votes.retain(|tracked, _| *tracked >= view);
+        self.view_votes
             .entry(view)
             .or_default()
+            .started
             .insert(self.id);
-
-        self.prune_stale_view_state();
+        self.bound_tracked_views();
         let mut effects = vec![Effect::Broadcast {
             message: Message::StartViewChange { view },
         }];
@@ -988,36 +1002,13 @@ where
         effects
     }
 
-    fn prune_stale_view_state(&mut self) {
-        let view = self.view;
-        self.start_view_change.retain(|tracked, _| *tracked >= view);
-        self.do_view_change.retain(|tracked, _| *tracked >= view);
-        self.do_view_change_sent.retain(|tracked| *tracked >= view);
-    }
-
     fn bound_tracked_views(&mut self) {
-        let current = self.view;
-        Self::evict_lowest_above(&mut self.start_view_change, current);
-        Self::evict_lowest_above(&mut self.do_view_change, current);
-        while self.do_view_change_sent.len() > MAX_TRACKED_VIEWS {
-            let Some(victim) = self
-                .do_view_change_sent
-                .iter()
-                .find(|view| **view > current)
-                .copied()
-            else {
+        // Preserve the active view and retain the highest prospective ones.
+        while self.view_votes.len() > MAX_TRACKED_VIEWS {
+            let Some(victim) = self.view_votes.keys().find(|v| **v > self.view).copied() else {
                 break;
             };
-            self.do_view_change_sent.remove(&victim);
-        }
-    }
-
-    fn evict_lowest_above<V>(map: &mut BTreeMap<u64, V>, current: u64) {
-        while map.len() > MAX_TRACKED_VIEWS {
-            let Some(victim) = map.keys().find(|view| **view > current).copied() else {
-                break;
-            };
-            map.remove(&victim);
+            self.view_votes.remove(&victim);
         }
     }
 
@@ -1046,46 +1037,48 @@ where
             return Vec::new();
         }
 
-        self.start_view_change.entry(view).or_default().insert(from);
-
-        self.bound_tracked_views();
-        let mut effects = Vec::new();
+        self.view_votes
+            .entry(view)
+            .or_default()
+            .started
+            .insert(from);
         if view > self.view {
             let leaving_normal = self.status == Status::Normal;
             if leaving_normal && !self.may_leave_normal() {
+                self.bound_tracked_views();
                 return Vec::new();
             }
-            effects = self.begin_view_change(view);
+            let effects = self.begin_view_change(view);
             if leaving_normal {
                 self.charge_adopt_cooldown();
             }
+            return effects;
         }
+        let mut effects = Vec::new();
+        self.bound_tracked_views();
         self.maybe_send_do_view_change(view, &mut effects);
         effects
     }
 
     fn maybe_send_do_view_change(&mut self, view: u64, effects: &mut Effects<O>) {
-        if self.do_view_change_sent.contains(&view) {
+        let op_number = self.op_number();
+        let Some(votes) = self.view_votes.get_mut(&view) else {
+            return;
+        };
+        if votes.sent || votes.started.len() < self.config.quorum() {
             return;
         }
-        let count = self.start_view_change.get(&view).map_or(0, BTreeSet::len);
-        if count < self.config.quorum() {
-            return;
-        }
-        self.do_view_change_sent.insert(view);
+        votes.sent = true;
         let entry = DvcEntry {
             log_start: self.base,
             log: self.log.clone(),
             last_normal_view: self.last_normal_view,
-            op_number: self.op_number(),
+            op_number,
             commit_number: self.commit_number,
         };
         let new_primary = self.config.primary_for(view);
         if new_primary == self.id {
-            self.do_view_change
-                .entry(view)
-                .or_default()
-                .insert(self.id, entry);
+            votes.entries.insert(self.id, entry);
             self.maybe_start_view(view, effects);
         } else {
             effects.push(Effect::Send {
@@ -1118,9 +1111,13 @@ where
                 self.charge_adopt_cooldown();
             }
         }
-        self.do_view_change
+        if self.status == Status::Normal && self.view == view {
+            return effects;
+        }
+        self.view_votes
             .entry(view)
             .or_default()
+            .entries
             .insert(from, entry);
 
         self.bound_tracked_views();
@@ -1134,8 +1131,8 @@ where
         {
             return;
         }
-        let entries = match self.do_view_change.get(&view) {
-            Some(entries) if entries.len() >= self.config.quorum() => entries,
+        let entries = match self.view_votes.get(&view) {
+            Some(votes) if votes.entries.len() >= self.config.quorum() => &votes.entries,
             _ => return,
         };
 
@@ -1216,13 +1213,7 @@ where
         self.enter_normal(view);
         self.idle_pulses = 0;
         self.prepare_ok.clear();
-        self.clear_view_change_state();
-    }
-
-    fn clear_view_change_state(&mut self) {
-        self.start_view_change.clear();
-        self.do_view_change.clear();
-        self.do_view_change_sent.clear();
+        self.view_votes.clear();
     }
 
     fn on_recovery(&self, from: ReplicaId, nonce: u64) -> Effects<O> {

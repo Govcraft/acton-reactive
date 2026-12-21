@@ -598,3 +598,54 @@ fn a_new_recovery_quorum_supersedes_an_outstanding_snapshot() {
     assert_eq!(target.view(), 1);
     assert_eq!(target.commit_number(), 3);
 }
+
+#[test]
+fn all_future_view_votes_share_one_bound_during_the_cooldown() {
+    let mut backup = replica(C);
+    let _ = backup.on_message(A, Message::StartViewChange { view: 1 });
+    let _ = backup.on_message(
+        B,
+        Message::StartView {
+            view: 1,
+            log_start: 0,
+            log: vec![],
+            op_number: 0,
+            commit_number: 0,
+        },
+    );
+    assert!(backup.adopt_cooldown() > 0);
+    for view in 2..100 {
+        let message = if config().primary_for(view) == C {
+            Message::DoViewChange {
+                view,
+                log_start: 0,
+                log: vec![],
+                last_normal_view: 1,
+                op_number: 0,
+                commit_number: 0,
+            }
+        } else {
+            Message::StartViewChange { view }
+        };
+        let _ = backup.on_message(A, message);
+    }
+    assert!(
+        backup.tracked_views() <= 8,
+        "retained {} views",
+        backup.tracked_views()
+    );
+    assert_eq!(backup.view(), 1);
+    assert!(backup.is_normal());
+}
+
+#[test]
+fn a_gap_does_not_make_the_backup_time_out_an_active_primary() {
+    let mut backup = replica(C);
+    let mut requests = 0;
+    for _ in 0..(2 * config().primary_timeout_pulses()) {
+        requests += backup.on_message(A, prepare(3, &[3])).len();
+        assert_eq!(backup.on_pulse(), []);
+    }
+    assert_eq!(requests, 2);
+    assert_eq!(backup.view(), 0);
+}
