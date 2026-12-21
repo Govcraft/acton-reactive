@@ -71,6 +71,7 @@ jobs:
           cargo nextest run --locked -p acton-core --no-default-features --features "$features"
         done
         cargo nextest run --locked -p acton-reactive --features portable --test portable_tests
+        cargo nextest run --locked -p acton-core --no-default-features --example addressed
         cargo run --locked -p acton-embassy --example temperature_embassy
         cargo run --locked -p acton-tokio --example temperature_tokio
     - name: Check the core and embedded mailbox without std
@@ -88,9 +89,11 @@ jobs:
         sudo apt-get update -qq
         sudo apt-get install --no-install-recommends -y qemu-system-arm
         export RUSTFLAGS="-L $PWD/acton-executor/examples/mps2-an386 -C link-arg=-Tlink.x"
-        cargo build --locked --release --no-default-features -p acton-core --example standalone --target thumbv7em-none-eabi
-        timeout 15s qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
-          -kernel target/thumbv7em-none-eabi/release/examples/standalone
+        for example in standalone addressed; do
+          cargo build --locked --release --no-default-features -p acton-core --example "$example" --target thumbv7em-none-eabi
+          timeout 15s qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
+            -kernel "target/thumbv7em-none-eabi/release/examples/$example"
+        done
         cargo build --locked -p acton-embassy --example embassy --target thumbv7em-none-eabi
         timeout 15s qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
           -kernel target/thumbv7em-none-eabi/debug/examples/embassy
@@ -116,14 +119,17 @@ jobs:
         sudo apt-get install --no-install-recommends -y gcc-avr avr-libc simavr
         rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-src
         cargo +nightly-2026-08-21 build -Zbuild-std=core --locked --release --target avr-none \
-          -p acton-core --no-default-features --example standalone
+          -p acton-core --no-default-features --example standalone --example addressed
     - name: Check the simulated serial report
       run: |
-        elf=target/avr-none/release/examples/standalone.elf
-        avr-size -C --mcu=atmega328p "$elf"
-        # The firmware idles after reporting. Require the successful report even on timeout.
-        sim_status=0
-        timeout 5s simavr -m atmega328p -f 16000000 "$elf" > serial.log 2>&1 || sim_status=$?
-        cat serial.log
-        test "$sim_status" -eq 0 || test "$sim_status" -eq 124
-        grep -F 'Acton OK: 6 samples, 2 alarms, peak 34 C' serial.log
+        for example in standalone addressed; do
+          elf="target/avr-none/release/examples/$example.elf"
+          avr-size -C --mcu=atmega328p "$elf"
+          # The firmware idles after reporting. Require the report even on timeout.
+          sim_status=0
+          timeout 5s simavr -m atmega328p -f 16000000 "$elf" > "$example.log" 2>&1 || sim_status=$?
+          cat "$example.log"
+          test "$sim_status" -eq 0 || test "$sim_status" -eq 124
+        done
+        grep -F 'Acton OK: 6 samples, 2 alarms, peak 34 C' standalone.log
+        grep -F 'Acton routes OK: 21, 34, rejected stale and unknown' addressed.log

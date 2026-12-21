@@ -6,8 +6,10 @@ version = 4
 name = "acton-core"
 version = "11.0.0"
 dependencies = [
+ "acton-ern",
  "acton-executor",
  "acton-macro",
+ "agent-uri",
  "avr-device",
  "cortex-m",
  "cortex-m-rt",
@@ -136,6 +138,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-uri"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78a704225df2db7c62d26717a2b24190e6ea5af137fe2d3736164b09685c5f99"
+dependencies = [
+ "arrayvec",
+ "mti",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -179,6 +191,12 @@ name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "async-channel"
