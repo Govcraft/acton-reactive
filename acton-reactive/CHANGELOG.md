@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [11.1.0] - 2026-12-21
+
+Use `acton-core` 11.1 on the device. On the host, enable
+`distributed,portable` for device calls or `ordered,portable` for
+replicated replies. See the [upgrade guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide).
+
 ### Added
 
 - A device can use one typed `ActorRef` to call a local mailbox or an
@@ -18,12 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ordered actors can grant a device a consistent caller identity across
   trusted gateways with `ReplicaConfig::allow_device`. A request retried
   after a primary change can recover the committed reply.
+- `DurableClient::address` returns the canonical URI shared by the voters.
 
 ### Changed
 
 - The ESP32 monitor can evaluate its alarm on the board and on the gateway.
   Upgrade the sample firmware and gateway together. The monitor reserves
   alias 254 for readings and records where each check ran in the CSV.
+- Existing journals keep their identity when no device grants are
+  configured. For a new group with grants, configure the same device
+  scopes and gateways on every voter before initializing storage.
 
 ## [11.0.0] - 2026-12-21
 
@@ -1100,4 +1110,6 @@ and every one predates this release: they reproduce unchanged on 8.2.0.
   `rgb_keyboard` claim of "request-response", which is really fire-and-forget
   with an application-level correlation ID.
 
+[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.1.0...HEAD
+[11.1.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.0.0...acton-reactive-v11.1.0
 [11.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v10.0.0...acton-reactive-v11.0.0

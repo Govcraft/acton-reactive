@@ -49,8 +49,8 @@ Upgrading an application? See the [v10 to v11 migration guide](https://govcraft.
 for changes to the runtime, test harness and IPC.
 
 The [Acton skill](skills/acton-reactive/SKILL.md) ships in the crate under
-`skills/acton-reactive`. Download the version matching your application
-from [GitHub releases](https://github.com/Govcraft/acton-reactive/releases).
+`skills/acton-reactive`. You can also [download the 11.1.0 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v11.1.0/acton-reactive-11.1.0.skill)
+from the GitHub release.
 
 ## Choose a scheduler
 
