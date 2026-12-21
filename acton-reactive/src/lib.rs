@@ -68,6 +68,9 @@ pub use acton_executor::runtime;
 
 pub(crate) mod common;
 
+#[cfg(feature = "distributed")]
+pub mod distributed;
+
 /// Defines the core actor structures and logic.
 pub(crate) mod actor;
 
@@ -242,6 +245,6 @@ pub mod prelude {
         IpcClient, IpcClientConfig, IpcConfig, IpcEnvelope, IpcError, IpcListenerHandle,
         IpcListenerStats, IpcResponse, IpcTypeRegistry, RemoteActorRef, ShutdownResult,
     };
-    #[cfg(feature = "ipc")]
+    #[cfg(any(feature = "ipc", feature = "distributed"))]
     pub use crate::traits::RemoteRequest;
 }

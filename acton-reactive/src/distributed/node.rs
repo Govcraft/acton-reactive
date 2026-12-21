@@ -1,0 +1,438 @@
+//! Runtime ownership, routing and authorized actor advertisements.
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    future::Future,
+    io,
+    net::{SocketAddr, TcpListener},
+    sync::{Arc, Mutex, MutexGuard, Weak},
+};
+
+use async_io::Async;
+use event_listener::Event;
+use futures_util::FutureExt;
+
+use super::{
+    session::{self, Session},
+    wire::{self, Offer},
+    AgentUri, DeliveryError, Export, Identity, PeerId, RemoteActor, ServerName,
+};
+use crate::{
+    prelude::{ActorRuntime, Clock, SystemClock},
+    runtime::{
+        sync::{watch, CancellationToken},
+        task::TaskTracker,
+        Handle,
+    },
+};
+
+#[derive(Debug, Clone)]
+pub(super) struct Seed {
+    pub address: SocketAddr,
+    pub name: ServerName<'static>,
+}
+
+/// The trust set is fixed for the lifetime of a node. Use an explicit
+/// seed on at least one end of each desired link.
+#[derive(Clone, Debug)]
+pub struct NodeConfig {
+    bind: SocketAddr,
+    pub(super) identity: Identity,
+    pub(super) peers: BTreeMap<PeerId, Option<Seed>>,
+    pub(super) clock: Arc<dyn Clock>,
+}
+
+impl NodeConfig {
+    /// Listen at `bind`, trusting no peers initially. Port zero requests
+    /// an ephemeral port, available from [`Node::local_addr`].
+    pub fn new(bind: SocketAddr, identity: Identity) -> Self {
+        Self {
+            bind,
+            identity,
+            peers: BTreeMap::new(),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// Accept a connection from this peer after certificate validation.
+    #[must_use]
+    pub fn allow(mut self, peer: PeerId) -> Self {
+        self.peers.entry(peer).or_default();
+        self
+    }
+
+    /// Trust this peer and keep a connection open. Validate both the
+    /// certificate's server name and its pinned fingerprint.
+    #[must_use]
+    pub fn seed(mut self, peer: PeerId, address: SocketAddr, name: ServerName<'static>) -> Self {
+        self.peers.insert(peer, Some(Seed { address, name }));
+        self
+    }
+
+    /// Use the supplied monotonic clock for transport timers and retries.
+    /// Certificate validity is still checked against real wall time.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Registry(Mutex<Registered>);
+
+#[derive(Default, Debug)]
+struct Registered {
+    nodes: Vec<Weak<Shared>>,
+    closed: bool,
+}
+
+impl Registry {
+    fn add(&self, node: &Arc<Shared>) -> io::Result<()> {
+        let mut registry = self.0.lock().expect("node registry lock");
+        if registry.closed {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "runtime shut down",
+            ));
+        }
+        registry.nodes.retain(|node| node.strong_count() != 0);
+        registry.nodes.push(Arc::downgrade(node));
+        drop(registry);
+        Ok(())
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let nodes = {
+            let mut registry = self.0.lock().expect("node registry lock");
+            registry.closed = true;
+            registry
+                .nodes
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect::<Vec<_>>()
+        };
+        for node in &nodes {
+            node.stop();
+        }
+        for node in nodes {
+            node.tasks.wait().await;
+        }
+    }
+}
+
+impl ActorRuntime {
+    /// Bind an authenticated Acton node to this runtime. The runtime stops
+    /// and joins all its network tasks before shutting down local actors.
+    pub fn start_node(&self, config: NodeConfig) -> io::Result<Node> {
+        if config.peers.contains_key(&config.identity.id()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a node cannot peer with itself",
+            ));
+        }
+        let listener = Async::<TcpListener>::bind(config.bind)?;
+        let address = listener.get_ref().local_addr()?;
+        let shared = Arc::new(Shared {
+            config,
+            address,
+            executor: self.0.executor.clone().unwrap_or_else(Handle::current),
+            state: Mutex::default(),
+            changed: Event::new(),
+            catalogue: watch::Sender::new(()),
+            tasks: TaskTracker::new(),
+            stop: CancellationToken::new(),
+        });
+        self.0.nodes.add(&shared)?;
+        shared.spawn(session::listen(shared.clone(), listener));
+        for (&peer, seed) in &shared.config.peers {
+            if let Some(seed) = seed {
+                shared.spawn(session::dial(shared.clone(), peer, seed.clone()));
+            }
+        }
+        Ok(Node(Arc::new(Owner(shared))))
+    }
+}
+
+struct Owner(Arc<Shared>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// A local peer endpoint. Dropping the last handle (including remote
+/// actor handles) stops the node. [`Node::shutdown`] also waits for exit.
+#[derive(Clone)]
+pub struct Node(Arc<Owner>);
+
+impl fmt::Debug for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Node")
+            .field("id", &self.id())
+            .field("address", &self.local_addr())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Node {
+    pub(super) fn shared(&self) -> &Arc<Shared> {
+        &self.0 .0
+    }
+
+    /// This node's authenticated identity.
+    pub fn id(&self) -> PeerId {
+        self.shared().config.identity.id()
+    }
+
+    /// Actual listener address, including a dynamically allocated port.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.shared().address
+    }
+
+    /// Connected peer identities in fingerprint order.
+    pub fn peers(&self) -> Vec<PeerId> {
+        self.shared().state().connected.keys().copied().collect()
+    }
+
+    /// Whether the peer was provisioned for this node.
+    pub fn trusts(&self, peer: PeerId) -> bool {
+        self.shared().config.peers.contains_key(&peer)
+    }
+
+    /// Publish an address and its authorized operations to selected peers.
+    pub fn export(&self, export: Export) -> Result<(), DeliveryError> {
+        if !export.enabled() || !export.peers.iter().all(|&peer| self.trusts(peer)) {
+            return Err(DeliveryError::Denied);
+        }
+        let shared = self.shared();
+        {
+            let mut state = shared.state();
+            shared.ensure_running()?;
+            if state.exports.contains_key(&export.address) {
+                return Err(DeliveryError::Duplicate);
+            }
+            if state.exports.len() == wire::MAX_EXPORTS {
+                return Err(DeliveryError::Busy);
+            }
+            state
+                .exports
+                .insert(export.address.clone(), Arc::new(export));
+        }
+        shared.catalogue.send_replace(());
+        Ok(())
+    }
+
+    /// Revoke admission for future calls. Calls already admitted can finish.
+    pub fn withdraw(&self, address: &AgentUri) -> bool {
+        let shared = self.shared();
+        let removed = shared.state().exports.remove(&address.canonical());
+        if removed.is_some() {
+            shared.catalogue.send_replace(());
+        }
+        removed.is_some()
+    }
+
+    /// Resolve the canonical address on every call. Ambiguous routes fail.
+    pub fn actor(&self, address: &AgentUri) -> RemoteActor {
+        RemoteActor::new(self.clone(), None, address)
+    }
+
+    /// Resolve an address only on the given peer.
+    pub fn actor_at(&self, peer: PeerId, address: &AgentUri) -> RemoteActor {
+        RemoteActor::new(self.clone(), Some(peer), address)
+    }
+
+    /// Stop admission, disconnect all peers and wait for socket release.
+    pub async fn shutdown(&self) {
+        let shared = self.shared();
+        shared.stop();
+        shared.tasks.wait().await;
+    }
+}
+
+struct Active {
+    connection: Arc<Session>,
+    preferred: bool,
+    offers: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct State {
+    exports: BTreeMap<String, Arc<Export>>,
+    connected: BTreeMap<PeerId, Active>,
+}
+
+pub(super) struct Shared {
+    pub config: NodeConfig,
+    address: SocketAddr,
+    executor: Handle,
+    state: Mutex<State>,
+    pub changed: Event,
+    pub catalogue: watch::Sender<()>,
+    pub tasks: TaskTracker,
+    stop: CancellationToken,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("node state lock")
+    }
+
+    fn stop(&self) {
+        if self.tasks.close() {
+            self.stop.cancel();
+            let retired = std::mem::take(&mut *self.state());
+            self.changed.notify(usize::MAX);
+            drop(retired);
+        }
+    }
+
+    pub fn ensure_running(&self) -> Result<(), DeliveryError> {
+        if self.tasks.is_closed() {
+            return Err(DeliveryError::Shutdown);
+        }
+        Ok(())
+    }
+
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let stop = self.stop.clone();
+        self.tasks.try_spawn_on(
+            async move {
+                futures_util::select_biased! {
+                    () = stop.cancelled().fuse() => (),
+                    () = task.fuse() => (),
+                }
+            },
+            &self.executor,
+        );
+    }
+
+    pub fn clock(&self) -> &dyn Clock {
+        self.config.clock.as_ref()
+    }
+
+    pub fn connected(&self, peer: PeerId) -> bool {
+        self.state().connected.contains_key(&peer)
+    }
+
+    pub fn attach(&self, peer: PeerId, connection: Arc<Session>, outbound: bool) -> bool {
+        // Both ends prefer the same socket if peers dial simultaneously.
+        let preferred = outbound == (self.config.identity.id() < peer);
+        let previous = {
+            let mut state = self.state();
+            if self.tasks.is_closed()
+                || state
+                    .connected
+                    .get(&peer)
+                    .is_some_and(|old| old.preferred || !preferred)
+            {
+                return false;
+            }
+            state.connected.insert(
+                peer,
+                Active {
+                    connection,
+                    preferred,
+                    offers: BTreeMap::new(),
+                },
+            )
+        };
+        if let Some(old) = previous {
+            old.connection.close();
+        }
+        self.changed.notify(usize::MAX);
+        true
+    }
+
+    pub fn detach(&self, peer: PeerId, session: &Arc<Session>) {
+        let mut state = self.state();
+        if state
+            .connected
+            .get(&peer)
+            .is_some_and(|old| Arc::ptr_eq(&old.connection, session))
+        {
+            state.connected.remove(&peer);
+            drop(state);
+            self.changed.notify(usize::MAX);
+        }
+    }
+
+    pub fn advertise(&self, peer: PeerId) -> Vec<Offer> {
+        self.state()
+            .exports
+            .values()
+            .filter(|export| export.peers.contains(&peer))
+            .map(|export| Offer {
+                address: export.address.clone(),
+                grant: export.grant.clone(),
+            })
+            .collect()
+    }
+
+    pub fn discover(
+        &self,
+        peer: PeerId,
+        session: &Arc<Session>,
+        offers: Vec<Offer>,
+    ) -> Result<(), DeliveryError> {
+        if offers.len() > wire::MAX_EXPORTS {
+            return Err(DeliveryError::Protocol);
+        }
+        let mut routes = BTreeMap::new();
+        for Offer { address, grant } in offers {
+            let uri = AgentUri::parse(&address).map_err(|_| DeliveryError::Protocol)?;
+            if uri.canonical() != address
+                || !super::export::valid_name(&grant)
+                || routes.insert(address, grant).is_some()
+            {
+                return Err(DeliveryError::Protocol);
+            }
+        }
+        {
+            let mut state = self.state();
+            let active = state
+                .connected
+                .get_mut(&peer)
+                .filter(|link| Arc::ptr_eq(&link.connection, session))
+                .ok_or(DeliveryError::Disconnected)?;
+            active.offers = routes;
+            drop(state);
+        }
+        self.changed.notify(usize::MAX);
+        Ok(())
+    }
+
+    pub fn lookup(&self, address: &str) -> Result<Arc<Export>, DeliveryError> {
+        self.state()
+            .exports
+            .get(address)
+            .cloned()
+            .ok_or(DeliveryError::StaleRoute)
+    }
+
+    pub fn resolve(
+        &self,
+        selected: Option<PeerId>,
+        address: &str,
+    ) -> Result<(PeerId, Arc<Session>, String), DeliveryError> {
+        let state = self.state();
+        self.ensure_running()?;
+        let mut routes = state.connected.iter().filter_map(|(&peer, link)| {
+            if selected.is_some_and(|expected| expected != peer) {
+                return None;
+            }
+            link.offers
+                .get(address)
+                .map(|grant| (peer, link.connection.clone(), grant.clone()))
+        });
+        let route = routes.next().ok_or(DeliveryError::NoRoute)?;
+        if routes.next().is_some() {
+            return Err(DeliveryError::Ambiguous);
+        }
+        drop(state);
+        Ok(route)
+    }
+}

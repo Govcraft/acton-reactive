@@ -36,6 +36,10 @@ pub struct ActonInner {
     /// Scheduler selected when the app launched. Placeholders have no owner.
     pub(crate) executor: Option<crate::runtime::Handle>,
 
+    /// Network listeners and their children share the runtime lifetime.
+    #[cfg(feature = "distributed")]
+    pub(crate) nodes: Arc<crate::distributed::Registry>,
+
     /// Handle to the central message broker actor.
     pub(crate) broker: BrokerRef,
 
@@ -79,6 +83,8 @@ impl Default for ActonInner {
     fn default() -> Self {
         Self {
             executor: None,
+            #[cfg(feature = "distributed")]
+            nodes: Arc::default(),
             broker: ActorHandle::default(),
             roots: Arc::new(DashMap::default()),
             cancellation_token: CancellationToken::new(),

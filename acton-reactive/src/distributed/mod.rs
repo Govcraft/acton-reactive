@@ -1,0 +1,23 @@
+//! Authenticated actor messaging between Acton runtimes.
+//!
+//! Each node admits an explicit set of certificate fingerprints. Exports
+//! narrow that set per address and register the allowed wire operations.
+//! Discovery exchanges authorized addresses on direct connections only.
+//! A disconnected call has an unknown outcome and is never replayed.
+
+mod error;
+mod export;
+mod identity;
+mod node;
+mod remote;
+mod session;
+mod wire;
+
+pub use crate::traits::RemoteRequest;
+pub use agent_uri::AgentUri;
+pub use error::DeliveryError;
+pub use export::{Export, RemoteMessage};
+pub use identity::{CertificateDer, Identity, PeerId, PrivateKeyDer, RootCertStore, ServerName};
+pub(crate) use node::Registry;
+pub use node::{Node, NodeConfig};
+pub use remote::RemoteActor;

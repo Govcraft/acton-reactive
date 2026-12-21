@@ -63,6 +63,8 @@ impl ActonApp {
 
         let mut runtime = ActorRuntime(ActonInner {
             executor: Some(crate::runtime::Handle::current()),
+            #[cfg(feature = "distributed")]
+            nodes: std::sync::Arc::default(),
             broker: ActorHandle::default(),
             roots: std::sync::Arc::new(DashMap::default()),
             cancellation_token: CancellationToken::new(),

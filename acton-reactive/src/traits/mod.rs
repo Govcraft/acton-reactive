@@ -42,7 +42,7 @@ pub use acton_message::ActonMessage;
 pub use acton_message_reply::ActonMessageReply;
 pub use actor_handle_interface::ActorHandleInterface;
 pub use broker::Broadcaster;
-#[cfg(feature = "ipc")]
+#[cfg(any(feature = "ipc", feature = "distributed"))]
 pub use remote_request::RemoteRequest;
 pub use request::Request;
 pub use subscribable::Subscribable;
@@ -59,8 +59,8 @@ mod actor_handle_interface;
 mod broker;
 /// Defines the [`RemoteRequest`] trait, which lets a request cross a process boundary.
 ///
-/// Gated with the transport it exists to serve: every type it names lives behind `ipc`.
-#[cfg(feature = "ipc")]
+/// Unix IPC and network peers use the same stable request name.
+#[cfg(any(feature = "ipc", feature = "distributed"))]
 mod remote_request;
 /// Defines the [`Request`] trait, which pairs a message with the reply it expects.
 mod request;

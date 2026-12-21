@@ -14,10 +14,7 @@
  * limitations under that License.
  */
 
-//! Declares which requests can cross a process boundary, enabling
-//! [`RemoteActorRef::ask`].
-//!
-//! [`RemoteActorRef::ask`]: crate::common::ipc::RemoteActorRef::ask
+//! Typed requests that cross a transport boundary.
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -38,39 +35,23 @@ use crate::traits::Request;
 /// than a call that appears to work and cannot. A message that only implements `Request` can
 /// be asked of a local handle and nowhere else, and the compiler says so at the call site.
 ///
-/// # The name is the contract
+/// # Stable wire names
 ///
-/// [`MESSAGE_TYPE`](Self::MESSAGE_TYPE) must match the name the **peer** registered this
-/// type under:
-///
-/// ```rust,ignore
-/// // In the server process:
-/// runtime.ipc_registry().register::<GetCount>("GetCount");
-/// ```
-///
-/// It is spelled out rather than derived from [`std::any::type_name`] because the two are
-/// not the same thing and cannot be kept the same by the compiler. `type_name` yields a
-/// path that changes when a type moves between modules, and the peer may be a different
-/// binary, a different version of this crate, or not written in Rust at all. A wire name is
-/// a protocol constant, so it is written down as one. A mismatch is reported as
-/// [`AskError::PeerRejected`](crate::common::AskError::PeerRejected) with the peer's
-/// `UNKNOWN_MESSAGE_TYPE` code, not silently ignored.
-///
-/// The reply type must be registered on the peer too. If it is not, the peer's listener
-/// still answers, with a diagnostic fallback payload rather than the real reply; that
-/// arrives as [`AskError::UnexpectedReply`](crate::common::AskError::UnexpectedReply)
-/// carrying the payload, which names the unregistered type.
+/// The sender and receiver agree on `MESSAGE_TYPE` independently of Rust
+/// module paths. For Unix IPC, register the request under this name and
+/// register its reply type too. For a network peer, expose this request
+/// on the intended actor. The typed export encodes the response directly.
 ///
 /// # Example
 ///
 /// ```rust
-/// # #[cfg(feature = "ipc")] {
+/// # #[cfg(any(feature = "ipc", feature = "distributed"))] {
 /// use acton_reactive::prelude::*;
 ///
-/// #[acton_message(ipc)]
+/// #[acton_message(wire)]
 /// struct GetCount;
 ///
-/// #[acton_message(ipc)]
+/// #[acton_message(wire)]
 /// struct Count {
 ///     value: usize,
 /// }
@@ -85,7 +66,7 @@ use crate::traits::Request;
 /// # }
 /// ```
 ///
-/// `#[acton_message(ipc)]` adds the `serde` derives; it does not register the type, which
+/// `#[acton_message(wire)]` adds the `serde` derives; it does not register the type, which
 /// stays an explicit step on whichever side receives the message.
 pub trait RemoteRequest: Request + Serialize
 where
@@ -93,8 +74,6 @@ where
 {
     /// The name this message is registered under on the peer.
     ///
-    /// Must equal the string passed to
-    /// [`IpcTypeRegistry::register`](crate::common::ipc::IpcTypeRegistry::register) in the
-    /// receiving process.
+    /// Both transports use this value for dispatch.
     const MESSAGE_TYPE: &'static str;
 }

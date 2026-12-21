@@ -657,6 +657,10 @@ impl ActorRuntime {
         use crate::runtime::time::timeout;
         use std::time::Duration;
 
+        // Stop remote admission before flushing messages and stopping actors.
+        #[cfg(feature = "distributed")]
+        self.0.nodes.shutdown().await;
+
         // Phase 0: Drain the broker before anything is told to stop.
         //
         // `broadcast` completes when the broker has the message, not when subscribers
