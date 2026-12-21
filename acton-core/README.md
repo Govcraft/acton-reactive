@@ -6,7 +6,7 @@ on Acton's standalone scheduler or an existing async runtime. The platform
 provides I/O. On bare metal the platform must also supply
 a `critical-section` implementation appropriate for the device.
 
-This is the portable API in the 11.0 workspace. It has a different API
+This is the portable API in the 11.1 workspace. It has a different API
 from the historical `acton-core` 5.x crate.
 
 ## Run an actor
@@ -120,6 +120,21 @@ In a managed application, enable the `portable` feature on
 `acton-reactive`. It exposes this API under `acton_reactive::portable`
 with `alloc` enabled. See the
 [managed actor integration test](../acton-reactive/tests/portable_tests.rs).
+
+## Call an actor on the board or a host
+
+Define a `Request` with a stable `routing::Rpc::NAME` and bounded
+`routing::Payload` codecs. Use `routing::ActorRef::local` for a mailbox
+and `bind_remote` for an authorized host operation. The calling code keeps
+using `ask`. Provide a `routing::Client` with an authenticated `Exchange`.
+The optional `secure-link` feature adds `link::datagram::Channel`.
+
+Use `storage::Journal` to checkpoint a controller and `routing::DurableRef`
+to queue commands. Both accept a `storage::Flash` driver with two
+independently erasable banks. `RamFlash` is a volatile test driver.
+An outbox needs a host that records each result by scope and sequence.
+Only acknowledge a saved reply after consuming it durably. See the
+[device guides](https://govcraft.github.io/acton-reactive/docs/distributed/device-links).
 
 ## Resolve an exported address
 

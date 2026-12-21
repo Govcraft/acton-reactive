@@ -49,8 +49,8 @@ Upgrading an application? See the [v10 to v11 migration guide](https://govcraft.
 for changes to the runtime, test harness and IPC.
 
 The [Acton skill](skills/acton-reactive/SKILL.md) ships in the crate under
-`skills/acton-reactive`. You can also [download the 11.0.0 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v11.0.0/acton-reactive-11.0.0.skill)
-from the GitHub release.
+`skills/acton-reactive`. Download the version matching your application
+from [GitHub releases](https://github.com/Govcraft/acton-reactive/releases).
 
 ## Choose a scheduler
 
@@ -71,6 +71,19 @@ Enable `ipc` for Unix domain sockets and `ipc-messagepack` for MessagePack.
 The `portable` feature exposes the [portable API](acton-reactive/tests/portable_tests.rs)
 to managed applications. The [addressing example](acton-core/examples/addressed/main.rs)
 maps a public agent URI and a local ERN to a live portable mailbox.
+
+## Call a host actor from a microcontroller
+
+In 11.1, a device can use `acton_core::routing::ActorRef` to ask the same
+question through a local mailbox or an authenticated gateway. The
+[ESP32 monitor](devices/monitor/README.md) moves a temperature check to
+the gateway when connected and keeps checking locally during an outage.
+Build the matching firmware and gateway together.
+
+For a mutation, save the command with `DurableRef` before sending it.
+An ordered actor can recover the committed reply even if both the gateway
+and the primary change. See the [device delivery test](acton-reactive/tests/device_durable_tests.rs)
+and [outbox guide](acton-docs-site/src/app/docs/distributed/transactions/page.md).
 
 ## Connect actors on different machines
 

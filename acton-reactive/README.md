@@ -46,6 +46,9 @@ shows typed requests, timers, supervision and shutdown in one application.
 - `fleet` adds distributed supervision, placement and native checkpoints.
   `wasm` also supports deploying and recovering a Wasm module.
 - `portable` exposes typed actors under `acton_reactive::portable`.
+  With `distributed`, `DeviceGateway` grants a device specific operations
+  by agent URI. With `ordered`, register durable delivery to recover
+  committed replies across primary and gateway changes.
 
 Managed actors require `std`. Use `acton-core` directly for `no_std`
 applications. Applications using Tokio-specific I/O can install

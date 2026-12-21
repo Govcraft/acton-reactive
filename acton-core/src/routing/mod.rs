@@ -1,9 +1,51 @@
 //! Typed, allocation-free requests to a local mailbox or an authorized gateway.
 //!
-//! A [`Rpc`] gives an operation a stable name and a pair of payload codecs.
+//! An [`Rpc`] gives an operation a stable name and a pair of payload codecs.
 //! Routing uses the existing [device frames](crate::link). Authenticate each
 //! direction before accepting a frame. A route or sequence is never a credential.
 //! Keep one client and one gateway per authenticated device session.
+//!
+//! The application chooses where to run a stateless temperature check.
+//! Both bindings use the same typed request. Drive the local inbox on the
+//! scheduler and provide an authenticated [`Exchange`] for the host.
+//!
+//! ```
+//! use acton_core::{
+//!     routing::{ActorRef, Client, Error, Exchange, Payload, Rpc},
+//!     ActorHandle, Call, ReplySlot, Request,
+//! };
+//!
+//! const URI: &str = "agent://lab.example/greenhouse/check_01h455vb4pex5vsknk084sn02q";
+//!
+//! struct Temperature(u8);
+//! impl Request for Temperature {
+//!     type Response = bool;
+//! }
+//! impl Rpc for Temperature {
+//!     const NAME: &'static str = "example.hot.v1";
+//! }
+//! impl Payload for Temperature {
+//!     fn encode(&self, out: &mut [u8]) -> Result<usize, Error> {
+//!         self.0.encode(out)
+//!     }
+//!     fn decode(bytes: &[u8]) -> Result<Self, Error> {
+//!         u8::decode(bytes).map(Self)
+//!     }
+//! }
+//!
+//! async fn check<'a, 's, T: Exchange>(
+//!     local: &'a ActorHandle<'a, Call<'s, Temperature>, 1>,
+//!     slot: &'s ReplySlot<bool>,
+//!     client: &'a Client<T, 64>,
+//! ) -> Result<(), Error> {
+//!     let mut alarm = ActorRef::local(local, slot);
+//!     let first = alarm.ask(Temperature(30)).await?;
+//!     alarm.bind_remote(client, URI)?;
+//!     let second = alarm.ask(Temperature(30)).await?;
+//!     assert_eq!(first, second);
+//!     Ok(())
+//! }
+//! ```
 
 mod client;
 mod durable;

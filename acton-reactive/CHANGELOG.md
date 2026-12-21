@@ -5,6 +5,26 @@ All notable changes to `acton-reactive` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A device can use one typed `ActorRef` to call a local mailbox or an
+  operation granted by `DeviceGateway`. Requests and replies larger than
+  one frame transfer in bounded fragments.
+- `acton-core` adds allocation-free checkpoints and outboxes over a
+  two-bank flash interface. `DurableRef` retains pending commands and
+  their replies until the caller acknowledges them.
+- Ordered actors can grant a device a consistent caller identity across
+  trusted gateways with `ReplicaConfig::allow_device`. A request retried
+  after a primary change can recover the committed reply.
+
+### Changed
+
+- The ESP32 monitor can evaluate its alarm on the board and on the gateway.
+  Upgrade the sample firmware and gateway together. The monitor reserves
+  alias 254 for readings and records where each check ran in the CSV.
+
 ## [11.0.0] - 2026-12-21
 
 [Upgrade from Acton 10](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide)
