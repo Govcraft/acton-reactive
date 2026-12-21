@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::{
     group::{Group, Replication},
     model::{Change, Intent, Model, MAX_CHANGE, SNAPSHOT_INTERVAL},
+    outbox::{self, Queue},
     shared::{bytes, digest},
     store::Start,
     DurableActor,
@@ -49,6 +50,8 @@ pub struct ReplicaStatus {
     pub prepared: u64,
     /// Highest committed command position, including compacted operations.
     pub committed: u64,
+    /// Committed messages still awaiting a replicated delivery confirmation.
+    pub pending_deliveries: usize,
     /// Position represented by the current snapshot.
     pub snapshot_through: u64,
     /// Digest covering the state and retained client replies.
@@ -148,7 +151,7 @@ impl<A: DurableActor> Machine<A> {
         replica
             .set_generation(replacement.unwrap_or(1))
             .map_err(corrupt)?;
-        let snapshot = Model::initial::<A>(group.scope, group.clients.len()).map_err(corrupt)?;
+        let snapshot = Model::initial::<A>(&group).map_err(corrupt)?;
         Ok((
             Self {
                 peers: vec![0; group.members.len()],
@@ -189,7 +192,7 @@ impl<A: DurableActor> Machine<A> {
         let base = image.snapshot.through;
         image
             .snapshot
-            .validate::<A>(group.scope, base, group.clients.len())
+            .validate::<A>(&group, base)
             .map_err(corrupt)?;
         let (mut replica, effects) = Replica::cold_start_committed(
             group.config,
@@ -238,9 +241,14 @@ impl<A: DurableActor> Machine<A> {
             generation: self.replica.generation(),
             prepared: self.replica.op_number(),
             committed: self.applied.through,
+            pending_deliveries: outbox::pending(&self.applied.queues),
             snapshot_through: self.snapshot.through,
             state_root: self.applied.root()?,
         })
+    }
+
+    pub fn queues(&self) -> &[Queue] {
+        &self.applied.queues
     }
 
     pub fn cached(&self, intent: &Intent) -> Result<Option<Value>, DeliveryError> {
@@ -271,7 +279,7 @@ impl<A: DurableActor> Machine<A> {
                 Err(DeliveryError::Busy)
             };
         }
-        let op = self.applied.propose::<A>(intent)?;
+        let op = self.applied.propose::<A>(&self.group, intent)?;
         self.replica
             .propose(op)
             .map_err(|_| DeliveryError::Unavailable)
@@ -348,7 +356,7 @@ impl<A: DurableActor> Machine<A> {
                 Effect::InstallSnapshot { snapshot, boundary } => {
                     let incoming: Model =
                         serde_json::from_slice(&snapshot).map_err(|_| DeliveryError::Protocol)?;
-                    incoming.validate::<A>(self.group.scope, boundary, self.group.clients.len())?;
+                    incoming.validate::<A>(&self.group, boundary)?;
                     if boundary < self.applied.through {
                         return Err(DeliveryError::Protocol);
                     }
@@ -394,7 +402,7 @@ impl<A: DurableActor> Machine<A> {
                 return Err(DeliveryError::Protocol);
             }
             // Validate speculative entries before releasing PrepareOk.
-            predicted = predicted.replay::<A>(change)?;
+            predicted = predicted.replay::<A>(&self.group, change)?;
             if *number <= self.replica.commit_number() {
                 self.applied = predicted.clone();
             }

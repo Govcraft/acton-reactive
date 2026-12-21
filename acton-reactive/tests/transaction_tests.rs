@@ -1,0 +1,190 @@
+//! Sender commitments and receiver receipts must survive different failures.
+#![cfg(all(unix, feature = "ordered"))]
+
+#[path = "support/mesh.rs"]
+mod mesh;
+#[path = "../examples/support/peers.rs"]
+mod peers;
+
+use acton_reactive::{
+    distributed::{AgentUri, DeliveryError, RemoteRequest},
+    durable::{DurableActor, DurableRequest, Outbox, RecordedInput, ReplicaConfig, ReplicaHandle},
+    prelude::*,
+};
+use acton_test::prelude::acton_test;
+use mesh::Mesh;
+use serde::{Deserialize, Serialize};
+use std::{path::Path, time::Duration};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn address(path: &str) -> AgentUri {
+    AgentUri::parse(&format!(
+        "agent://lab.example/{path}/book_01h455vb4pex5vsknk084sn02q"
+    ))
+    .unwrap()
+}
+
+#[acton_message(wire)]
+enum Entry {
+    Add(u64),
+    Inspect,
+    Invalid,
+}
+
+impl Request for Entry {
+    type Response = (u64, u64);
+}
+impl RemoteRequest for Entry {
+    const MESSAGE_TYPE: &'static str = "example.ledger.v1";
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Accounts {
+    total: u64,
+    tick: u64,
+}
+
+impl DurableActor for Accounts {
+    const SCHEMA: &'static str = "accounts.v1";
+    type Command = Entry;
+    type Reply = (u64, u64);
+    fn apply(&mut self, command: Entry, input: RecordedInput) -> Self::Reply {
+        if let Entry::Add(amount) = command {
+            self.total += amount;
+            self.tick = input.tick;
+        }
+        (self.total, self.tick)
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Orders(Accounts);
+
+impl DurableActor for Orders {
+    const SCHEMA: &'static str = "orders.v1";
+    type Command = Entry;
+    type Reply = (u64, u64);
+    fn apply(&mut self, command: Entry, input: RecordedInput) -> Self::Reply {
+        if matches!(command, Entry::Invalid) {
+            self.0.total += 9000;
+        }
+        self.0.apply(command, input)
+    }
+    fn emit(
+        &self,
+        command: &Entry,
+        input: RecordedInput,
+        _reply: &Self::Reply,
+        outbox: &mut Outbox<'_>,
+    ) -> Result<(), DeliveryError> {
+        match command {
+            Entry::Add(_) => outbox.send::<Accounts>("ledger", command, input),
+            Entry::Invalid => {
+                outbox.send::<Accounts>("ledger", &Entry::Add(999), input)?;
+                outbox.send::<Accounts>("missing", &Entry::Add(1), input)
+            }
+            Entry::Inspect => Ok(()),
+        }
+    }
+}
+
+const fn order(sequence: u64, n: u64) -> DurableRequest<Entry> {
+    DurableRequest::new(sequence, Entry::Add(n)).with_input(RecordedInput {
+        tick: sequence * 100,
+        seed: 17,
+    })
+}
+
+fn config(mesh: &Mesh, path: &Path, index: usize, key: &str) -> ReplicaConfig {
+    ReplicaConfig::new(address(key), mesh.ids, path.join(format!("{key}-{index}")))
+        .allow(mesh.caller.id())
+        .with_pulse(Duration::from_millis(30))
+}
+
+async fn senders(
+    mesh: &Mesh,
+    path: &Path,
+    resume: bool,
+) -> anyhow::Result<Vec<ReplicaHandle<Orders>>> {
+    let mut group = Vec::new();
+    for (i, node) in mesh.voters.iter().enumerate() {
+        let settings = config(mesh, path, i, "orders").send_to::<Accounts>(
+            "ledger",
+            &address("ledger"),
+            mesh.ids,
+        )?;
+        group.push(if resume {
+            node.resume_replica(settings).await?
+        } else {
+            node.create_replica(settings).await?
+        });
+    }
+    Ok(group)
+}
+
+async fn receivers(mesh: &Mesh, path: &Path) -> anyhow::Result<Vec<ReplicaHandle<Accounts>>> {
+    let mut group = Vec::new();
+    for (i, node) in mesh.voters.iter().enumerate() {
+        let settings =
+            config(mesh, path, i, "ledger").receive_from::<Orders>(&address("orders"), mesh.ids)?;
+        group.push(node.create_replica(settings).await?);
+    }
+    Ok(group)
+}
+
+#[acton_test]
+async fn state_receipt_and_outputs_recover_together_after_compaction() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = ActonApp::launch_async().await;
+    let mesh = Mesh::start(&app)?;
+    let group = senders(&mesh, dir.path(), false).await?;
+    let orders = mesh
+        .caller
+        .durable_actor::<Orders>(&address("orders"), mesh.ids)?;
+    assert_eq!(
+        orders
+            .ask(DurableRequest::new(1, Entry::Invalid), WAIT)
+            .await,
+        Err(DeliveryError::Denied)
+    );
+    for n in 1..=9 {
+        let expected = (n * (n + 1) / 2, n * 100);
+        assert_eq!(orders.ask(order(n, n), WAIT).await?, expected);
+        assert_eq!(orders.ask(order(n, n), WAIT).await?, expected);
+    }
+    for member in &group {
+        member
+            .wait_for(WAIT, |s| {
+                s.pending_deliveries == 9 && s.snapshot_through == 8
+            })
+            .await?;
+    }
+    for member in group {
+        member.shutdown().await;
+    }
+    let resumed = senders(&mesh, dir.path(), true).await?;
+    let _receivers = receivers(&mesh, dir.path()).await?;
+    for member in &resumed {
+        member
+            .wait_for(WAIT, |s| s.pending_deliveries == 0 && s.committed == 18)
+            .await?;
+    }
+    let ledger = mesh
+        .caller
+        .durable_actor::<Accounts>(&address("ledger"), mesh.ids)?;
+    assert_eq!(
+        ledger
+            .ask(DurableRequest::new(1, Entry::Inspect), WAIT)
+            .await?,
+        (45, 900)
+    );
+    assert_eq!(orders.ask(order(9, 9), WAIT).await?, (45, 900));
+    assert_eq!(
+        ledger
+            .ask(DurableRequest::new(2, Entry::Inspect), WAIT)
+            .await?,
+        (45, 900)
+    );
+    app.shutdown_all().await
+}

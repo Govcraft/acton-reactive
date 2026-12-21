@@ -1,5 +1,7 @@
 //! Local ownership and authenticated replication for a registered actor.
 
+mod relay;
+
 use std::{
     collections::BTreeMap, io, marker::PhantomData, panic::AssertUnwindSafe, sync::Arc,
     time::Duration,
@@ -14,6 +16,7 @@ use super::{
     group::{Group, Replication},
     machine::{Batch, Machine},
     model::Intent,
+    outbox::Delivery,
     shared::{invalid, rejected, Lease},
     store::Start,
     store::Store,
@@ -145,12 +148,15 @@ async fn submit<A: DurableActor>(
     caller: usize,
     request: DurableRequest<A::Command>,
 ) -> Result<A::Reply, DeliveryError> {
-    let intent = Intent::new(caller, &request)?;
+    let value = propose(tx, Intent::new(caller, &request)?).await?;
+    serde_json::from_value(value).map_err(|_| DeliveryError::UnexpectedReply)
+}
+
+async fn propose(tx: &mpsc::Sender<Submission>, intent: Intent) -> Result<Value, DeliveryError> {
     let (reply, answer) = oneshot::channel();
     tx.try_send(Submission { intent, reply })
         .map_err(|error| rejected(&error))?;
-    let value = answer.await.map_err(|_| DeliveryError::Unavailable)??;
-    serde_json::from_value(value).map_err(|_| DeliveryError::UnexpectedReply)
+    answer.await.map_err(|_| DeliveryError::Unavailable)?
 }
 
 type PeerInput = (ReplicaId, Replication);
@@ -189,6 +195,24 @@ fn client_export<A: DurableActor>(
     for &peer in &group.clients {
         export = export.allow(peer);
     }
+    if !group.routes.incoming.is_empty() {
+        for source in group.routes.incoming.values() {
+            for &peer in &source.members {
+                export = export.allow(peer);
+            }
+        }
+        let group = group.clone();
+        let submissions = submissions.clone();
+        export = export.forward::<Delivery, _, _>(move |peer, packet| {
+            let tx = submissions.clone();
+            let group = group.clone();
+            async move {
+                let caller = group.delivery_caller(peer, &packet)?;
+                let intent = Intent::new(caller, &packet.request)?;
+                propose(&tx, intent).await.map(drop)
+            }
+        })?;
+    }
     let group = group.clone();
     export.forward::<DurableRequest<A::Command>, _, _>(move |peer, request| {
         let group = group.clone();
@@ -212,7 +236,9 @@ async fn start<A: DurableActor>(
         .members
         .iter()
         .chain(&group.clients)
-        .any(|&id| id != node.id() && !node.trusts(id))
+        .copied()
+        .chain(group.routes.peers())
+        .any(|id| id != node.id() && !node.trusts(id))
     {
         return Err(invalid("replica voters and clients must be trusted peers"));
     }
@@ -235,7 +261,9 @@ async fn start<A: DurableActor>(
         .publish(peer_export::<A>(node, &group, inbound).map_err(invalid)?)
         .map_err(invalid)?;
     let stop = node.service_token();
+    let (publisher, relays) = relay::prepare(node, &group, &submissions)?;
     let mut worker = Worker {
+        publisher,
         node: node.clone(),
         machine,
         store,
@@ -260,7 +288,7 @@ async fn start<A: DurableActor>(
         let _control = control;
         futures_util::select_biased! {
             result = worker.run(peer_rx, user_rx).fuse() => result,
-            _ = join_all(links).fuse() => Err(io::Error::other("all replica links stopped")),
+            _ = futures_util::future::join(join_all(links),join_all(relays.into_iter().map(relay::Relay::run))).fuse() => Err(io::Error::other("all replica links stopped")),
         }
     };
     node.start_service(async move {
@@ -305,6 +333,7 @@ async fn forward(remote: RemoteActor, mut packets: mpsc::Receiver<Replication>) 
 }
 
 struct Worker<A> {
+    publisher: relay::Publisher,
     node: Node,
     machine: Machine<A>,
     store: Store,
@@ -401,6 +430,8 @@ impl<A: DurableActor> Worker<A> {
         } else {
             self.public.hide()?;
         }
+        self.publisher
+            .update(self.machine.primary(), self.machine.queues());
         let status = self.machine.status()?;
         if *self.progress.borrow() != status {
             self.progress.send_replace(status);

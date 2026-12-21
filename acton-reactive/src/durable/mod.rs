@@ -22,6 +22,10 @@ mod machine;
 #[cfg(feature = "ordered")]
 mod model;
 #[cfg(feature = "ordered")]
+mod outbox;
+#[cfg(feature = "ordered")]
+pub use outbox::Outbox;
+#[cfg(feature = "ordered")]
 mod service;
 #[cfg(all(test, feature = "ordered"))]
 mod simulation;

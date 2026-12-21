@@ -4,8 +4,9 @@ use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+use super::{outbox::Routes, Outbox};
 use crate::{
-    distributed::{AgentUri, PeerId, RemoteRequest},
+    distributed::{AgentUri, DeliveryError, PeerId, RemoteRequest},
     prelude::{ActonMessage, Request},
 };
 
@@ -38,6 +39,22 @@ pub trait DurableActor: Default + Serialize + DeserializeOwned + Send + 'static 
     type Reply: ActonMessage + Clone + Serialize + DeserializeOwned;
     /// Apply a command using only the current state and recorded inputs.
     fn apply(&mut self, command: Self::Command, input: RecordedInput) -> Self::Reply;
+
+    /// Stage outgoing commands using the resulting state and reply.
+    ///
+    /// This hook runs during speculation and replay. Keep it deterministic
+    /// and free of I/O. Failure rejects the input, state and all staged sends.
+    /// A committed reply means the outgoing messages are durable. Their
+    /// destinations may still be disconnected.
+    fn emit(
+        &self,
+        _command: &Self::Command,
+        _input: RecordedInput,
+        _reply: &Self::Reply,
+        _outbox: &mut Outbox<'_>,
+    ) -> Result<(), DeliveryError> {
+        Ok(())
+    }
 }
 
 /// One operation in an authenticated caller's per-actor sequence.
@@ -103,6 +120,7 @@ pub struct ReplicaConfig {
     pub path: PathBuf,
     /// Duration of a logical protocol pulse, using the node clock.
     pub pulse: Duration,
+    pub(super) routes: Routes,
 }
 
 impl ReplicaConfig {
@@ -119,6 +137,7 @@ impl ReplicaConfig {
             clients: BTreeSet::new(),
             path: path.into(),
             pulse: Duration::from_millis(50),
+            routes: Routes::default(),
         }
     }
 

@@ -274,7 +274,13 @@ fn replay(seed: u64) -> (StateRoot, StateRoot) {
     lab.converge(21);
     lab.submit(&request);
     lab.converge(22);
-    let expected = request.request.sequence ^ request.request.input.tick.rotate_left(7) ^ seed;
+    let Intent::Apply {
+        request: recorded, ..
+    } = &request
+    else {
+        panic!("expected a command")
+    };
+    let expected = recorded.sequence ^ recorded.input.tick.rotate_left(7) ^ seed;
     for node in &lab.nodes {
         assert_eq!(node.cached(&request).unwrap(), Some(expected.into()));
     }

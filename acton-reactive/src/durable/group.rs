@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     model::{Change, Model, MAX_CHANGE, MAX_SNAPSHOT, SNAPSHOT_INTERVAL},
+    outbox::{Delivery, Routes},
     shared::{bytes, digest, endpoint, invalid},
     DurableActor, ReplicaConfig,
 };
@@ -23,6 +24,7 @@ pub(super) struct Group {
     pub target: StateRoot,
     pub members: Vec<PeerId>,
     pub clients: Vec<PeerId>,
+    pub routes: Routes,
     pub local: ReplicaId,
     pub config: ClusterConfig,
     pub pulse: Duration,
@@ -34,9 +36,11 @@ impl Group {
         let mut members = settings.members.clone();
         let (config, target) = placement::<A>(address, &mut members)?;
         let clients = settings.clients.iter().copied().collect::<Vec<_>>();
-        if clients.is_empty() || clients.len() > 128 {
+        let routes = settings.routes.clone();
+        let callers = clients.len() + routes.incoming.len();
+        if !(1..=128).contains(&callers) {
             return Err(invalid(
-                "an ordered actor needs 1 to 128 authorized clients",
+                "an ordered actor needs 1 to 128 authorized callers",
             ));
         }
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&settings.pulse) {
@@ -56,6 +60,11 @@ impl Group {
             ))
             .map_err(invalid)?,
         );
+        let scope = if routes.incoming.is_empty() && routes.outgoing.is_empty() {
+            scope
+        } else {
+            digest(&bytes(&("acton.transactions.v1", scope, &routes)).map_err(invalid)?)
+        };
         let endpoint = endpoint("ordered", address, scope)?;
         Ok(Self {
             address: address.clone(),
@@ -64,6 +73,7 @@ impl Group {
             target,
             members,
             clients,
+            routes,
             local,
             config,
             pulse: settings.pulse,
@@ -72,6 +82,17 @@ impl Group {
 
     pub fn peer(&self, member: ReplicaId) -> PeerId {
         self.members[usize::from(member.0)]
+    }
+
+    pub fn caller_count(&self) -> usize {
+        self.clients.len() + self.routes.incoming.len()
+    }
+
+    pub fn delivery_caller(&self, peer: PeerId, packet: &Delivery) -> Result<usize, DeliveryError> {
+        if packet.destination != self.target || packet.request.target.is_some() {
+            return Err(DeliveryError::Denied);
+        }
+        Ok(self.clients.len() + self.routes.source(peer, packet.source)?)
     }
 
     pub fn caller(&self, peer: PeerId) -> Result<usize, DeliveryError> {
@@ -94,7 +115,7 @@ impl Group {
             return Err(DeliveryError::Protocol);
         }
         let check = |change: &Change| {
-            if change.intent.caller >= self.clients.len() || bytes(change)?.len() > MAX_CHANGE {
+            if !change.intent.valid(self) || bytes(change)?.len() > MAX_CHANGE {
                 return Err(DeliveryError::Protocol);
             }
             Ok(())
@@ -125,7 +146,7 @@ impl Group {
                 }
                 let model: Model =
                     serde_json::from_slice(snapshot).map_err(|_| DeliveryError::Protocol)?;
-                model.validate::<A>(self.scope, *boundary, self.clients.len())?;
+                model.validate::<A>(self, *boundary)?;
                 log(log_suffix)?;
             }
             Message::StartView { log: suffix, .. }
@@ -154,7 +175,10 @@ pub(super) fn placement<A: DurableActor>(
     if members.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(invalid("duplicate voting identity"));
     }
-    if !valid_name(A::SCHEMA) || !valid_name(A::Command::MESSAGE_TYPE) {
+    if !valid_name(A::SCHEMA)
+        || !valid_name(A::Command::MESSAGE_TYPE)
+        || A::Command::MESSAGE_TYPE == Delivery::MESSAGE_TYPE
+    {
         return Err(invalid("invalid actor schema or command name"));
     }
     let canonical = address.canonical();
