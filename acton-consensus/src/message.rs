@@ -117,8 +117,14 @@ impl<O> Message<O> {
         }
     }
 
-    // Check positions before a packet can raise its sender's generation.
-    pub(crate) fn valid_from(&self, from: ReplicaId, config: &ClusterConfig) -> bool {
+    /// Check membership, sender role and position consistency before admission.
+    ///
+    /// The host must authenticate the sender and verify snapshot bytes separately.
+    #[must_use]
+    pub fn valid_from(&self, from: ReplicaId, config: &ClusterConfig) -> bool {
+        if !config.is_member(from) {
+            return false;
+        }
         let primary = |view| config.primary_for(view) == from;
         match self {
             Self::Prepare {
