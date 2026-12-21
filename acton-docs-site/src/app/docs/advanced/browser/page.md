@@ -117,6 +117,12 @@ schedule the next call from `Runtime::on_wake`.
 | `ipc`, `distributed`, `ordered`, `crdt`, `fleet` and `wasm` need sockets and do not build. | Bridge to a native node from JavaScript. |
 | Browsers clamp nested `setTimeout` calls to about 4 ms. | Expect a busy runtime to run in 8 ms slices with short gaps. |
 
+## Watch a system run
+
+The repository holds a demo page in which every light is a supervised
+actor. Run `make fireflies` in a checkout and open the address it prints.
+Clicking a firefly stops its actor and its supervisor starts a new one.
+
 ## Test in Node
 
 `wasm-pack` installs a test runner that matches the `wasm-bindgen`
