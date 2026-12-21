@@ -260,6 +260,109 @@ impl Runtime {
     }
 }
 
+/// The most task polls one [`Runtime::turn`] makes before it hands control
+/// back, so a task that always has more to do cannot hold the host.
+const TURN_BUDGET: usize = 256;
+
+type Hook = Arc<dyn Fn() + Send + Sync>;
+
+impl Runtime {
+    /// Runs the tasks that are ready, without ever waiting.
+    ///
+    /// Use this when a host event loop owns the thread and must not be
+    /// blocked, such as a browser. The return value says when the host
+    /// should call again:
+    ///
+    /// * `Some(Duration::ZERO)`: more tasks are ready. Call again as soon as
+    ///   the host has had a chance to run its own work.
+    /// * `Some(delay)`: nothing is ready. A timer needs a turn after `delay`.
+    /// * `None`: nothing is ready and no timer needs a turn. The callback
+    ///   installed with [`Self::on_wake`] reports the next reason to call.
+    ///
+    /// On a target without threads a turn also fires the timers that are
+    /// due, for every runtime in the process. Elsewhere the timer thread
+    /// does that and wakes the tasks, so a delay is never returned. A
+    /// runtime with worker threads polls its own tasks and always returns
+    /// `None`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from inside an Acton runtime, or while another
+    /// thread is driving this one.
+    pub fn turn(&self) -> Option<Duration> {
+        assert!(
+            Handle::try_current().is_none(),
+            "cannot take a turn inside an Acton runtime"
+        );
+        if !self.threads.is_empty() {
+            return None;
+        }
+        let _scope = self.handle.enter();
+        let _guard = self.context.as_ref().map(|c| c.enter());
+        let pool = &self.handle.0;
+        let driver = pool.register_driver();
+        let mut budget = TURN_BUDGET;
+        let wait = loop {
+            while budget > 0 && pool.tick() {
+                budget -= 1;
+            }
+            if budget == 0 {
+                // Timers were not checked. Ask for another turn.
+                break Some(Duration::ZERO);
+            }
+            if THREADS {
+                break None;
+            }
+            match time::fire_due() {
+                time::Alarms::Fired => {}
+                time::Alarms::Wait(delay) => break Some(delay),
+                time::Alarms::Idle => break None,
+            }
+        };
+        if driver.finish() {
+            Some(Duration::ZERO)
+        } else {
+            wait
+        }
+    }
+
+    /// Installs the callback that asks the host for a [`Self::turn`].
+    ///
+    /// It runs when a task becomes ready while nothing is driving this
+    /// runtime, for example because a callback outside any turn sent a
+    /// message or spawned a task. It runs at most once until the next turn
+    /// begins, and never during a turn, because a turn reports remaining
+    /// work through its return value. On a target without threads it also
+    /// runs when a timer is armed outside a turn and is due before the
+    /// delay the last turn returned.
+    ///
+    /// The callback may run on any thread that wakes a task. It must only
+    /// schedule the turn. Calling [`Self::turn`] from inside it would
+    /// re-enter the code that woke the task. A later call replaces the
+    /// callback. A runtime with worker threads never calls it.
+    pub fn on_wake(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let hook: Hook = Arc::new(hook);
+        if !THREADS {
+            time::set_host(Arc::clone(&hook));
+        }
+        self.handle.0.set_hook(hook);
+    }
+}
+
+/// Takes one [`Runtime::turn`] of the process-wide runtime.
+///
+/// That runtime has worker threads wherever the target can start them, and
+/// then this returns `None` at once. It is meant for a target without
+/// threads, where a host event loop drives [`spawn`]ed tasks and timers.
+pub fn turn() -> Option<Duration> {
+    DEFAULT.turn()
+}
+
+/// Installs the [`Runtime::on_wake`] callback of the process-wide runtime.
+pub fn on_wake(hook: impl Fn() + Send + Sync + 'static) {
+    DEFAULT.on_wake(hook);
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.handle.0.stop();

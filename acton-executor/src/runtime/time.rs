@@ -25,6 +25,9 @@ struct Deadlines {
     // A cancelled timeout need not wake the clock. Even after its waker
     // is removed the thread will recheck the queue by this instant.
     sleeping_until: Option<Instant>,
+    // Stands in for the timer thread on a target that has none. It asks
+    // the host for a turn when an alarm must fire sooner than expected.
+    host: Option<super::Hook>,
 }
 
 #[derive(Default)]
@@ -56,10 +59,47 @@ impl Deadlines {
         due
     }
 
-    /// Returns how long the first remaining alarm is from `now`.
-    fn next_delay(&self, now: Instant) -> Option<Duration> {
-        let (&Alarm(deadline, _), _) = self.pending.first_key_value()?;
-        Some(deadline.saturating_duration_since(now))
+    /// Returns how long the first remaining alarm is from `now`, and
+    /// records that whoever fires alarms will be back by then.
+    fn next_delay(&mut self, now: Instant) -> Option<Duration> {
+        self.sleeping_until = self.pending.first_key_value().map(|(alarm, _)| alarm.0);
+        Some(self.sleeping_until?.saturating_duration_since(now))
+    }
+
+    /// Stores a waker under the alarm's key, creating the key on first use.
+    /// Also returns the waker it replaced and whether the alarm is now
+    /// due before the sleeper expects to look again.
+    fn arm(
+        &mut self,
+        deadline: Instant,
+        alarm: &mut Option<Alarm>,
+        wake: Waker,
+    ) -> (Option<Waker>, bool) {
+        let key = *alarm.get_or_insert_with(|| {
+            let index = self.next;
+            self.next = index
+                .checked_add(1)
+                .unwrap_or_else(|| panic!("timer IDs exhausted"));
+            Alarm(deadline, index)
+        });
+        let previous = self.pending.insert(key, wake);
+        // A stream of completed requests usually arms a later timeout
+        // on every turn. Only interrupt the sleeper for an earlier one.
+        let interrupt = previous.is_none()
+            && self.sleeping_until.is_none_or(|until| deadline < until)
+            && self
+                .pending
+                .first_key_value()
+                .is_some_and(|(&first, _)| first == key);
+        (previous, interrupt)
+    }
+
+    /// Returns the host to call for an alarm that interrupts it. One call
+    /// covers every later alarm, until the host has looked at the queue.
+    fn summon(&mut self, deadline: Instant) -> Option<super::Hook> {
+        let host = self.host.clone()?;
+        self.sleeping_until = Some(deadline);
+        Some(host)
     }
 }
 
@@ -95,16 +135,35 @@ pub(super) fn fire_due() -> Alarms {
     Alarms::Fired
 }
 
+/// Names the host callback for alarms armed while no driver is running.
+pub(super) fn set_host(host: super::Hook) {
+    CLOCK
+        .deadlines
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .host = Some(host);
+}
+
+/// Whether the only thread may wait. A module hosted by an event loop,
+/// such as a browser page, must return to its host instead.
+const MAY_SLEEP: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
 /// Sleeps the driving thread until an alarm fires.
 ///
 /// # Panics
 ///
 /// Panics if no alarm is armed. The caller has no ready task, and with
-/// no other thread nothing else could ever wake it.
+/// no other thread nothing else could ever wake it. Also panics where the
+/// thread must not wait at all.
 pub(super) fn sleep_until_alarm() {
     loop {
         match fire_due() {
             Alarms::Fired => return,
+            Alarms::Wait(_) | Alarms::Idle if !MAY_SLEEP => panic!(
+                "block_on would have to wait, and this target must not block its only thread: \
+                 spawn the future and let the host drive the runtime with `turn`, \
+                 as the acton-web crate does"
+            ),
             Alarms::Wait(remaining) => thread::sleep(remaining),
             Alarms::Idle => panic!(
                 "this runtime has no ready task and no armed timer, \
@@ -158,25 +217,17 @@ impl Clock {
             .deadlines
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let key = *alarm.get_or_insert_with(|| {
-            let index = queue.next;
-            queue.next = index
-                .checked_add(1)
-                .unwrap_or_else(|| panic!("timer IDs exhausted"));
-            Alarm(deadline, index)
-        });
-        let previous = queue.pending.insert(key, wake);
-        // A stream of completed requests usually arms a later timeout
-        // on every turn. Only interrupt the sleeping thread for an earlier one.
-        let interrupt = previous.is_none()
-            && queue.sleeping_until.is_none_or(|until| deadline < until)
-            && queue
-                .pending
-                .first_key_value()
-                .is_some_and(|(&first, _)| first == key);
+        let (previous, interrupt) = queue.arm(deadline, alarm, wake);
+        // A driver that is taking a turn reads the queue before it returns.
+        // Only a host that is away needs to be called back.
+        let away = interrupt && !super::THREADS && super::Handle::try_current().is_none();
+        let host = if away { queue.summon(deadline) } else { None };
         drop(queue);
         if interrupt {
             self.changed.notify_one();
+        }
+        if let Some(host) = host {
+            host();
         }
         drop(previous);
     }
@@ -394,6 +445,60 @@ mod tests {
             wake.wake();
         }
         assert_eq!(woken(&counts), [0, 1, 1, 1]);
+    }
+
+    #[test]
+    fn only_an_alarm_due_before_the_sleeper_returns_interrupts_it() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut queue = Deadlines::default();
+        let arm = |queue: &mut Deadlines, millis, slot: &mut Option<Alarm>| {
+            queue.arm(at(millis), slot, Waker::noop().clone()).1
+        };
+
+        // Nobody has looked at an empty queue, so the first alarm interrupts.
+        let mut first = None;
+        assert!(arm(&mut queue, 50, &mut first));
+        assert_eq!(queue.next_delay(start), Some(Duration::from_millis(50)));
+
+        // The sleeper returns at 50 ms. Later and equal deadlines can wait.
+        let (mut later, mut equal, mut earlier) = (None, None, None);
+        assert!(!arm(&mut queue, 80, &mut later));
+        assert!(!arm(&mut queue, 50, &mut equal));
+        assert!(arm(&mut queue, 20, &mut earlier));
+        // Polling the same timer again replaces its waker and stays quiet.
+        assert!(!arm(&mut queue, 20, &mut earlier));
+        assert_eq!(queue.pending.len(), 4);
+
+        // An alarm behind an earlier one cannot be the next to fire.
+        let mut behind = None;
+        queue.sleeping_until = None;
+        assert!(!arm(&mut queue, 30, &mut behind));
+    }
+
+    #[test]
+    fn one_call_to_the_host_covers_later_alarms_until_it_looks_again() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut queue = Deadlines::default();
+        assert!(queue.summon(at(10)).is_none());
+        assert_eq!(queue.sleeping_until, None);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        queue.host = Some(Arc::new(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }));
+        let mut slots = [None, None, None];
+        for (slot, millis) in slots.iter_mut().zip([40, 60, 10]) {
+            let (_, interrupt) = queue.arm(at(millis), slot, Waker::noop().clone());
+            if interrupt {
+                queue.summon(at(millis)).expect("a host is installed")();
+            }
+        }
+        // 40 ms and 10 ms each beat what the host expected. 60 ms did not.
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(queue.sleeping_until, Some(at(10)));
     }
 
     #[test]
