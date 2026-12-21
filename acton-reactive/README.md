@@ -1,36 +1,45 @@
 # Acton Reactive
 
-`acton-reactive` is the main crate of the [Acton Reactive Application Framework](https://github.com/Govcraft/acton-reactive), designed for building reactive, event-driven, and asynchronous systems in Rust.
-
-## Key Features
-
-- **Actor-Based Architecture**: Build systems using actors (actors) that communicate via message passing.
-- **Async First**: Built on top of Tokio for highly concurrent and efficient applications.
-- **Type-Safe Lifecycle**: Type-state pattern ensures actors follow proper lifecycle transitions.
-- **Pub/Sub Messaging**: Built-in broker for topic-based message distribution.
-- **Supervision**: Hierarchical actor supervision for fault-tolerant systems.
-
-## Quick Start
+Acton 11 runs managed actors and ordinary Rust futures on its own scheduler.
+The prelude provides `#[acton_main]`, `runtime`, actor types and message macros.
 
 ```rust
 use acton_reactive::prelude::*;
 
-#[acton_message]
-struct Greeting {
-    name: String,
-}
-
 #[acton_actor]
-#[derive(Default)]
-struct Greeter {
-    greetings: usize,
+struct Counter { count: u32 }
+
+#[acton_message]
+struct Increment;
+
+#[acton_main]
+async fn main() {
+    let mut app = ActonApp::launch_async().await;
+    let mut actor = app.new_actor::<Counter>();
+    actor.mutate_on_sync::<Increment>(|actor, _| actor.model.count += 1);
+    let handle = actor.start().await;
+    handle.send(Increment).await;
+    app.shutdown_all().await.unwrap();
 }
 ```
 
-## Documentation
+The default pool uses the available parallelism. Use
+`#[acton_main(flavor = "current_thread")]` for a single driver or
+`#[acton_main(worker_threads = 4)]` to choose a pool size.
+The [supervised thermometer](https://github.com/Govcraft/acton-reactive/blob/main/acton-reactive/examples/standalone_managed/main.rs)
+shows typed requests, timers, supervision and shutdown in one application.
 
-For more details on how the Acton framework works and examples of how to build reactive applications, refer to the [Acton Reactive documentation](https://github.com/Govcraft/acton-reactive/blob/main/README.md).
+## Features
 
-## License
+- `catch-handler-panics` isolates panicking handlers by default.
+- `ipc` adds Unix socket messaging, subscriptions and streaming.
+  `ipc-messagepack` also enables MessagePack.
+- `portable` exposes typed actors under `acton_reactive::portable`.
 
-This project is licensed under both the MIT and Apache-2.0 licenses. See the `LICENSE-MIT` and `LICENSE-APACHE` files for details.
+Managed actors require `std`. Use `acton-core` directly for `no_std`
+applications. Applications using Tokio-specific I/O can install
+`acton_tokio::TokioContext` on an Acton runtime builder. See the
+[architecture and release checks](https://github.com/Govcraft/acton-reactive/blob/main/acton-executor/ARCHITECTURE.md)
+for storage, scheduler and integration choices.
+
+Licensed under Apache-2.0 or MIT.

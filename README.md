@@ -4,13 +4,15 @@
 [![Documentation](https://img.shields.io/badge/docs.rs-acton--reactive-blue)](https://docs.rs/acton-reactive)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue)](LICENSE-MIT)
 
-**Concurrent Rust made simple.** Build fast, responsive applications using actors—independent workers that manage their own state and communicate through messages.
+Acton runs actors and ordinary Rust futures on its own scheduler. Give an
+actor a message handler and send work through a handle. Each actor owns
+its state and can supervise other actors.
 
 ```rust
 use acton_reactive::prelude::*;
 
 #[acton_actor]
-struct Counter { count: i32 }
+struct Counter { count: u32 }
 
 #[acton_message]
 struct Increment;
@@ -19,90 +21,66 @@ struct Increment;
 async fn main() {
     let mut app = ActonApp::launch_async().await;
     let mut counter = app.new_actor::<Counter>();
-
-    counter.mutate_on::<Increment>(|actor, _| {
+    counter.mutate_on_sync::<Increment>(|actor, _| {
         actor.model.count += 1;
         println!("Count: {}", actor.model.count);
-        Reply::ready()
     });
-
     let handle = counter.start().await;
     handle.send(Increment).await;
-
     app.shutdown_all().await.unwrap();
 }
 ```
 
-No locks. No shared state. No data races.
+## Try Acton 11
 
----
-
-## Why Actors?
-
-Concurrent Rust is powerful but demanding. The actor model offers a simpler mental model:
-
-- **Isolated state** — Each actor owns its data exclusively. No `Arc<Mutex<T>>`, no data races.
-- **Message passing** — Actors communicate by sending messages. The framework handles delivery and ordering.
-- **Natural concurrency** — Actors run independently. Scale by adding more actors, not by managing threads.
-
-Acton Reactive makes this pattern accessible with derive macros that eliminate boilerplate while Rust's type system enforces safety at compile time.
-
----
-
-## Features
-
-- **Derive macros** — `#[acton_actor]` and `#[acton_message]` generate the required trait implementations
-- **Two handler types** — `mutate_on` for state changes (sequential), `act_on` for reads (concurrent), plus `_sync` variants that skip the per-message future allocation
-- **Async-native** — Built on Tokio for efficient, non-blocking operations
-- **Lifecycle hooks** — `before_start`, `after_stop` and more for resource management
-- **Pub/sub messaging** — Actors can subscribe to message types and receive broadcasts
-- **Request/reply** — Send a message and get a response using reply envelopes
-- **Supervision** — Parent actors can manage child actors, with configurable restart policies and limits
-- **IPC** — Talk to your actors from other processes over Unix domain sockets with the `ipc` feature: request/response, streaming, and push subscriptions, with optional MessagePack wire format (`ipc-messagepack`)
-- **Panic isolation** — A panicking handler can't crash its actor (`catch-handler-panics` feature, enabled by default)
-
----
-
-## Installation
-
-Add to your `Cargo.toml`:
-
-```toml
-[dependencies]
-acton-reactive = "10"
-```
-
-Tokio is re-exported via `acton_reactive::prelude::*`, so no separate dependency is needed.
-
----
-
-## Run standalone or on an existing runtime
-
-[`acton-executor`](acton-executor/README.md) schedules Rust futures on one
-thread without an allocator or a host runtime. [`acton-core`](acton-core/README.md)
-adds typed actors, bounded mailboxes, lifecycle hooks and request/reply.
-Both support `no_std`. Try the [standalone example](acton-core/examples/temperature/standalone.rs)
-from the workspace root.
+This checkout targets v11. Run these examples from the workspace root.
+The first supervises a sensor, schedules a reading and asks for the peak.
+The second runs two actors and a client twice with the same fixed storage.
 
 ```sh
+cargo run --locked -p acton-reactive --example standalone_managed
 cargo run --locked -p acton-core --no-default-features --example standalone
 ```
 
-Acton schedules the client, sensor and monitor independently. The example
-runs twice to verify shutdown and storage reuse. Run `make check-scheduler`
-to exercise the [standalone release checks](acton-executor/ARCHITECTURE.md).
-The same actors also run on Embassy with `cargo run -p acton-core --example temperature`.
-Add `--features tokio` to use Tokio.
+To try the unreleased code in another project, run
+`cargo add --path /path/to/acton-reactive/acton-reactive` from that project.
+See the [v10 to v11 migration guide](acton-docs-site/src/app/docs/reference/migration-guide/page.md)
+for changes to the runtime, test harness and IPC.
 
-Managed actors in `acton-reactive` use Tokio and `std`. Each yields after
-64 consecutive ready turns by default. Set `ActorConfig::with_turn_budget`
-independently of inbox capacity and measure its effect with
+## Choose a scheduler
+
+| Application | Crate | Execution |
+| --- | --- | --- |
+| Managed actors | [acton-reactive](acton-reactive/README.md) | `#[acton_main]` runs a worker pool. Use `flavor = "current_thread"` for one thread. |
+| Portable actors | [acton-core](acton-core/README.md) | Typed mailboxes, lifecycle hooks and request/reply work without `std` or an allocator. |
+| Independent futures | [acton-executor](acton-executor/README.md) | `Scheduler<N>` runs borrowed tasks in fixed storage. The `std` feature adds owned tasks, clocks and a worker pool. |
+
+The prelude exposes `runtime` for starting tasks, waiting on deadlines and
+communicating over channels. Managed actors support concurrent reads,
+sequential writes, supervision, subscriptions and scheduled messages. An
+actor yields after 64 consecutive ready turns by default. Adjust this with
+`ActorConfig::with_turn_budget` and measure the result with
 `cargo run --release -p acton-reactive --example turn_budget`.
-The optional `portable` feature lets a managed actor
-[call a portable actor](acton-reactive/tests/portable_tests.rs) through
-`acton_reactive::portable`.
 
----
+Enable `ipc` for Unix domain sockets and `ipc-messagepack` for MessagePack.
+The `portable` feature exposes the [portable API](acton-reactive/tests/portable_tests.rs)
+to managed applications. The [addressing example](acton-core/examples/addressed/main.rs)
+maps a public agent URI and a local ERN to a live portable mailbox.
+
+## Integrate with an existing application
+
+Portable actor futures run on any executor that can poll them. Only add an
+adapter when you need its specific integration.
+
+- [acton-tokio](acton-tokio/README.md) accepts a Tokio bounded receiver or
+  enters an existing Tokio I/O context on Acton workers.
+- [acton-embassy](acton-embassy/README.md) borrows a fixed-capacity
+  `embassy-sync` channel without allocating.
+
+Neither adapter is a dependency of the three crates above, even with all
+features enabled. See the [execution architecture](acton-executor/ARCHITECTURE.md)
+for the ownership and shutdown rules. Run `make check-scheduler` to verify
+both schedulers and a fresh application with only `acton-reactive`.
 
 ## Getting Started
 
@@ -160,8 +138,9 @@ async fn main() {
 }
 ```
 
-**Output:**
-```
+The program prints the following lines.
+
+```text
 Hello, World! (greeting #1)
 Hello, Rust! (greeting #2)
 Total greetings: 2
@@ -177,7 +156,8 @@ Total greetings: 2
 | **Message** | A struct decorated with `#[acton_message]` that actors send to communicate |
 | **Handler** | Code that runs when an actor receives a specific message type |
 | **Handle** | A lightweight, cloneable reference used to send messages to an actor |
-| **Runtime** | The `ActonApp` that manages actors and their communication |
+| **Actor system** | `ActonApp::launch_async()` starts the broker and creates the actor registry. |
+| **Runtime** | `runtime::Runtime` schedules tasks and drives actor futures. |
 
 ### Handler Types
 

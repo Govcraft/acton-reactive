@@ -121,6 +121,17 @@ In a managed application, enable the `portable` feature on
 with `alloc` enabled. See the
 [managed actor integration test](../acton-reactive/tests/portable_tests.rs).
 
+## Resolve an exported address
+
+Run `cargo run --locked -p acton-core --no-default-features --example addressed`.
+The [example](examples/addressed/main.rs) maps a public `agent://` identity
+to a local ERN and a live mailbox. It rejects a different trust root,
+capability path or ID, and requires a new binding after the mailbox reopens.
+Only the example depends on `agent-uri` and `acton-ern`. The AVR variant
+accepts compact routes assigned by a gateway. See the
+[architecture guide](../acton-executor/ARCHITECTURE.md) for the limits
+of this example and the device measurements.
+
 ## Run the same temperature check on each host
 
 Run these commands from the workspace root. A sensor actor forwards six

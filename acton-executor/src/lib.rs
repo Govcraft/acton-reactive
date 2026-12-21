@@ -9,7 +9,11 @@
 //!
 //! Use [`run_mailbox`] for a typed inbox and an async message handler. Implement
 //! [`Driver`] for actors that also handle timers, cancellation or batched reads.
-//! Neither the scheduler nor the actor driver requires an allocator or a clock.
+//! Neither the fixed-capacity scheduler nor the driver requires a heap or a clock.
+//!
+//! Enable the `std` feature to schedule owned tasks with `runtime::Builder`.
+//! A hosted runtime drives deadlines, channels and cancellation with either
+//! one calling thread or a pool of workers.
 
 use core::future::{poll_fn, ready, Future};
 use core::num::NonZeroUsize;

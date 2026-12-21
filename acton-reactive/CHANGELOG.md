@@ -7,29 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes for 11.0.0
+
+- Acton schedules managed actors, timers, supervision and IPC tasks.
+  `#[acton_main]` and `#[acton_test]` create Acton runtimes. Replace imports
+  of the Tokio re-export with `acton_reactive::runtime` or import Tokio
+  directly in applications that need it. The test harness also exposes
+  `acton_test::runtime`.
+- The runtime types exposed by task tracking, scheduled sends, cancellation
+  and channels now come from Acton. IPC uses `async-io` sockets and
+  `futures-io` traits. Applications working directly with sockets should
+  use `acton_reactive::ipc::transport`.
+- Managed identities use `acton-ern` 4 and MTI 2. Update direct dependencies
+  when passing these types across crate boundaries.
+
 ### Added
 
-- `ActorConfig::with_turn_budget` sets a cooperative scheduling limit per actor.
-  The default is 64 consecutive ready turns. A suspension restores the budget.
-  `TurnBudget` is available from the prelude.
-- The new `acton-executor` crate schedules independent futures and runs typed
-  mailboxes on a single thread without a host runtime or an allocator.
-  It supports scoped tasks, round-robin polling, cancellation and optional
-  sleep on external events. Tokio and Embassy receiver adapters are optional.
-- `acton-core` provides portable actors, fixed-capacity mailboxes, and typed
-  request/reply. It supports caller-provided storage by default and offers
-  owned handles and reply slots through `alloc`. The portable API is separate
-  from the historical `acton-core` 5.x API.
-- The optional `portable` feature re-exports the portable API under
-  `acton_reactive::portable`. The managed actor prelude stays unchanged.
+- `acton-executor` provides a standalone future scheduler. The default
+  build supports borrowed tasks, cooperative polling and wake notifications
+  without `std` or a heap. Its `std` feature adds owned tasks, current-thread
+  and worker pool runtimes, timers, channels and cancellation.
+- `acton-core` provides typed portable actors with fixed-capacity mailboxes,
+  lifecycle hooks and request/reply. The `alloc` feature adds owned handles
+  and reply slots. This is a new API for users of the historical 5.x crate.
+  Enable `portable` on `acton-reactive` for `acton_reactive::portable`.
+- `ActorConfig::with_turn_budget` limits consecutive ready turns per actor.
+  The default is 64. A suspension restores the budget.
+- Applications can opt into the separate `acton-tokio` and `acton-embassy`
+  crates to reuse existing I/O drivers or channels.
 
-### Changed
+### Fixed
 
-- Managed actors use the portable driver for scheduling and shutdown.
-  Tokio still provides task execution, cancellation, and timers.
-  Yielding preserves the existing read barrier and graceful shutdown contract.
-- CI and the Makefile release targets require `make check-scheduler` to pass
-  with default features disabled.
+- Shutdown retires idle actor builders immediately and rejects late
+  registration from a suspended startup hook.
+- A client can receive the server's admission refusal even if its first
+  write races with the server closing the connection.
 
 ## [10.0.0] - 2026-09-29
 

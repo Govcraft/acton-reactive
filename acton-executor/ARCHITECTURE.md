@@ -1,123 +1,127 @@
-# Standalone future scheduling
+# Acton 11 execution architecture
 
-**Release requirement for Acton 11.0.** A release must run independent Rust
-futures and portable actors from a synchronous entry point with Acton as
-the only scheduler. Passing the Tokio and Embassy integrations alone is
-insufficient. Keep these integrations available to applications that already
-have a runtime.
+Acton owns the scheduler on both the managed and portable paths. The
+application chooses how much storage and operating system support it can
+provide. Both paths share the cooperative actor driver and turn budget.
 
-The same requirement applies to managed actors. A fresh application that
-depends on `acton-reactive` must launch, supervise, schedule messages, ask
-for replies and shut down using only Acton's executor. Enabling IPC must
-preserve that property. A runtime-specific integration is an explicit
-choice by the application.
+```mermaid
+flowchart TD
+    A[Managed application] --> B[acton-reactive]
+    B --> C[Hosted runtime]
+    B --> D[Actor driver]
+    B -. Unix IPC .-> E[async-io socket readiness]
+    F[Portable application] --> G[acton-core]
+    G --> D
+    F --> H[Fixed-capacity scheduler]
+    F -. optional .-> C
+    subgraph acton-executor
+      C
+      D
+      H
+    end
+    I[acton-tokio] -. optional context .-> C
+    I -. optional inbox .-> D
+    J[acton-embassy] -. optional inbox .-> D
+```
 
-## Managed execution plan
-
-1. Move the workspace to 11.0.0, use the published `acton-ern` 4 and MTI 2
-   together, and keep identity outside scheduling. Changing the public ERN,
-   Tokio exports and actor tracking API requires a major release.
-2. Keep `Scheduler<N>` and its scoped tasks available without `std`. Add an
-   opt-in `std` runtime to `acton-executor`. A builder selects a current-thread
-   loop or a worker pool. The owner drives a borrowed root with `block_on`.
-   A clonable handle submits owned, dynamically spawned futures. Dropping a
-   join handle detaches its task. Explicit abort, panic and runtime shutdown
-   must release pending work and resolve joiners. No locks across user code.
-3. Support deadlines, cancellation, task tracking, bounded channels, watched
-   state and one-time results. Test backpressure, racing notifications,
-   completion before registration, cancellation and cleanup of timers.
-4. Migrate the managed actor driver, broker, supervision, reply paths,
-   scheduled messages, main and test macros. Keep existing delivery order,
-   read barriers, independent clocks, shutdown deadlines and restart rules.
-   Synchronous launch must keep the broker alive across calls.
-5. Drive Unix IPC on Acton with an I/O readiness provider. Verify framing,
-   admission, concurrent requests, disconnects, subscriptions and shutdown.
-   Keep Tokio and Embassy interoperability in separate adapter crates.
-6. Gate release packaging on a standalone consumer and dependency checks.
-   Run the workspace feature matrix, lint and package checks, portable
-   cross-target builds and simulator examples. Document the v10 migration.
-
-## Who does what
-
-- The scheduler chooses a ready task, constructs its polling context, polls
-  it once and rotates to the next ready task. A wake during a poll must
-  survive that poll. A task that wakes itself repeatedly must give other
-  ready tasks a turn.
-- The actor driver controls work *within* a poll. Its turn budget prevents
-  an actor with a permanently full inbox from monopolizing the scheduler.
-  Handlers and other futures must still cooperate by returning from `poll`.
-- The application owns the pinned storage for futures and supplies any
-  device-specific interrupts, clocks or I/O. The scheduler owns the right
-  to poll the registered futures until they finish or are cancelled. Only
-  readiness and notification state may be visible to an interrupt or another
-  thread. The futures can borrow local state and need not implement `Send`.
-- The idle path must distinguish waiting for an event from finishing all work.
-  A wake between the last readiness check and sleeping must prevent a missed
-  event. No blocking, polling, user callbacks or destruction under a lock.
-
-## Acceptance checks
-
-Run `make check-scheduler` locally. Both `make prepare-release` and the
-Makefile publishing targets depend on it. The Rust workflow also runs
-the standalone application in QEMU and simavr.
-
-1. Exercise first polls, suspension, wake coalescing, wakes during polling,
-   fairness, capacity, completion, cancellation, reuse and idle wakeups.
-   A retained waker must never reach a dropped future.
-2. Run the temperature client, sensor and monitor as three independently
-   woken tasks. Verify a full mailbox, retry, forwarded request, correct
-   report and both graceful exits. Run again with the same storage.
-3. Verify the scheduler and actor application with default features disabled.
-   Check the dependency graph of the application without development
-   dependencies. Run on a desktop and an emulated bare-metal device.
-4. Exercise the existing Tokio and Embassy paths separately to guard
-   compatibility.
-
-## Proposed addressing for exported actors
-
-Use a canonical `agent://` URI to identify an actor across devices. Export
-only the actors a peer needs to reach. Local sends and scheduler wakes
-should work without a directory, transport or URI parser.
-
-| Value | What it identifies | Where it belongs |
+| Application | Entry point | Ownership and progress |
 | --- | --- | --- |
-| `agent://` URI | An exported identity across restarts and moves | Device or gateway directory |
-| ERN | A managed actor in the local hierarchy | Managed runtime |
-| Portable `ActorHandle` | One open generation of a typed mailbox | Producer or local route |
-| Scheduler slot | A future registered with the current runner | Scheduler internals |
+| Managed service | `#[acton_main]` and `ActonApp::launch_async()` | The macro owns a worker pool. The actor system owns its broker, root registry and shutdown policy. |
+| Single-threaded service | `#[acton_main(flavor = "current_thread")]` | The calling thread polls the root and queued tasks inside `block_on`. |
+| Synchronous program | `ActonApp::launch()` and `runtime::block_on` | A shared worker pool keeps the broker and actors alive between calls. |
+| Bare metal | `Scheduler<N>`, `Task` and `Mailbox<M, N>` | The application supplies storage, the idle mechanism, I/O and any clock. No heap or OS is required. |
+| Existing host | An explicit adapter or a portable actor future | The application owns its host runtime and drivers. |
 
-For example, consider
-`agent://govcraft.ai/telemetry/temperature/sensor_01h455vb4pex5vsknk084sn02q`.
-Compare the normalized trust root, capability path and agent ID together.
-Query parameters and fragments do not change the identity. Changing the
-trust root or capability path must miss this binding even if the ID matches.
-Authorize the request separately.
+## Scheduling and shutdown
 
-Where the ID is compatible, reuse its MTI value for the ERN root. Register
-the mapping explicitly for child actors and other ERNs. A root ID alone
-cannot reconstruct the hierarchy or determine the trust root.
+The [fixed-capacity scheduler](src/scheduler) stores wake signals in static
+memory. Its runner borrows pinned futures until completion or cancellation.
+Tasks may borrow local data and need not implement `Send`. A retained waker
+can cause a spurious poll after slot reuse, but it has no access to a dropped
+future. An idle runner can return to the application or wait on a `Parker`.
+A parker must latch a wake that races with sleep.
 
-Resolve the URI to a live handle once and send through that handle. If the
-actor closes, invalidate the binding and register the replacement explicitly.
-On a small link, a gateway can exchange the full address for a short
-connection-local route ID and generation. Reject old generations and
-discard all routes on reconnect. Never transmit a task slot or a handle.
+The [hosted scheduler](src/runtime) accepts dynamically submitted `Send`
+futures with owned output. Each task has a unique key. A worker takes sole
+ownership of a job for one poll. Wakes during that poll are coalesced and
+the worker queues a pending job at the back of the ready queue. Polling,
+waking and destruction happen outside the queue lock. A borrowed root may
+use local data. The current-thread driver alternates its root with ready work.
 
-### What fits on a device
+A join handle reports completion, panic or cancellation. Dropping the handle
+detaches the task. Dropping the runtime cancels unfinished tasks and stops its
+workers. The timer service parks a shared thread until the earliest deadline.
+`spawn_blocking` uses a separate pool. Once started, blocking code must return
+on its own.
 
-An isolated prototype used the development versions of `agent-uri` 0.7 and
-`acton-ern` 4 with MTI 2. The owned and inline URI types agreed on the
-canonical address. A host test recovered the same ERN root from either
-representation. On an emulated Cortex-M4, `InlineAgentUri` parsed and
-compared addresses without an allocator.
-One URI occupied 528 bytes and a portable handle occupied 16 bytes.
+The driver budgets work *within* each poll. A busy actor yields after 64
+consecutive ready turns by default. Suspending replenishes its budget.
+The driver cannot preempt a blocking handler. Managed actors flush pending
+reads at write barriers, preserve FIFO order at shutdown, and coordinate
+supervised children through the same actor loop.
 
-On a simulated ATmega328P, the full routing test exceeded flash and a
-parser-only test exhausted SRAM. A separate one-actor test used a gateway
-to resolve the URI. The device checked a route ID and generation before
-delivering each reading. It accepted two readings across a mailbox restart
-and rejected a delayed frame and an unknown route. That test used 7,908
-bytes of flash, 123 bytes of static SRAM and 393 bytes of observed peak stack.
-These measurements describe the test programs and can change with the
-compiler or parser. Address resolution remains a proposal outside the
-scheduler release checks.
+Call `shutdown_all().await` before dropping the runtime. The broker flushes
+broadcasts first. Root actors stop their children and drain earlier mail.
+Closing task registration also retires idle builders and prevents a suspended
+startup hook from submitting work after shutdown. The broker stops last.
+
+## Integration boundaries
+
+`acton-reactive` requires `std` in every feature configuration. The `portable`
+feature exposes `acton-core` to managed applications. Firmware can depend on
+`acton-core` directly with default features disabled. The `alloc` feature adds
+owned mailboxes and reply slots.
+
+Unix IPC uses `async-io` for readiness and `futures-io` traits for framing.
+Acton schedules the reader, writer, listener and session tasks. An admitted
+connection becomes active after registration. If the client writer sees a
+broken pipe it gives the reader up to 250 ms to deliver a queued refusal.
+
+[acton-tokio](../acton-tokio/README.md) supplies an inbox adapter and a
+thread context for applications that need Tokio I/O. [acton-embassy](../acton-embassy/README.md)
+supplies a static channel adapter. Neither crate enters the native dependency
+graph, including when all features of `acton-reactive` are enabled.
+
+## Addressing exported actors
+
+The [addressed example](../acton-core/examples/addressed/main.rs) shows one
+application policy. Public routing and authorization remain application
+concerns. No directory lookup occurs in the scheduler or on ordinary sends.
+
+| Value | Lifetime and purpose |
+| --- | --- |
+| `agent://` URI | Public identity across restarts and moves |
+| ERN | Local actor in a hierarchy |
+| Portable `ActorHandle` | One open generation of a typed mailbox |
+| Scheduler key or slot | One task in a particular scheduler |
+
+The example pairs `agent-uri` 0.7's `InlineAgentUri` with `acton-ern` 4's
+borrowed `ErnRef`. Both use MTI 2 and can parse without allocating.
+For exported roots it verifies that the two identifiers agree. Children
+need explicit mappings. Matching uses the normalized trust root, capability
+path and ID together. Query and fragment do not affect identity. Authorize
+the request separately and resolve to a live handle. Re-register after
+restarting the actor. Never put a handle or task key on the wire.
+
+On a Cortex-M4 the inline URI occupies 528 bytes. On a simulated ATmega328P
+the full routing prototype exceeded flash by 4,432 bytes and the parser
+alone exhausted SRAM. The AVR example therefore receives compact frames
+with a gateway-assigned alias, generation and reading. It rejects a delayed
+frame after a mailbox restart and a frame with the wrong alias. These test
+frames model one connection. A real transport must invalidate routes on
+reconnect and retire an alias before its generation wraps.
+
+## Release checks
+
+Run `make check-scheduler` from the workspace root. The target checks
+dependency graphs across platforms, runs the scheduler and lifecycle tests,
+executes the portable temperature example twice with reused storage, and
+builds a fresh application with only `acton-reactive`. That application
+launches a supervisor, runs an independent future, schedules a message,
+asks for the result and verifies shutdown. It runs with defaults disabled,
+with defaults enabled and, on Unix, with IPC and portable actors enabled.
+
+`make prepare-release` adds packaging and verification of the workspace.
+The [Rust workflow](../.github/workflows/rust.yml) exercises the optional
+adapters separately, checks the embedded targets, and runs the temperature
+and addressing examples in QEMU and simavr.

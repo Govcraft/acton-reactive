@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-description = "Cooperative, allocation-free actor execution for Acton on embedded and hosted Rust targets."
+description = "Standalone future scheduling and actor execution with a heap-free core and optional worker pool."
 keywords = ["actor", "async", "no-std", "embedded", "executor"]
 categories = ["asynchronous", "embedded", "no-std::no-alloc"]
 

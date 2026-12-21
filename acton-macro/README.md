@@ -1,36 +1,34 @@
-# Acton Macro
+# Acton macros
 
-`acton-macro` provides procedural macros that simplify the creation of messages and actors in the [Acton Reactive Application Framework](https://github.com/Govcraft/acton-reactive). These macros reduce boilerplate and make your code more concise, allowing you to focus on building reactive, event-driven applications.
-
-## Key Features
-
-- **Simplified Message Creation**: The `acton_message` macro helps you quickly define messages that are compatible with the Acton framework.
-- **Actor Macro Support**: Procedural macros allow for cleaner and more expressive actor definitions.
-- **Integration with Acton**: `acton-macro` is designed to be used with the [Acton Reactive Application Framework](https://github.com/Govcraft/acton-reactive), a Rust framework for building reactive and scalable applications using an actor-based model.
-
-## Usage
-
-The macros provided by `acton-macro` are re-exported in the [Acton Reactive Application Framework](https://github.com/Govcraft/acton-reactive), so you don't need to import them separately. When you use `acton-reactive`, the macros like `acton_message` are available for use directly.
-
-For example:
+Import `acton_reactive::prelude::*` to define managed actors, messages and
+the entry point of an Acton application.
 
 ```rust
-#[acton_message]
-struct MyMessage;
-```
+use acton_reactive::prelude::*;
 
-This macro automatically generates the necessary traits for messages to be used with actors in the Acton framework.
-or
-```rust
 #[acton_actor]
-struct MyActor;
+struct Counter { value: u32 }
+
+#[acton_message]
+struct Increment;
+
+#[acton_main(flavor = "current_thread")]
+async fn main() {
+    let mut app = ActonApp::launch_async().await;
+    let mut counter = app.new_actor::<Counter>();
+    counter.mutate_on_sync::<Increment>(|actor, _| actor.model.value += 1);
+    let handle = counter.start().await;
+    handle.send(Increment).await;
+    app.shutdown_all().await.unwrap();
+}
 ```
-This macro automatically generates the necessary traits for structs to be used as actors in the Acton framework.
 
-## Learn More
+`#[acton_main]` starts a worker pool sized to the available parallelism.
+Use `worker_threads = 4` to set the pool size. The current-thread flavor
+runs the root and all its tasks on a single thread and cannot take a
+worker count. The generated entry point uses `::acton_reactive::runtime`.
 
-For more advanced usage and detailed examples of how to use these macros in building reactive systems, refer to the [Acton Reactive Application Framework](https://github.com/Govcraft/acton-reactive) documentation and examples.
+For tests, import `acton_test::prelude::acton_test` from the `acton_test`
+development dependency.
 
-## License
-
-This project is licensed under both the MIT and Apache-2.0 licenses. See the `LICENSE-MIT` and `LICENSE-APACHE` files for details.
+Licensed under Apache-2.0 or MIT.
