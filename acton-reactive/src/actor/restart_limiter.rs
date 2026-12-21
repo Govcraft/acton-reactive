@@ -52,7 +52,7 @@
 //! }
 //! ```
 
-use std::time::{Duration, Instant};
+use crate::runtime::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 

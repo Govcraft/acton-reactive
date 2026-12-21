@@ -64,10 +64,10 @@
 //!
 //! [`ActorHandle::stop`]: crate::traits::ActorHandleInterface::stop
 
+use crate::runtime::time::{Duration, Instant};
 use futures_util::FutureExt;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::runtime::sync::watch;
 use crate::runtime::sync::CancellationToken;

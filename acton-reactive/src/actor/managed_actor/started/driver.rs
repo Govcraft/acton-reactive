@@ -1,11 +1,11 @@
 //! The hosted scheduler tracks readiness. The portable executor accounts for each event,
 //! flushes pending work and carries the stop reason through a graceful drain.
 
+use crate::runtime::time::{Duration, Instant};
 use futures_util::FutureExt;
 use std::any::TypeId;
 use std::fmt::Debug;
 use std::pin::{pin, Pin};
-use std::time::{Duration, Instant};
 
 use crate::runtime::sync::WaitForCancellationFutureOwned;
 use acton_executor::{Driver, Turn};

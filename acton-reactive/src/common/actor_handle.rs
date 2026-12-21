@@ -13,11 +13,11 @@
  * See the applicable License for the specific language governing permissions and
  * limitations under that License.
  */
+use crate::runtime::time::{Duration, Instant};
 use futures_util::FutureExt;
 use std::fmt::Debug;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
 
 use acton_ern::Ern;
 use dashmap::DashMap;

@@ -45,6 +45,10 @@ shows typed requests, timers, supervision and shutdown in one application.
   offline writes. `durable` enables both. Built-in journals require Unix.
 - `fleet` adds distributed supervision, placement and native checkpoints.
   `wasm` also supports deploying and recovering a Wasm module.
+- `web` runs managed actors on `wasm32-unknown-unknown` in a browser or
+  Node. It reads the clock and the randomness for actor identifiers from
+  JavaScript. Add the `acton-web` crate to drive the runtime from the
+  event loop. Take `Instant` from `acton_reactive::runtime::time` there.
 - `portable` exposes typed actors under `acton_reactive::portable`.
   With `distributed`, `DeviceGateway` grants a device specific operations
   by agent URI. With `ordered`, register durable delivery to recover
