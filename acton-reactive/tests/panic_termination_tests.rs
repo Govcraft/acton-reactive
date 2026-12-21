@@ -287,11 +287,9 @@ struct Pong;
 /// Both incarnations are built WITHOUT a parent: a parented child's effective
 /// `Ern` is derived from the parent's id and does not reproducibly collide, so
 /// the same-key premise only holds for top-level actors sharing the root `Ern`.
-/// Synchronization does not rely on a parent notification either: the panicked
-/// actor queues its `RemoveAllSubscriptions` at the broker BEFORE its task
-/// exits, and `stop().await` on the dead handle returns only after the task
-/// has exited (it waits on the task tracker), so a subscribe issued afterwards
-/// is ordered behind the removal in the broker's FIFO inbox.
+/// The root registration retires the stopped incarnation's subscriptions
+/// when its task exits. A subscription still waiting in the broker's inbox
+/// cannot attach to a retired registration.
 #[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_panicked_actor_is_unsubscribed_from_broker() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
@@ -316,8 +314,7 @@ async fn test_panicked_actor_is_unsubscribed_from_broker() -> anyhow::Result<()>
     let first_handle = first.start().await;
 
     first_handle.send(Boom).await;
-    // Wait for the panicked actor's task to exit; by then its
-    // RemoveAllSubscriptions message is already queued at the broker.
+    // Wait until the panicked actor has released its registration.
     first_handle.stop().await?;
 
     // --- Second incarnation: same root Ern, fresh subscription ---

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use acton_ern::Ern;
 use dashmap::DashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::runtime::task::TaskTracker;
 use crate::runtime::{
@@ -94,7 +94,8 @@ pub struct ActorHandle {
     /// ancestor's `children` map, or the `Arc` becomes a cycle and leaks. The
     /// framework never sets [`parent`](Self::parent) on the handles it stores,
     /// so this holds today.
-    children: Arc<DashMap<String, Self>>,
+    // Each DashMap allocates shards, so create it only for actors that use it.
+    children: Arc<OnceLock<DashMap<String, Self>>>,
     /// Scheduler that owns this actor, including when called from a foreign thread.
     pub(crate) executor: Option<crate::runtime::Handle>,
     /// The actor's cancellation token (clone).
@@ -106,6 +107,11 @@ pub struct ActorHandle {
 }
 
 impl ActorHandle {
+    /// Shutdown can inspect adopted children without creating an empty map.
+    pub(crate) fn existing_children(&self) -> Option<&DashMap<String, Self>> {
+        self.children.get()
+    }
+
     pub(crate) fn executor(&self) -> crate::runtime::Handle {
         self.executor
             .clone()
@@ -125,7 +131,7 @@ impl ActorHandle {
             tracker: TaskTracker::new(),
             parent: None,
             broker: Box::new(None),
-            children: Arc::new(DashMap::new()),
+            children: Arc::default(),
             cancellation_token: crate::runtime::sync::CancellationToken::new(),
             executor: None,
             clock: Arc::new(SystemClock),
@@ -142,18 +148,7 @@ impl ActorHandle {
 
         let dummy_channel_size = CONFIG.limits.dummy_channel_size;
         let (outbox, _) = mpsc::channel(dummy_channel_size);
-        Self {
-            id: Ern::default(),
-            outbox,
-            root: None,
-            tracker: TaskTracker::new(),
-            parent: None,
-            broker: Box::new(None),
-            children: Arc::new(DashMap::new()),
-            cancellation_token: crate::runtime::sync::CancellationToken::new(),
-            executor: None,
-            clock: Arc::new(SystemClock),
-        }
+        Self::new(Ern::default(), outbox)
     }
 }
 
@@ -411,7 +406,8 @@ impl ActorHandle {
             child_id,
             self.id
         );
-        self.children.insert(handle.id.to_string(), handle.clone()); // Store child handle
+        self.children()
+            .insert(handle.id.to_string(), handle.clone());
 
         // Ask the supervising actor's own task to record the child. The map
         // written just above is shared by every clone of this handle, so the
@@ -815,7 +811,7 @@ impl ActorHandleInterface for ActorHandle {
     /// cloning the map.
     #[inline]
     fn children(&self) -> &DashMap<String, ActorHandle> {
-        &self.children
+        self.children.get_or_init(DashMap::new)
     }
 
     /// Searches for a child supervised through this actor's handles by its
@@ -837,7 +833,7 @@ impl ActorHandleInterface for ActorHandle {
     fn find_child(&self, ern: &Ern) -> Option<Self> {
         trace!("Searching for child with ERN: {}", ern);
         // Access the DashMap using the ERN's string representation as the key.
-        self.children.get(&ern.to_string()).map(
+        self.existing_children()?.get(&ern.to_string()).map(
             |entry| entry.value().clone(), // Clone the handle if found
         )
     }

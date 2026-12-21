@@ -711,10 +711,15 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         // that has not delivered yet cannot land in a queue nothing will read.
         self.inbox.close();
 
-        // Remove this actor from all broker subscriptions so subsequent broadcasts
-        // are no longer sent to its (now closing) inbox. Skipped when no live broker
-        // is reachable (e.g. the broker actor itself, or the broker already stopped).
-        if !self.broker.outbox.is_closed() {
+        // A tracked root retires its own entries in every built-in broker
+        // at task exit. Its slot also rejects delayed subscriptions. Other
+        // actors and custom brokers still need the explicit cleanup message.
+        let tracked = self.registration.is_some()
+            && self
+                .broker
+                .outbox
+                .same_channel(&self.runtime.0.broker.outbox);
+        if !tracked && !self.broker.outbox.is_closed() {
             trace!(
                 "Unsubscribing actor {} from all broker subscriptions.",
                 self.id()

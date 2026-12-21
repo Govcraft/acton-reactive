@@ -61,7 +61,7 @@ impl ActonApp {
         let config = ActonConfig::load();
         trace!("Configuration loaded: {:?}", config);
 
-        let mut runtime = ActorRuntime(ActonInner {
+        let mut runtime = ActorRuntime(std::sync::Arc::new(ActonInner {
             executor: Some(crate::runtime::Handle::current()),
             #[cfg(feature = "distributed")]
             nodes: std::sync::Arc::default(),
@@ -75,12 +75,13 @@ impl ActonApp {
             ipc_actor_registry: std::sync::Arc::new(DashMap::new()),
             #[cfg(feature = "ipc")]
             ipc_subscription_manager: std::sync::Arc::new(parking_lot::RwLock::new(None)),
-        });
+        }));
 
-        // Initialize broker directly - no spawn/channel dance needed
+        // The broker keeps its original bootstrap context. Publish the final
+        // context once, then all actor builders can share it.
         trace!("Initializing broker...");
         let broker = Broker::initialize(runtime.clone()).await;
-        runtime.0.broker = broker;
+        std::sync::Arc::make_mut(&mut runtime.0).broker = broker;
 
         trace!("Acton system initialization complete (async)");
         runtime

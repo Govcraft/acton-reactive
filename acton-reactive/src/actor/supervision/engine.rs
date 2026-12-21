@@ -382,10 +382,12 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
             }
         }
 
-        for entry in self.handle.children() {
-            let handle = entry.value().clone();
-            if seen.insert(handle.id()) {
-                handles.push(handle);
+        if let Some(children) = self.handle.existing_children() {
+            for entry in children {
+                let handle = entry.value();
+                if seen.insert(handle.id()) {
+                    handles.push(handle.clone());
+                }
             }
         }
 

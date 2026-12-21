@@ -936,58 +936,60 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     // Internal constructor - not part of public API documentation
     #[instrument]
     pub(crate) fn new(runtime: Option<&ActorRuntime>, config: Option<&ActorConfig>) -> Self {
-        let mut managed_actor: Self = Self::default();
+        let runtime = runtime.expect("ActorRuntime must be provided to ManagedActor::new");
+        let actor = Self::assemble(Some(runtime), config);
+        trace!("NEW ACTOR: {}", &actor.id);
+        actor
+    }
 
-        if let Some(app) = runtime {
-            managed_actor.handle.executor.clone_from(&app.0.executor);
-            managed_actor.broker = app.0.broker.clone();
-            managed_actor.handle.broker = Box::new(Some(app.0.broker.clone()));
-            managed_actor.cancellation_token = Some(app.0.cancellation_token.child_token());
+    // Select the final context, identifier and capacity before allocation.
+    // A configured actor never needs a placeholder runtime or a second inbox.
+    fn assemble(runtime: Option<&ActorRuntime>, config: Option<&ActorConfig>) -> Self {
+        use crate::common::config::CONFIG;
+
+        let capacity = config
+            .and_then(ActorConfig::inbox_capacity)
+            .unwrap_or_else(|| CONFIG.limits.actor_inbox_capacity);
+        let (outbox, inbox) = channel(capacity);
+        let id = config.map_or_else(Ern::default, ActorConfig::id);
+        let mut handle = ActorHandle::new(id.clone(), outbox);
+        let system_broker = runtime.map(|app| &app.0.broker);
+        let broker = config.map_or(system_broker, ActorConfig::get_broker);
+        *handle.broker = broker.cloned();
+        handle.executor = runtime.and_then(|app| app.0.executor.clone());
+        Self {
+            handle,
+            registration: None,
+            id,
+            inbox,
+            before_start: None,
+            after_start: None,
+            before_stop: None,
+            after_stop: None,
+            model: State::default(),
+            broker: broker.or(system_broker).cloned().unwrap_or_default(),
+            error_handler_map: HashMap::new(),
+            parent: config.and_then(ActorConfig::parent).cloned(),
+            runtime: runtime.cloned().unwrap_or_default(),
+            halt_signal: AtomicBool::default(),
+            start_tasks: TaskTracker::default(),
+            cancellation_token: runtime.map(|app| app.0.cancellation_token.child_token()),
+            message_handlers: HashMap::new(),
+            read_only_handlers: HashMap::new(),
+            turn_budget: config.map_or_else(TurnBudget::default, ActorConfig::turn_budget),
+            restart_policy: config.map_or_else(RestartPolicy::default, ActorConfig::restart_policy),
+            supervision_strategy: config.map_or_else(
+                SupervisionStrategy::default,
+                ActorConfig::supervision_strategy,
+            ),
+            escalation: config.map_or_else(Escalation::default, ActorConfig::escalation),
+            restart_limiter_config: config
+                .and_then(ActorConfig::restart_limiter_config)
+                .cloned(),
+            expose_for_ipc: false,
+            supervision: SupervisionRegistry::default(),
+            _actor_state: PhantomData,
         }
-
-        if let Some(config) = &config {
-            managed_actor.handle.id = config.id();
-            managed_actor.parent = config.parent().cloned();
-            managed_actor.handle.broker = Box::new(config.get_broker().cloned());
-            if let Some(broker) = config.get_broker().cloned() {
-                managed_actor.broker = broker;
-            }
-            // Apply custom inbox capacity if specified
-            if let Some(capacity) = config.inbox_capacity() {
-                let (outbox, inbox) = channel(capacity);
-                managed_actor.handle.outbox = outbox;
-                managed_actor.inbox = inbox;
-            }
-            managed_actor.turn_budget = config.turn_budget();
-            // Apply restart policy
-            managed_actor.restart_policy = config.restart_policy();
-            // Apply supervision strategy
-            managed_actor.supervision_strategy = config.supervision_strategy();
-            // Apply escalation policy
-            managed_actor.escalation = config.escalation();
-            managed_actor.restart_limiter_config = config.restart_limiter_config().cloned();
-        }
-
-        debug_assert!(
-            !managed_actor.inbox.is_closed(),
-            "Actor mailbox is closed in new"
-        );
-
-        trace!("NEW ACTOR: {}", &managed_actor.handle.id());
-
-        // Ensure runtime always exists; creating a new one here is an error.
-        assert!(
-            runtime.is_some(),
-            "ActorRuntime must be provided to ManagedActor::new"
-        );
-        let runtime = runtime.unwrap().clone();
-        managed_actor.runtime = runtime;
-        // Note: root registration is handled by ActorRuntime methods (new_actor_with_name, etc.)
-        // to avoid double insertions into the roots DashMap
-
-        managed_actor.id = managed_actor.handle.id();
-
-        managed_actor
     }
 
     /// Starts the actor's processing loop and transitions it to the `Started` state.
@@ -1162,43 +1164,6 @@ impl<State: Default + Send + Debug + 'static> From<ManagedActor<Idle, State>>
 
 impl<State: Default + Send + Debug + 'static> Default for ManagedActor<Idle, State> {
     fn default() -> Self {
-        use crate::common::config::CONFIG;
-        let capacity = CONFIG.limits.actor_inbox_capacity;
-        let (outbox, inbox) = channel(capacity);
-        let id = Ern::default();
-        // Use efficient constructor that avoids creating a throwaway channel
-        let handle = ActorHandle::new(id.clone(), outbox);
-
-        Self {
-            handle,
-            registration: None,
-            id,
-            inbox,
-            // Lifecycle hooks are None by default to avoid allocation.
-            // Only allocate when user registers a hook via before_start(), etc.
-            before_start: None,
-            after_start: None,
-            before_stop: None,
-            after_stop: None,
-            model: State::default(),
-            // Use placeholder for broker - will be set later in new() if runtime is provided
-            broker: ActorHandle::placeholder(),
-            error_handler_map: HashMap::new(),
-            parent: Option::default(),
-            runtime: ActorRuntime::default(),
-            halt_signal: AtomicBool::default(),
-            start_tasks: TaskTracker::default(),
-            cancellation_token: Option::default(),
-            message_handlers: HashMap::new(),
-            read_only_handlers: HashMap::new(),
-            turn_budget: TurnBudget::default(),
-            restart_policy: RestartPolicy::default(),
-            supervision_strategy: SupervisionStrategy::default(),
-            escalation: Escalation::default(),
-            restart_limiter_config: None,
-            expose_for_ipc: false,
-            supervision: SupervisionRegistry::default(),
-            _actor_state: PhantomData,
-        }
+        Self::assemble(None, None)
     }
 }

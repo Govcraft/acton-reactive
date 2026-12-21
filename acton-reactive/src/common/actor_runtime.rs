@@ -86,7 +86,7 @@ impl std::error::Error for IpcNameInUse {}
 /// It is cloneable, allowing different parts of an application to hold references
 /// to the runtime environment.
 #[derive(Debug, Clone, Default)]
-pub struct ActorRuntime(pub(crate) ActonInner); // Keep inner field crate-public
+pub struct ActorRuntime(pub(crate) std::sync::Arc<ActonInner>);
 
 impl ActorRuntime {
     /// Creates a new top-level actor builder (`ManagedActor<Idle, State>`) with a specified root name.
@@ -122,8 +122,7 @@ impl ActorRuntime {
             Some(self.0.broker.clone()), // Use system broker
         );
 
-        let runtime = self.clone();
-        let new_actor = ManagedActor::new(Some(&runtime), Some(&actor_config));
+        let new_actor = ManagedActor::new(Some(self), Some(&actor_config));
         trace!("Registering new top-level actor: {}", new_actor.id());
         self.register_root(new_actor)
     }
@@ -193,12 +192,11 @@ impl ActorRuntime {
     where
         State: Default + Send + Debug + 'static,
     {
-        let acton_ready = self.clone();
         // Ensure the actor uses the system broker if none is specified.
         if config.broker.is_none() {
             config.broker = Some(self.0.broker.clone());
         }
-        let new_actor = ManagedActor::new(Some(&acton_ready), Some(&config));
+        let new_actor = ManagedActor::new(Some(self), Some(&config));
         trace!(
             "Created new actor builder with config, id: {}",
             new_actor.id()
@@ -597,12 +595,11 @@ impl ActorRuntime {
     where
         State: Default + Send + Debug + 'static,
     {
-        let acton_ready = self.clone();
         if config.broker.is_none() {
             config.broker = Some(self.0.broker.clone());
         }
 
-        let new_actor = ManagedActor::new(Some(&acton_ready), Some(&config));
+        let new_actor = ManagedActor::new(Some(self), Some(&config));
         // Register before user setup. Setup may start and stop the actor
         // before returning its handle, or be cancelled partway through.
         let handle = setup_fn(self.register_root(new_actor)).await;

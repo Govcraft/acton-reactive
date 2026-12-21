@@ -435,6 +435,27 @@ mod tests {
     }
 
     #[test]
+    fn stopping_a_root_removes_its_subscriptions_before_the_join_returns() {
+        let rt = crate::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut app = crate::common::ActonApp::launch_async().await;
+            let subscribers: Subscribers = Arc::default();
+            let actor = app.new_actor::<()>().start().await;
+            let key = TypeId::of::<u32>();
+            Broker::subscribe(&subscribers, key, (actor.id(), actor.clone()));
+            assert_eq!(subscribers.len(), 1);
+            actor.stop().await.unwrap();
+            assert!(subscribers.is_empty());
+            assert_eq!(app.actor_count(), 0);
+            Broker::subscribe(&subscribers, key, (actor.id(), actor));
+            assert!(subscribers.is_empty());
+            app.shutdown_all().await.unwrap();
+        });
+    }
+
+    #[test]
     fn old_incarnation_cannot_remove_a_replacement_subscription() {
         let subscribers: Subscribers = Arc::default();
         let key = TypeId::of::<u32>();

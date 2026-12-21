@@ -40,9 +40,9 @@ pub struct RemoveSubscription {
 
 /// Internal message sent to the broker to remove an actor from all subscriptions.
 ///
-/// Sent automatically during actor shutdown so that a stopped actor's handle
-/// does not linger in the broker's subscriber map and continue to receive
-/// broadcasts addressed to its closed inbox.
+/// Actors without a root registration and those with a custom broker send
+/// this during shutdown. Registered roots remove their own subscriptions
+/// from the built-in broker when their tasks exit.
 #[derive(Debug, Clone)]
 pub struct RemoveAllSubscriptions {
     pub(crate) subscriber: ActorHandle,
