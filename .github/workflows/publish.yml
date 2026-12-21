@@ -1,0 +1,59 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "Space-separated crate names, or workspace for all crates"
+        type: string
+        required: true
+        default: workspace
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      selection: ${{ steps.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the release tag and requested crates
+        id: plan
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/publish_selection.py >> "$GITHUB_OUTPUT"
+      - name: Build and verify the workspace packages and bundled skill
+        run: make package-release
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Obtain a temporary crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      # The verify job ran Cargo's package builds without publishing credentials.
+      - name: Publish in dependency order
+        shell: bash
+        run: |
+          read -r -a selection <<< '${{ needs.verify.outputs.selection }}'
+          test "${#selection[@]}" -gt 0
+          CARGO_REGISTRY_TOKEN='${{ steps.auth.outputs.token }}' \
+            cargo publish --locked --no-verify "${selection[@]}"
