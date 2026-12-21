@@ -19,6 +19,7 @@ use std::fmt::Debug;
 use std::fmt::Formatter;
 
 use acton_ern::prelude::*;
+use acton_executor::TurnBudget;
 use tokio::sync::mpsc::Receiver;
 use tokio_util::task::TaskTracker;
 
@@ -97,6 +98,8 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
 
     /// MPSC receiver for incoming messages.
     pub(crate) inbox: Receiver<Envelope>,
+    /// Maximum number of consecutive ready turns.
+    pub(crate) turn_budget: TurnBudget,
     /// Asynchronous hook executed before the actor starts its message loop.
     pub(crate) before_start: AsyncLifecycleHandler<Model>,
     /// Asynchronous hook executed after the actor starts its message loop.
@@ -153,6 +156,11 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
 
 // implement getter functions for ManagedActor
 impl<ActorState, Model: Default + Send + Debug + 'static> ManagedActor<ActorState, Model> {
+    /// Returns this actor's cooperative execution budget.
+    pub const fn turn_budget(&self) -> TurnBudget {
+        self.turn_budget
+    }
+
     /// Returns a reference to the actor's unique identifier (`Ern`).
     #[inline]
     pub const fn id(&self) -> &Ern {

@@ -42,6 +42,7 @@ name = "acton-reactive"
 version = "10.1.0"
 dependencies = [
  "acton-ern",
+ "acton-executor",
  "acton-macro",
  "acton_test",
  "ansi_term",

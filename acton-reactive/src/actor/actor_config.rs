@@ -15,6 +15,7 @@
  */
 
 use acton_ern::Ern;
+use acton_executor::TurnBudget;
 
 use crate::actor::{Escalation, RestartLimiterConfig, RestartPolicy, SupervisionStrategy};
 use crate::common::{BrokerRef, ParentRef};
@@ -62,6 +63,8 @@ pub struct ActorConfig {
     /// Optional custom inbox capacity for this actor.
     /// If `None`, uses the global default from configuration.
     inbox_capacity: Option<usize>,
+    /// Maximum number of ready turns before yielding to the runtime.
+    turn_budget: TurnBudget,
     /// The restart policy for this actor when supervised.
     /// Defaults to `RestartPolicy::Permanent`.
     restart_policy: RestartPolicy,
@@ -95,6 +98,7 @@ impl ActorConfig {
             broker,
             parent: None,
             inbox_capacity: None,
+            turn_budget: TurnBudget::default(),
             restart_policy: RestartPolicy::default(),
             supervision_strategy: SupervisionStrategy::default(),
             escalation: Escalation::default(),
@@ -119,6 +123,22 @@ impl ActorConfig {
     pub const fn with_inbox_capacity(mut self, capacity: usize) -> Self {
         self.inbox_capacity = Some(capacity);
         self
+    }
+
+    /// Limits how many ready turns this actor can run before yielding to Tokio.
+    ///
+    /// Every envelope counts, including internal messages. A handler that
+    /// suspends gives the actor a fresh budget. A yield neither interrupts a
+    /// handler nor forces pending read-only handlers to flush.
+    #[must_use]
+    pub const fn with_turn_budget(mut self, budget: TurnBudget) -> Self {
+        self.turn_budget = budget;
+        self
+    }
+
+    /// Returns the configured cooperative limit, initially [`TurnBudget::DEFAULT`].
+    pub const fn turn_budget(&self) -> TurnBudget {
+        self.turn_budget
     }
 
     /// Sets the restart policy for this actor when supervised.
@@ -218,6 +238,7 @@ impl ActorConfig {
             broker,
             parent: Some(parent),
             inbox_capacity: None,
+            turn_budget: TurnBudget::default(),
             restart_policy: RestartPolicy::default(),
             supervision_strategy: SupervisionStrategy::default(),
             escalation: Escalation::default(),

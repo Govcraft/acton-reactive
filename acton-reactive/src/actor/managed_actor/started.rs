@@ -17,7 +17,7 @@
 use std::any::{Any, TypeId};
 use std::fmt::Debug;
 use std::panic::AssertUnwindSafe;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::future::join_all;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -32,9 +32,7 @@ use crate::common::{
     ReadOnlyHandlerError,
 };
 use crate::message::{
-    BrokerRequestEnvelope, CascadeTerminate, ChildTerminated, MessageAddress,
-    RegisterSupervisedChild, RemoveAllSubscriptions, RestartDue, SupervisedChildStarted,
-    SystemSignal, UnregisterSupervisedChild,
+    CascadeTerminate, ChildTerminated, MessageAddress, RemoveAllSubscriptions, SystemSignal,
 };
 use crate::traits::ActorHandleInterface;
 
@@ -155,6 +153,8 @@ macro_rules! run_lifecycle_hook {
         }
     }};
 }
+
+mod driver;
 
 /// Implements methods specific to a `ManagedActor` in the `Started` state.
 impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
@@ -679,183 +679,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         read_only_reactors: &ReactorMap<Actor>,
     ) -> TerminationReason {
         run_lifecycle_hook!(self, after_start, "after_start");
-        assert!(
-            self.cancellation_token.is_some(),
-            "ManagedActor in Started state must always have a cancellation_token"
-        );
-        let cancel_token = self.cancellation_token.clone().unwrap();
-        let mut cancel = Box::pin(cancel_token.cancelled());
-
-        let mut read_only_futures: FuturesUnordered<FutureBoxReadOnlyOutcome> =
-            FuturesUnordered::new();
-        let high_water_mark = CONFIG.limits.concurrent_handlers_high_water_mark;
-        let max_wait_duration = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
-        let mut last_flush_time = Instant::now();
-
-        // Track the termination reason. An `Option` rather than a deferred-init
-        // binding because a graceful stop records its reason and then keeps
-        // looping to drain the inbox, so the value is set before the loop ends
-        // rather than at the moment it ends.
-        let mut termination_reason: Option<TerminationReason> = None;
-
-        loop {
-            // Children recorded by a handler are handed to start tasks here, at
-            // the top of the turn, before this actor waits for anything else.
-            // Deliberately not inside the message arm: a handler's registration
-            // must be acted on even if no further message ever arrives, and both
-            // supervision arms below `continue` back to here rather than falling
-            // through. No await: the start itself runs elsewhere and reports
-            // back through the inbox, so a child slow to start cannot stop this
-            // actor from taking messages.
-            if self.supervision.has_pending_starts() {
-                self.launch_pending_starts();
-            }
-
-            tokio::select! {
-                () = &mut cancel => {
-                    trace!("Forceful cancellation triggered for actor: {}", self.id());
-                    self.flush_read_only_handlers(&mut read_only_futures).await;
-                    // Parent-initiated shutdown via cancellation token. This is
-                    // the forceful path, so it abandons the backlog deliberately.
-                    termination_reason = Some(TerminationReason::ParentShutdown);
-                    break;
-                }
-
-                () = tokio::time::sleep_until((last_flush_time + max_wait_duration).into()), if !read_only_futures.is_empty() => {
-                    self.flush_read_only_handlers(&mut read_only_futures).await;
-                    last_flush_time = Instant::now();
-                }
-
-                incoming_opt = self.inbox.recv() => {
-                    let Some(incoming_envelope) = incoming_opt else {
-                        // No more messages. Either the drain that a stop signal
-                        // started has finished, in which case the reason is
-                        // already recorded and must be kept, or the inbox closed
-                        // with no stop signal at all, which is unexpected.
-                        if termination_reason.is_none() {
-                            termination_reason = Some(TerminationReason::InboxClosed);
-                        }
-                        break;
-                    };
-                    // Extract envelope and type_id, handling BrokerRequestEnvelope indirection
-                    let (mut envelope, type_id) = if let Some(broker_req) = incoming_envelope
-                        .message.as_any().downcast_ref::<BrokerRequestEnvelope>()
-                    {
-                        (
-                            Envelope::new(broker_req.message.clone(), incoming_envelope.reply_to.clone(), incoming_envelope.recipient.clone()),
-                            dispatch_message_type(broker_req.message.as_ref())
-                        )
-                    } else {
-                        let type_id = dispatch_message_type(incoming_envelope.message.as_ref());
-                        (incoming_envelope, type_id)
-                    };
-
-                    #[cfg(feature = "ipc")]
-                    if crate::common::ipc::security::message_context(envelope.message.as_ref())
-                        .is_some_and(crate::common::ipc::IpcConnectionContext::is_revoked)
-                    {
-                        continue;
-                    }
-
-                    // Supervision bookkeeping runs ahead of handler dispatch and is
-                    // never user-dispatchable. Compared by TypeId against the value
-                    // already computed above, so the hot path costs integer compares
-                    // rather than a downcast per message.
-                    if type_id == TypeId::of::<RegisterSupervisedChild>() {
-                        if let Some(registration) = dispatch_message_payload(envelope.message.as_ref()).as_any().downcast_ref::<RegisterSupervisedChild>() {
-                            self.register_supervised_child(registration);
-                        }
-                        continue;
-                    } else if type_id == TypeId::of::<SupervisedChildStarted>() {
-                        if let Some(started) = dispatch_message_payload(envelope.message.as_ref()).as_any().downcast_ref::<SupervisedChildStarted>() {
-                            self.record_started_child(started);
-                        }
-                        continue;
-                    } else if type_id == TypeId::of::<UnregisterSupervisedChild>() {
-                        if let Some(release) = dispatch_message_payload(envelope.message.as_ref()).as_any().downcast_ref::<UnregisterSupervisedChild>() {
-                            self.unregister_supervised_child(release);
-                        }
-                        continue;
-                    } else if type_id == TypeId::of::<RestartDue>() {
-                        if let Some(due) = dispatch_message_payload(envelope.message.as_ref()).as_any().downcast_ref::<RestartDue>() {
-                            self.record_restart_due(due);
-                        }
-                        continue;
-                    }
-
-                    // `ChildTerminated` is intercepted too, and is the one that
-                    // deliberately does **not** `continue`. The arms above are
-                    // crate-internal messages a user cannot handle. This one is
-                    // public, is in the prelude, and has user handlers pinned in
-                    // this crate's own test suite — and until this release the
-                    // deprecated supervision config setters actively instructed
-                    // people to write one. Skipping dispatch here would silently
-                    // break every one of them, so the restart engine does its
-                    // bookkeeping and then lets the message carry on.
-                    //
-                    // Bookkeeping first, so that a user handler which inspects
-                    // its supervisor sees the decision already recorded rather
-                    // than a half-updated registry.
-                    if type_id == TypeId::of::<ChildTerminated>() {
-                        if let Some(notice) = dispatch_message_payload(envelope.message.as_ref()).as_any().downcast_ref::<ChildTerminated>() {
-                            self.record_child_terminated(notice);
-                        }
-                    }
-
-                    // Dispatch to registered handler or handle system signals
-                    if let Some(reactor) = mutable_reactors.get(&type_id) {
-                        self.flush_read_only_handlers(&mut read_only_futures).await;
-                        last_flush_time = Instant::now();
-                        #[cfg(feature = "ipc")]
-                        if crate::common::ipc::security::message_context(envelope.message.as_ref())
-                            .is_some_and(crate::common::ipc::IpcConnectionContext::is_revoked)
-                        {
-                            continue;
-                        }
-                        self.dispatch_mutable_handler(reactor, &mut envelope).await;
-                    } else if let Some(reactor) = read_only_reactors.get(&type_id) {
-                        self.enqueue_read_only_handler(reactor, &mut envelope, &read_only_futures);
-                        if read_only_futures.len() >= high_water_mark {
-                            self.flush_read_only_handlers(&mut read_only_futures).await;
-                            last_flush_time = Instant::now();
-                        }
-                    } else if let Some(stop_reason) = graceful_stop_reason(type_id, dispatch_message_payload(envelope.message.as_ref()).as_any()) {
-                        // Both stop signals shut down identically; they differ
-                        // only in the reason recorded. `CascadeTerminate` means
-                        // the supervisor above is going away, which must never
-                        // read as a restartable termination, so it reports
-                        // `ParentShutdown` where a user-initiated `stop()`
-                        // reports `Normal`.
-                        self.flush_read_only_handlers(&mut read_only_futures).await;
-                        trace!("Stop signal ({:?}) received for actor: {}. Closing inbox.", stop_reason, self.id());
-                        run_lifecycle_hook!(self, before_stop, "before_stop");
-                        self.inbox.close();
-                        termination_reason = Some(stop_reason);
-                        // Do NOT break. Closing the inbox rejects *new* sends,
-                        // which makes what is already buffered a finite backlog,
-                        // so draining it terminates: a handler can no longer feed
-                        // this loop, and any message it does send to a closed
-                        // inbox fails rather than extending the work. Keep
-                        // dispatching until `recv()` reports the backlog empty.
-                        //
-                        // This drain is the documented contract for
-                        // `SystemSignal::Terminate` and shipped through v0.6.0.
-                        // It was dropped in 79aeb80c (v7.0.0) as a side effect of
-                        // making a new deferred-init `termination_reason` binding
-                        // compile, not as a deliberate change, and the `basic`
-                        // example has failed intermittently ever since.
-                    } else {
-                        trace!("No handler found for message type {:?} for actor {}", type_id, self.id());
-                    }
-                }
-            }
-        }
-
-        // Drain any in-flight read-only handlers (dispatching their collected
-        // errors) before reporting the reason.
-        self.flush_read_only_handlers(&mut read_only_futures).await;
-
-        termination_reason.unwrap_or(TerminationReason::InboxClosed)
+        driver::run(self, mutable_reactors, read_only_reactors).await
     }
 
     /// Final cleanup shared by every termination path: purge this actor's broker

@@ -1,0 +1,285 @@
+//! Tokio owns readiness. The portable executor accounts for each event,
+//! flushes pending work and carries the stop reason through a graceful drain.
+
+use std::any::TypeId;
+use std::fmt::Debug;
+use std::pin::{pin, Pin};
+use std::time::{Duration, Instant};
+
+use acton_executor::{Driver, Turn};
+use futures::stream::FuturesUnordered;
+use tokio_util::sync::WaitForCancellationFutureOwned;
+use tracing::trace;
+
+use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
+#[cfg(feature = "catch-handler-panics")]
+use super::{log_lifecycle_panic, AssertUnwindSafe, FutureExt};
+use crate::actor::{ManagedActor, TerminationReason};
+use crate::common::config::CONFIG;
+use crate::common::{Envelope, FutureBoxReadOnlyOutcome, ReactorMap};
+use crate::message::{
+    BrokerRequestEnvelope, ChildTerminated, RegisterSupervisedChild, RestartDue,
+    SupervisedChildStarted, UnregisterSupervisedChild,
+};
+
+struct TokioDriver<'a, Model: Default + Send + Debug + 'static> {
+    actor: &'a mut ManagedActor<Started, Model>,
+    mutable: &'a ReactorMap<Model>,
+    read_only: &'a ReactorMap<Model>,
+    reads: FuturesUnordered<FutureBoxReadOnlyOutcome>,
+    high_water_mark: usize,
+    max_wait: Duration,
+    last_flush: Instant,
+    cancelled: Pin<&'a mut WaitForCancellationFutureOwned>,
+}
+
+pub(super) async fn run<Model: Default + Send + Debug + 'static>(
+    actor: &mut ManagedActor<Started, Model>,
+    mutable: &ReactorMap<Model>,
+    read_only: &ReactorMap<Model>,
+) -> TerminationReason {
+    let Some(token) = actor.cancellation_token.clone() else {
+        panic!("ManagedActor in Started state must always have a cancellation_token");
+    };
+    let budget = actor.turn_budget();
+    let mut driver = TokioDriver {
+        actor,
+        mutable,
+        read_only,
+        reads: FuturesUnordered::new(),
+        high_water_mark: CONFIG.limits.concurrent_handlers_high_water_mark,
+        max_wait: Duration::from_millis(CONFIG.timeouts.read_only_handler_flush),
+        last_flush: Instant::now(),
+        cancelled: pin!(token.cancelled_owned()),
+    };
+    acton_executor::run(&mut driver, budget).await
+}
+
+impl<Model: Default + Send + Debug + 'static> Driver for TokioDriver<'_, Model> {
+    type Exit = TerminationReason;
+
+    #[inline]
+    async fn turn(&mut self) -> Turn<Self::Exit> {
+        // A handler may have registered a child and no more mail may arrive.
+        // Launch before waiting, also after private supervision messages.
+        if self.actor.supervision.has_pending_starts() {
+            self.actor.launch_pending_starts();
+        }
+
+        // Construct the sleep only when reads are pending. A disabled
+        // select branch still evaluates its future expression.
+        let mut envelope = tokio::select! {
+            () = &mut self.cancelled => {
+                trace!("Forceful cancellation triggered for actor: {}", self.actor.id());
+                return Turn::Stop(TerminationReason::ParentShutdown);
+            }
+            () = async {
+                tokio::time::sleep_until((self.last_flush + self.max_wait).into()).await;
+            }, if !self.reads.is_empty() => return Turn::Flush,
+            message = self.actor.inbox.recv() => match message {
+                Some(envelope) => envelope,
+                None => return Turn::Closed(TerminationReason::InboxClosed),
+            }
+        };
+
+        // Preserve the routing addresses when unwrapping a broker message.
+        if let Some(request) = envelope
+            .message
+            .as_any()
+            .downcast_ref::<BrokerRequestEnvelope>()
+        {
+            envelope.message = request.message.clone();
+        }
+        #[cfg(feature = "ipc")]
+        if revoked(&envelope) {
+            return Turn::Continue;
+        }
+        let type_id = dispatch_message_type(envelope.message.as_ref());
+        if self.handle_supervision(type_id, &envelope) {
+            return Turn::Continue;
+        }
+
+        if let Some(reactor) = self.mutable.get(&type_id) {
+            self.flush().await;
+            // A caller may have lost access while previous reads finished.
+            #[cfg(feature = "ipc")]
+            if revoked(&envelope) {
+                return Turn::Continue;
+            }
+            self.actor
+                .dispatch_mutable_handler(reactor, &mut envelope)
+                .await;
+        } else if let Some(reactor) = self.read_only.get(&type_id) {
+            self.actor
+                .enqueue_read_only_handler(reactor, &mut envelope, &self.reads);
+            if self.reads.len() >= self.high_water_mark {
+                return Turn::Flush;
+            }
+        } else if let Some(reason) = graceful_stop_reason(
+            type_id,
+            dispatch_message_payload(envelope.message.as_ref()).as_any(),
+        ) {
+            return Turn::Drain(reason);
+        } else {
+            trace!(
+                "No handler found for message type {type_id:?} for actor {}",
+                self.actor.id()
+            );
+        }
+        Turn::Continue
+    }
+
+    async fn yield_now(&mut self) {
+        // Tokio defers the wake until the scheduler has serviced other work.
+        tokio::task::yield_now().await;
+    }
+
+    async fn flush(&mut self) {
+        if !self.reads.is_empty() {
+            self.actor.flush_read_only_handlers(&mut self.reads).await;
+        }
+        self.last_flush = Instant::now();
+    }
+
+    async fn close(&mut self, reason: &Self::Exit) {
+        trace!(
+            "Stop signal ({reason:?}) received for actor: {}. Closing inbox.",
+            self.actor.id()
+        );
+        run_lifecycle_hook!(self.actor, before_stop, "before_stop");
+        // Keep receiving what was accepted before the close. The executor
+        // returns this reason at EOF unless a forceful shutdown intervenes.
+        self.actor.inbox.close();
+    }
+}
+
+impl<Model: Default + Send + Debug + 'static> TokioDriver<'_, Model> {
+    /// Returns true for private notices. Public termination notices also go
+    /// through user dispatch, after the restart decision is visible.
+    fn handle_supervision(&mut self, type_id: TypeId, envelope: &Envelope) -> bool {
+        let payload = || dispatch_message_payload(envelope.message.as_ref()).as_any();
+        if type_id == TypeId::of::<RegisterSupervisedChild>() {
+            if let Some(registration) = payload().downcast_ref() {
+                self.actor.register_supervised_child(registration);
+            }
+        } else if type_id == TypeId::of::<SupervisedChildStarted>() {
+            if let Some(started) = payload().downcast_ref() {
+                self.actor.record_started_child(started);
+            }
+        } else if type_id == TypeId::of::<UnregisterSupervisedChild>() {
+            if let Some(release) = payload().downcast_ref() {
+                self.actor.unregister_supervised_child(release);
+            }
+        } else if type_id == TypeId::of::<RestartDue>() {
+            if let Some(due) = payload().downcast_ref() {
+                self.actor.record_restart_due(due);
+            }
+        } else {
+            if type_id == TypeId::of::<ChildTerminated>() {
+                if let Some(notice) = payload().downcast_ref() {
+                    self.actor.record_child_terminated(notice);
+                }
+            }
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(feature = "ipc")]
+fn revoked(envelope: &Envelope) -> bool {
+    use crate::common::ipc::security::{message_context, IpcConnectionContext};
+    message_context(envelope.message.as_ref()).is_some_and(IpcConnectionContext::is_revoked)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::mem;
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::actor::{ActorConfig, Idle};
+    use crate::message::SystemSignal;
+    use crate::prelude::{ActorHandleInterface, ActorRuntime, Reply, TurnBudget};
+
+    // Poll the real driver against a pre-filled inbox. No thread timing or
+    // Tokio scheduling order is needed to observe the boundaries.
+    #[tokio::test]
+    async fn ignored_envelopes_and_the_stop_signal_count_toward_the_limit() {
+        let budget = TurnBudget::new(2).unwrap();
+        let config = ActorConfig::new_with_name("budget")
+            .unwrap()
+            .with_turn_budget(budget);
+        let runtime = ActorRuntime::default();
+        let mut idle = ManagedActor::<Idle, ()>::new(Some(&runtime), Some(&config));
+        let count = Arc::new(AtomicUsize::new(0));
+        let handled = count.clone();
+        idle.mutate_on::<u32>(move |_, _| {
+            handled.fetch_add(1, Ordering::Relaxed);
+            Reply::ready()
+        });
+
+        let sender = idle.handle().clone();
+        sender.send(0_u8).await;
+        sender.send(1_u32).await;
+        sender.send(2_u32).await;
+        sender.send(SystemSignal::Terminate).await;
+        sender.send(3_u32).await;
+        let handlers = mem::take(&mut idle.message_handlers);
+        let reads = mem::take(&mut idle.read_only_handlers);
+        let mut actor: ManagedActor<Started, ()> = idle.into();
+        assert_eq!(actor.turn_budget(), budget);
+        let mut task = pin!(run(&mut actor, &handlers, &reads));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(task.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(task.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert!(sender.outbox.is_closed());
+        assert_eq!(
+            task.as_mut().poll(&mut cx),
+            Poll::Ready(TerminationReason::Normal)
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn a_yield_between_a_read_and_a_write_preserves_the_read_barrier() {
+        let config = ActorConfig::new_with_name("barrier")
+            .unwrap()
+            .with_turn_budget(TurnBudget::new(1).unwrap());
+        let runtime = ActorRuntime::default();
+        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), Some(&config));
+        let reads_done = Arc::new(AtomicUsize::new(0));
+        let finished = reads_done.clone();
+        idle.act_on::<u8>(move |_, _| {
+            let finished = finished.clone();
+            Reply::pending(async move {
+                tokio::task::yield_now().await;
+                finished.fetch_add(1, Ordering::Relaxed);
+            })
+        });
+        idle.mutate_on::<u32>(move |actor, _| {
+            actor.model = reads_done.load(Ordering::Relaxed);
+            Reply::ready()
+        });
+
+        let sender = idle.handle().clone();
+        sender.send(1_u8).await;
+        sender.send(2_u8).await;
+        sender.send(3_u32).await;
+        sender.send(SystemSignal::Terminate).await;
+        let handlers = mem::take(&mut idle.message_handlers);
+        let reads = mem::take(&mut idle.read_only_handlers);
+        let mut actor: ManagedActor<Started, usize> = idle.into();
+        assert_eq!(
+            run(&mut actor, &handlers, &reads).await,
+            TerminationReason::Normal
+        );
+        assert_eq!(actor.model, 2);
+    }
+}

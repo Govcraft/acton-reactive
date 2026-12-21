@@ -202,6 +202,7 @@ pub mod prelude {
 
     // External crate re-exports
     pub use acton_ern::*;
+    pub use acton_executor::TurnBudget;
     pub use async_trait::async_trait;
     pub use tokio;
 
