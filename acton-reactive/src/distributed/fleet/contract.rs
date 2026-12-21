@@ -45,7 +45,7 @@ pub struct Placement {
     pub(super) callers: BTreeSet<PeerId>,
     pub(super) admins: BTreeSet<PeerId>,
     pub(super) routes: BTreeMap<(Operation, &'static str), Route>,
-    pub(super) snapshot: Option<(&'static str, Arc<Snapshot>)>,
+    pub(super) snapshot: Option<([u8; 32], Arc<Snapshot>)>,
 }
 
 impl Placement {
@@ -143,8 +143,11 @@ impl Placement {
         if self.snapshot.is_some() || !valid_name(R::MESSAGE_TYPE) {
             return Err(DeliveryError::InvalidMessage);
         }
+        let mut arguments = encode(&query)?;
+        arguments.sort_all_objects();
+        let scope = digest(&bytes(&(R::MESSAGE_TYPE, arguments))?);
         self.snapshot = Some((
-            R::MESSAGE_TYPE,
+            scope,
             Arc::new(move |actor, timeout| {
                 let query = query.clone();
                 Box::pin(async move {

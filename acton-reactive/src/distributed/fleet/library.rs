@@ -318,3 +318,49 @@ pub(super) async fn distribute(
     }
     Err(DeliveryError::Unavailable)
 }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_and_stale_upgrades_cannot_replace_the_active_binary() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("code");
+        let open = || Disk::open(&path, "contract".into());
+        let active = Package::new(b"original").unwrap();
+        let mut state = Directory {
+            code: Some(active.hash),
+            ..Directory::default()
+        };
+        let mut disk = open()?;
+        disk.save(&state, active.clone()).unwrap();
+        let delayed = Package::new(b"stale").unwrap();
+        state.staged = Some(delayed.hash);
+        disk.save(&state, delayed.clone()).unwrap();
+        for version in 0..8 {
+            let package = Package::new(&[version]).unwrap();
+            state.staged = Some(package.hash);
+            let mut altered = package.clone();
+            altered.data.push('A');
+            assert_eq!(
+                disk.save(&state, altered),
+                Err(DeliveryError::InvalidMessage)
+            );
+            disk.save(&state, package).unwrap();
+            assert_eq!(disk.files.packages.len(), 2);
+            assert_eq!(
+                disk.save(&state, delayed.clone()),
+                Err(DeliveryError::StaleRoute)
+            );
+        }
+        drop(disk);
+        assert!(Disk::open(&path, "wrong".into()).is_err());
+        let recovered = open()?;
+        assert_eq!(
+            recovered.get(active.hash).unwrap().decode().unwrap(),
+            b"original"
+        );
+        assert!(recovered.get(delayed.hash).is_none());
+        Ok(())
+    }
+}

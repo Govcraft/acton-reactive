@@ -8,7 +8,7 @@ use super::{
     DeliveryError, Export, Node, PeerId, POLL, RPC,
 };
 use crate::{
-    durable::{ReplicaHandle, ReplicaRole},
+    durable::{Checkpoint, ReplicaHandle, ReplicaRole},
     prelude::{RemoteRequest, Request},
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
@@ -55,7 +55,10 @@ impl Check {
         if owner.worker != peer {
             return Err(DeliveryError::Denied);
         }
-        let point = replica.checkpoint()?;
+        self.admits(owner, &replica.checkpoint()?)
+    }
+
+    fn admits(&self, owner: &Owner, point: &Checkpoint<Directory>) -> Result<bool, DeliveryError> {
         if point.status.view != owner.view
             || point.status.primary != Some(owner.primary)
             || !matches!(
@@ -132,4 +135,68 @@ pub(super) fn publish(
     registration.publish(export.forward::<Check, _, _>(move |peer, request| {
         std::future::ready(request.verify(peer, &replica))
     })?)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::durable::ReplicaStatus;
+
+    #[test]
+    fn a_vote_is_bound_to_the_exact_assignment_view_log_index_and_request() {
+        let primary = PeerId::from_bytes([1; 32]);
+        let owner = Owner {
+            worker: PeerId::from_bytes([2; 32]),
+            token: "offer".into(),
+            epoch: 12,
+            view: 4,
+            primary,
+            code: None,
+        };
+        let mut point = Checkpoint {
+            state: Directory {
+                epoch: 12,
+                owner: Some(owner.clone()),
+                ..Directory::default()
+            },
+            status: ReplicaStatus {
+                role: ReplicaRole::Backup,
+                primary: Some(primary),
+                view: 4,
+                generation: 1,
+                prepared: 12,
+                committed: 12,
+                pending_deliveries: 0,
+                snapshot_through: 8,
+                state_root: [0; 32],
+            },
+            local_sequence: Some(0),
+        };
+        let start = Check::Activate {
+            owner: owner.clone(),
+            image: point.state.image.hash().unwrap(),
+        };
+        let work = Check::Dispatch {
+            owner: owner.clone(),
+            serial: 13,
+            hash: [7; 32],
+        };
+        assert!(start.admits(&owner, &point).unwrap());
+        point.status.prepared = 13;
+        assert!(!work.admits(&owner, &point).unwrap());
+        point.status.committed = 13;
+        point.state.pending = Some([7; 32]);
+        assert!(!start.admits(&owner, &point).unwrap());
+        assert!(work.admits(&owner, &point).unwrap());
+        point.state.pending = Some([8; 32]);
+        assert!(!work.admits(&owner, &point).unwrap());
+        point.state.pending = Some([7; 32]);
+        point.status.role = ReplicaRole::ChangingView;
+        assert!(!work.admits(&owner, &point).unwrap());
+        point.status.role = ReplicaRole::Backup;
+        point.status.view += 1;
+        assert!(!work.admits(&owner, &point).unwrap());
+        point.status.view = 4;
+        point.state.owner.as_mut().unwrap().token.push('2');
+        assert!(!work.admits(&owner, &point).unwrap());
+    }
 }
