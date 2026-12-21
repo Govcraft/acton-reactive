@@ -1,42 +1,65 @@
 # Cross-process actors (the `ipc` feature)
 
+Enable IPC on Unix targets. Add a direct dependency on Serde with
+`derive` for messages declared with `#[acton_message(ipc)]`.
+
 ```toml
-acton-reactive = { version = "10", features = ["ipc"] }
-# or "ipc-messagepack" for compact binary framing (~30-50% smaller)
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+acton-reactive = { version = "11", features = ["ipc"] }
+# Use "ipc-messagepack" for MessagePack framing.
 ```
 
-Actors reachable over a Unix domain socket, so a separate process can send them
-messages. The actor code does not change: exposing an actor is a runtime
-concern, not a handler concern.
+Acton schedules the Unix listener and client tasks. Use
+`acton_reactive::ipc::transport` for the lower-level stream types.
+For a different machine, use [authenticated nodes](distributed.md).
 
 ## Server side
 
 ```rust
+#[acton_message(ipc)]
+struct GetStock { sku: String }
+
+#[acton_message(ipc)]
+struct Stock { units: u32 }
+
+impl Request for GetStock { type Response = Stock; }
+impl RemoteRequest for GetStock {
+    const MESSAGE_TYPE: &'static str = "GetStock";
+}
+
+let registry = app.ipc_registry();
+registry.register::<GetStock>(GetStock::MESSAGE_TYPE);
+registry.register::<Stock>("Stock");
 let handle = builder.start().await;
 app.ipc_expose("inventory", handle)?;          // Result<(), IpcNameInUse>
-let listener = app.start_ipc_listener().await?;
+let mut config = IpcConfig::default();
+config.socket.app_name = Some("inventory-service".into());
+let listener = app.start_ipc_listener_with_config(config).await?;
 ```
 
-`ipc_expose` returns a `Result` in 9.x — the name is a namespace and collisions
-are an error, not a last-write-wins. The exposed name is what remote callers
-address; it is independent of the actor's `Ern`.
-
-Message types crossing the boundary must be registered so both sides agree on
-the wire name:
-
-```rust
-registry.register::<Restock>("Restock");
-```
+`ipc_expose` returns an error when the name is already taken. The remote
+name is independent of the actor's `Ern`. Register both request and reply
+types before serving. The request name must match
+`RemoteRequest::MESSAGE_TYPE`. An unregistered reply can fall back to a
+debug representation, exposing fields and breaking typed deserialization.
 
 `start_ipc_listener_with_config` takes an `IpcConfig` for the socket path,
-connection limit (default 1024), and framing.
+connection limit (default 1024), timeouts and other settings.
+`start_ipc_listener()` loads `ipc.toml` instead. For a coordinated stop,
+await `listener.shutdown_gracefully()` before `app.shutdown_all()`.
 
 ## Client side
 
 ```rust
-let client = IpcClient::connect("/run/myapp/ipc.sock").await?;
-let response: IpcResponse = client.request(envelope).await?;
+let mut config = IpcConfig::default();
+config.socket.app_name = Some("inventory-service".into());
+let client = IpcClient::connect(config.socket_path()).await?;
 ```
+
+Set the same application name on both sides when their executable names
+differ. Both processes must resolve the same runtime directory. An explicit
+`socket.path` overrides the generated path.
 
 | Method | Use for |
 |---|---|
@@ -44,15 +67,25 @@ let response: IpcResponse = client.request(envelope).await?;
 | `request` / `request_with_timeout` | one request, one response |
 | `request_stream` / `request_stream_with_timeout` | one request, many responses |
 
-`request_with_timeout` bounds a remote exchange the way `ask_with_timeout`
-bounds a local one. Bound them: a remote peer that never answers is a much more
-likely failure than a local actor that never answers.
+In 11.0.0, `IpcClient::request_with_timeout` awaits admission to a bounded
+writer queue (64 slots by default) before starting the reply timer. A stalled
+peer can fill the queue. To bound caller latency, apply one outer deadline
+to the whole call, including any application queue. Expiry cannot recall an
+already queued write. Treat the result as unknown and consider duplicate
+effects before retrying. Local `ask_with_timeout` includes mailbox admission.
 
 ## Typed remote requests
 
-`RemoteRequest` is the cross-process analogue of `Request`, so a remote call can
-be typed the same way a local `ask` is rather than passing envelopes around by
-hand. Use it wherever the response type is known at compile time.
+When the response type is known, request it through a remote actor handle.
+
+```rust
+let stock: Stock = client.actor("inventory")
+    .ask(GetStock { sku: "book".into() })
+    .await?;
+```
+
+Typed remote requests return `AskError`, including `PeerRejected` and
+`TransportFailed`. Low-level client operations return `IpcError`.
 
 ## Push to the client
 
@@ -60,33 +93,30 @@ Remote peers can subscribe to broker broadcasts, so the server can push without
 the client polling. This is the right shape for status feeds and progress
 updates; polling over IPC is the same anti-pattern as polling in-process.
 
+In 11.0.0 both `SubscriptionManager::forward_to_subscribers` and the Rust
+client use bounded push queues with `try_send`. A full queue can drop a
+notification. Local broker flushes and request acknowledgments cannot prove
+remote consumption. Use sequence numbers to detect gaps when needed.
+`request_stream` sends frames back to one requester. For pub/sub streams
+use ordinary indexed events with explicit completion and idle expiry.
+
 ## Configuration
 
-`IpcConfig` is populated from an `ipc.toml` searched in two locations (project,
-then XDG config). Keep the socket path outside `/tmp` for anything that
-outlives a session.
+`IpcConfig::load()` selects the first existing file in this order.
 
-`PeerCredentials` gives you the connecting process's uid/gid/pid. A Unix socket
-grants access to anyone who can open the path, so if the actor does anything
-privileged, check credentials rather than trusting filesystem permissions
-alone.
+1. `$XDG_CONFIG_HOME/acton/<binary-stem>/ipc.toml`
+2. `$XDG_CONFIG_HOME/acton/ipc.toml`
+
+The executable's file stem chooses the per-application path. See
+[configuration.md](configuration.md) for the independent server deadlines.
+
+`PeerCredentials` provides peer identity where supported. For privileged
+operations check credentials and restrict access to the socket.
 
 ## Design note
 
-A second process is acton's unit of isolation, not parallelism. Parallelism is
-already free: every actor is a task on the work-stealing runtime, so more cores
-never require another process (contrast actix, where parallelism means placing
-actors on new arbiter threads). Reach for a peer instance when the work needs a
-separate failure or resource domain — crashy FFI, memory-hungry native code, a
-different lifecycle — and accept serialization at the boundary as the price of
-the bulkhead. The peer is a full acton runtime: its actors get supervision,
-restart policies, and panic containment, and a supervised restart rebinds the
-actor's exposed IPC names so remote callers keep addressing a valid handle.
-
-The seam is process death. IPC does not make remote actors equivalent to local
-ones: a remote send can fail because the peer is gone, and the failure surfaces
-as `IpcError` rather than as a supervision event — the supervisor knows nothing
-about a process it did not start. The process itself needs an external
-supervisor (systemd or similar), and on the caller side, model the connection
-as state owned by an actor that can observe it dropping and react, rather than
-assuming a `RemoteActorRef` stays valid.
+Use a separate process when you need independent failure or resource
+boundaries. Supervised restarts inside a running peer rebind exposed
+actor names. Process termination breaks the connection. Let an external
+supervisor restart the process, and give one local actor responsibility
+for observing disconnection and reconnecting. Avoid assuming a `RemoteActorRef` stays valid.

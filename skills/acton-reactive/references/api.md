@@ -1,6 +1,6 @@
-# API reference (acton-reactive 10.x)
+# API reference (acton-reactive 11.0.0)
 
-Exact surface, verified against source. Everything here comes from
+Signatures are abbreviated. Private boxed future aliases describe the callback shape. Everything here comes from
 `acton_reactive::prelude::*` unless noted.
 
 ## Contents
@@ -18,26 +18,51 @@ Exact surface, verified against source. Everything here comes from
 
 ```toml
 [dependencies]
-acton-reactive = "10"
+acton-reactive = "11"
+anyhow = "1" # examples using anyhow::Result
 ```
 
-Features: `catch-handler-panics` (default, wraps handler dispatch in
-`catch_unwind` so a panicking handler cannot kill the actor task), `ipc`,
-`ipc-messagepack`. Tokio is re-exported through the prelude, so you do not need
-to depend on it directly.
+The default `catch-handler-panics` catches unwinding handler panics.
+Choose additional features explicitly.
+
+| Feature | Provides |
+|---|---|
+| `ipc`, `ipc-messagepack` | Unix domain sockets, with optional MessagePack support |
+| `distributed` | Authenticated nodes and explicit typed exports |
+| `ordered`, `crdt` | Replication by majority or local commit and merge, each including `distributed` |
+| `durable` | Both replication policies |
+| `portable` | `acton_core` with `alloc` under `acton_reactive::portable` |
+
+Add `serde` with `derive` directly for `#[acton_message(wire)]` or
+`#[acton_message(ipc)]`. For embedded `no_std` targets depend directly on
+`acton-core` and `acton-executor`. See [portable actors](portable.md).
+
+### Running futures
 
 ```rust
-let mut app: ActorRuntime = ActonApp::launch_async().await;
-app.shutdown_all().await?;      // anyhow::Result<()>
+use acton_reactive::prelude::*;
+use std::time::Duration;
+
+#[acton_main(worker_threads = 2)]
+async fn main() -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let task = runtime::spawn(async { 6 * 7 });
+    assert_eq!(runtime::time::timeout(Duration::from_secs(2), task).await??, 42);
+    app.shutdown_all().await
+}
 ```
 
-`#[acton_main]` wraps `main` the way `#[tokio::main]` does.
+Omit `worker_threads` for the default worker pool, or select
+`#[acton_main(flavor = "current_thread")]` for one driver. In synchronous
+code use `ActonApp::launch()` and `runtime::block_on(app.shutdown_all())`.
+Inside an Acton runtime use `ActonApp::launch_async().await`. See
+[migration](migration.md) for foreign I/O drivers and concrete types.
 
 ## Building an actor
 
 ```rust
 #[acton_actor]              // requires Default + Debug; both are derived
-struct MyState { field: u32 }
+struct MyState { field: usize }
 
 #[acton_message]            // works on structs and enums
 struct MyMessage { data: String }
@@ -49,6 +74,8 @@ default state before handlers are registered. When a field's type has no
 yourself:
 
 ```rust
+use std::io::{stdout, Stdout};
+
 #[acton_actor(no_default)]
 struct Printer { out: Stdout }
 
@@ -57,9 +84,11 @@ impl Default for Printer {
 }
 ```
 
-For a field you can only supply *after* construction — a `watch::Sender` used
-for egress, a handle to a peer actor — prefer `Option<T>` and wire it in on the
-builder (`builder.model.field = Some(..)`) rather than inventing a placeholder.
+A managed state needs `Default + Send + Debug + 'static`. Use `Option<T>`
+when a peer handle is initially absent, then set
+`builder.model.field = Some(...)` before starting. Supply a value with
+`runtime::sync::watch::Sender::new(initial)` in a manual `Default` impl
+if the model publishes snapshots.
 
 Three ways to construct, all returning `ManagedActor<Idle, State>`:
 
@@ -75,7 +104,22 @@ Configure handlers on the `Idle` builder, then consume it:
 let handle: ActorHandle = builder.start().await;
 ```
 
-Subscriptions must be registered **before** `start()`:
+For one-step construction use `app.spawn_actor::<MyState>(setup).await?`
+or `app.spawn_actor_with_setup_fn::<MyState>(config, setup).await?`.
+Each setup closure takes the builder by value and returns a boxed, pinned
+future that starts it and yields an `ActorHandle`.
+
+```rust
+let handle = app.spawn_actor::<MyState>(|mut builder| Box::pin(async move {
+    builder.mutate_on_sync::<MyMessage>(|actor, ctx| {
+        actor.model.field = ctx.message().data.len();
+    });
+    builder.start().await
+})).await?;
+```
+
+For startup subscriptions, call this before consuming the builder.
+A running handle can also subscribe to future broadcasts.
 
 ```rust
 builder.handle().subscribe::<SomeBroadcast>().await;
@@ -83,7 +127,7 @@ builder.handle().subscribe::<SomeBroadcast>().await;
 
 ## Handlers
 
-In 10.x, boxed handler futures require `Send + 'static`, without `Sync`.
+In 11.0.0, boxed handler futures require `Send + 'static`, without `Sync`.
 Closures and messages keep their existing `Send + Sync` bounds. Await Send-only
 I/O directly in `Reply::pending`; `mutate_on` waits for completion before the
 next mailbox message. Runtime clones share the root registry, so shutdown from
@@ -108,9 +152,13 @@ In practice you write the closure and let inference do the rest:
 | `act_on<M>` | `&ManagedActor` | `FutureBox` |
 | `mutate_on_sync<M>` | `&mut ManagedActor` | nothing; no `.await` allowed |
 | `act_on_sync<M>` | `&ManagedActor` | nothing |
-| `try_mutate_on<M, T, E>` | `&mut ManagedActor` | `Result<T, E>` |
-| `try_act_on<M, T, E>` | `&ManagedActor` | `Result<T, E>` |
-| `on_error<M, E>` | `&mut ManagedActor` | centralised handler for the `try_*` pair |
+| `try_mutate_on<M, T, E>` | `&mut ManagedActor` | boxed future yielding `Result<T, E>` |
+| `try_act_on<M, T, E>` | `&ManagedActor` | boxed future yielding `Result<T, E>` |
+| `on_error<M, E>` | `&mut ManagedActor` | boxed unit future for handling an error |
+
+Use `Reply::try_ok`, `Reply::try_err` or `Reply::try_pending` in fallible
+handlers. Acton discards an `Ok` payload. Send a typed reply explicitly
+on every path where an `ask` caller needs an answer.
 
 Inside a handler: `actor.model` is your state, `ctx.message()` is the message,
 `ctx.reply_envelope()` is how you answer the sender.
@@ -120,32 +168,59 @@ Return `Reply::ready()` for synchronous completion, or
 *before* the async block; the closure is `Fn`, so it cannot move captured
 values out.
 
-**The ordering guarantee, precisely** (`actor/managed_actor/started.rs`):
+**The ordering guarantee, precisely** (`actor/managed_actor/started/driver.rs`):
 
 - `mutate_on` dispatch is awaited inline in the message loop. The pending
   future completes before the actor takes its next message.
-- `act_on` futures are pushed into a `FuturesUnordered` and drained
-  concurrently with subsequent messages, up to a high-water mark (default 100).
+- The actor invokes the `act_on` closure inline and collects its futures
+  in `FuturesUnordered`. It polls them together on a flush. The defaults
+  are 10 ms or 100 futures. A mutation or graceful shutdown also drains the batch.
+  While draining, the actor waits for **all** those futures before receiving
+  another message. Avoid waiting for a later message to that actor in any
+  of these futures.
+- A reply only establishes the effects that preceded sending it. A later
+  mutable query can serve as a barrier for earlier awaited handler work.
 
-So a reply from a `mutate_on` handler proves its async work finished; a reply
-from an `act_on` handler proves only that the work started.
+For independent I/O that must overlap later arrivals, the public
+`ActorHandleInterface::tracker()` returns the actor's task tracker. Its
+`spawn` method can register work while the actor runs. The actor closes its tracker immediately after submitting the main task.
+`spawn` still permits adding tasks to a closed group. `try_spawn_on`
+requires an open group. `stop()` waits
+for them. Never await your own `stop()` or your own tracker's `wait()` in
+a handler or tracked task. The tracker does not cancel tasks, supervise
+panics or bound concurrency. Give the actor admission control, arrange
+cancellation when the actor drops, and report outcomes by message.
+
+## Runtime lifetime
+
+Clones share the root registry in 11.0.0. `actor_count()` counts registered
+roots, including stopped ones. Reuse long-lived actors for repeated requests.
+`shutdown_all()` shuts down distributed nodes when enabled, attempts a
+broker flush, concurrently stops roots within
+the system shutdown timeout, then stops the broker. Root failures are logged
+and timeout triggers cancellation. A successful return alone does not
+confirm every application effect.
 
 ## Lifecycle hooks
 
-Registered on the builder, each taking an async closure:
+Lifecycle hooks receive a shared actor reference. Clone handles or copy
+state before returning a `Send + 'static` future. For example, register
+these on the builder.
 
 ```rust
-builder.before_start(|actor| async move { ... });
-builder.after_start(|actor| async move { ... });
-builder.before_stop(|actor| async move { ... });
-builder.after_stop(|actor| async move { ... });
+builder.before_start(|_| Reply::ready());
+builder.after_start(|_| Reply::ready());
+builder.before_stop(|_| Reply::ready());
+builder.after_stop(|_| Reply::ready());
 ```
 
-**`after_start` does not gate the mailbox.** A future returned from it runs
-alongside the message loop, so the actor can answer messages while
-initialisation is still running. If callers must not see an uninitialised
-actor, hold their reply envelope in `model` and answer once you are ready,
-rather than assuming "started" means "ready".
+`start().await` awaits `before_start` and spawns the actor task. That task
+awaits `after_start` before receiving messages. A handle can be available
+while the hook runs. Use a readiness query when callers need confirmation
+and distinguish completion of the hook from success of initialization.
+On a graceful stop, `before_stop` precedes closing and draining the inbox.
+Forced cancellation can skip it. Cleanup queues unsubscription, attempts
+child shutdown and then awaits `after_stop`.
 
 ## Sending and asking
 
@@ -153,6 +228,7 @@ From `ActorHandleInterface`:
 
 ```rust
 fn send(&self, message: impl ActonMessage) -> impl Future<Output = ()>
+fn send_sync(&self, message: impl ActonMessage, recipient: &ActorHandle) -> anyhow::Result<()>
 fn ask<R: Request>(&self, request: R) -> impl Future<Output = Result<R::Response, AskError>>
 fn ask_with_timeout<R: Request>(&self, request: R, timeout: Duration) -> ...
 fn stop(&self) -> impl Future<Output = anyhow::Result<()>>
@@ -164,7 +240,23 @@ fn reply_address(&self) -> MessageAddress
 fn create_envelope(&self, recipient: Option<MessageAddress>) -> OutboundEnvelope
 ```
 
-`ask` requires the message to declare its answer:
+Use `handle.send(msg).await` for a one-way notification. It can wait for
+mailbox capacity and returns `()` even on delivery failure. The return address
+on that envelope is the target handle itself. When actor A needs an answer
+from B as another mailbox message, use this inside A's handler.
+
+```rust
+let envelope = ctx.new_envelope(&peer.reply_address());
+Reply::pending(async move { envelope.send(request).await })
+```
+
+B replies via `ctx.reply_envelope()`. Use `envelope.try_send(...).await`
+to observe delivery failures. This asynchronous method can wait for
+capacity. Success confirms admission only.
+`children()` and `find_child()` read a legacy map of adopted children.
+It retains stopped children and excludes blueprint registrations.
+
+`ask` requires the message to declare its answer.
 
 ```rust
 impl Request for GetCount {
@@ -172,35 +264,32 @@ impl Request for GetCount {
 }
 ```
 
-One request type has exactly one response type, on purpose: a mismatched pair
-becomes a compile error rather than a runtime surprise. If the same payload
-needs two different answers in two contexts, define two request types.
+The request type determines the caller's result type. A handler can still
+send a different message, yielding `AskError::UnexpectedReply` at runtime.
 
 `ask` resolves on the **first** reply, with `DEFAULT_ASK_TIMEOUT` (30s) unless
 you use `ask_with_timeout`. The deadline covers the whole exchange including
 delivery, because a full inbox makes delivery itself wait.
 
-`AskError`:
+`AskError` is non-exhaustive. Include a fallback match arm.
 
 | Variant | Means |
 |---|---|
 | `Undeliverable` | the actor is gone or stopping |
-| `NoReply` | the handler returned without replying |
-| `TimedOut` | deadline elapsed |
-| `Cancelled` | the actor shut down mid-exchange |
-| `UnexpectedReply` | handler sent a type other than `R::Response` |
+| `NoReply` | all reply addresses were dropped before a response |
+| `TimedOut` | deadline elapsed, admitted work can still complete |
+| `Cancelled` | cancelled before delivery |
+| `UnexpectedReply` | reply had the wrong type |
+| `PeerRejected` | the remote peer rejected the request |
+| `TransportFailed` | remote transport failed |
 
-`NoReply` exists so a handler that forgets to reply produces an error rather
-than a caller that waits forever.
+A `mutate_on` handler blocks its mailbox until its future returns. A request
+to another actor can complete via the private reply channel. Asking yourself
+or forming a cycle of waiting actors can stall until timeout. Wrapping the
+wait in `Reply::pending` still blocks. Prefer asynchronous reply messages.
 
-**Never `ask` from inside a `mutate_on` handler.** Mutable handlers are awaited
-inline on the message loop, so the actor cannot process the message that would
-answer. Asking your own handle can never succeed; asking another actor
-deadlocks the moment it asks back. Send instead, or move the exchange into a
-`Reply::pending` future, or ask from outside the actor.
-
-`send_sync` exists but spawns a blocking task and builds a new runtime. Avoid
-it.
+`send_sync` schedules a broker request via the current runtime or a shared
+fallback. Prefer awaited delivery when order or admission matters.
 
 ## Sending later
 
@@ -216,10 +305,8 @@ fn with_clock(&self, clock: Arc<dyn Clock>) -> ActorHandle
 fn clock(&self) -> Arc<dyn Clock>
 ```
 
-Reach for these instead of `tokio::spawn` plus `tokio::time::sleep`. That task
-belongs to nobody: it survives shutdown, cannot be cancelled, and can only be
-tested by sleeping. A `ScheduledSend` ends when the actor does, reports what
-became of it, and runs on an injectable clock.
+A `ScheduledSend` ends when the actor does, reports the outcome and runs
+on an injectable clock. `send_at` takes a `std::time::Instant`.
 
 `ScheduledSend`:
 
@@ -233,17 +320,18 @@ async fn outcome(&self) -> ScheduledSendOutcome     // barrier
 async fn wait_for_deliveries(&self, at_least: u64) -> u64
 ```
 
-Dropping it does **not** cancel the schedule. `outcome` and
-`wait_for_deliveries` always resolve — they report `Abandoned` rather than
-hanging if the timer is torn down — which is what makes them usable as test
-barriers in place of a sleep.
+Dropping the handle leaves the schedule active. `outcome()` waits for
+settlement, so a repeating schedule can wait indefinitely. Use
+`wait_for_deliveries(n)` to get the actual count, which can be below
+`n` on early settlement. Cancellation cannot recall a send already waiting
+for mailbox capacity.
 
 `ScheduledSendOutcome`:
 
 | Variant | Means |
 |---|---|
 | `Delivered` | reached the inbox; terminal for one-shots only |
-| `Cancelled` | `cancel()` beat the deadline |
+| `Cancelled` | cancellation ended the schedule |
 | `Abandoned` | the actor's inbox closed first |
 | `Undeliverable { detail }` | came due, but the send failed |
 
@@ -253,7 +341,7 @@ The first tick lands **one whole interval after the call**, never immediately
 (Erlang's `timer:send_interval` convention). `send` first if you also want one
 now.
 
-`Interval` cannot be zero — a zero interval is a spin loop, not a schedule.
+`Interval` requires a nonzero duration.
 Build it with `Interval::new(Duration)`, `from_secs`, `from_millis` (all
 returning `Option`) or `Duration::try_into()`, which yields `ZeroInterval`.
 
@@ -261,7 +349,7 @@ returning `Option`) or `Duration::try_into()`, which yields `ZeroInterval`.
 
 | Variant | Next deadline | Use for |
 |---|---|---|
-| `FixedRate` | `armed_at + n * interval` — a grid that slow sends do not shift | ticks that mark *times* |
+| `FixedRate` | `armed_at + n * interval` on a fixed grid | ticks that mark *times* |
 | `FixedDelay` | `now_after_send + interval` | ticks that mark *gaps* |
 
 **Missed ticks are skipped and coalesced.** If a schedule falls behind, the
@@ -269,17 +357,17 @@ deadlines that went by are stepped over rather than fired as a burst; at most
 one tick is ever pending. So advancing a clock by three intervals delivers
 **one** message, not three, under either cadence.
 
-A repeating schedule never settles on `Delivered`. It runs until cancelled, the
-actor stops, or a delivery fails — including when the returned handle is
-dropped, which is worth being deliberate about.
+A repeating schedule remains active until cancellation, actor stop or
+delivery failure. Dropping the returned handle leaves it running.
 
 ### Testing scheduled sends
 
-`tokio::time::pause` does not work here: it needs the `test-util` feature and a
-current-thread runtime, while `#[acton_test]` builds a multi-thread one. Inject
-a `ManualClock` instead.
+Use `ManualClock` for sends on the returned handle. This does not advance
+unrelated runtime timers or the local `ask` deadline.
 
 ```rust
+use std::{sync::Arc, time::Duration};
+
 let clock = Arc::new(ManualClock::new());
 let scheduled = handle.with_clock(clock.clone()).send_after(Tick, Duration::from_secs(60));
 
@@ -289,7 +377,7 @@ assert_eq!(scheduled.outcome().await, ScheduledSendOutcome::Delivered);
 ```
 
 `Clock` is a two-method trait: `now()` and `timer(deadline) -> Timer`. `timer`
-is deliberately *not* `async` — it registers the deadline before returning, so
+registers the deadline synchronously before returning, so
 a test that arms a schedule and immediately advances the clock is not racing
 the timer task's first poll. `ManualClock::armed()` is exact for the same
 reason. `ManualClock` also has `starting_at`, `advance`, and `advance_to`,
@@ -303,7 +391,7 @@ ActorConfig::new_with_name(name: impl Into<String>) -> anyhow::Result<Self>
 ActorConfig::for_supervised_child(name, parent: ParentRef, broker: Option<BrokerRef>) -> anyhow::Result<Self>
 ```
 
-Note `new` takes **two** arguments in 9.x. The 8.x three-argument form
+`new` takes **two** arguments in v11. The 8.x three-argument form
 `ActorConfig::new(id, Some(parent), broker)` no longer exists.
 
 `for_supervised_child` enforces `MAX_SUPERVISION_DEPTH` and returns an error
@@ -313,18 +401,25 @@ Const builders, all chainable:
 
 ```rust
 .with_inbox_capacity(usize)
+.with_turn_budget(TurnBudget)
 .with_restart_policy(RestartPolicy)
 .with_supervision_strategy(SupervisionStrategy)
 .with_escalation(Escalation)
 .with_restart_limiter(RestartLimiterConfig)
 ```
 
+`TurnBudget::new(32)` returns `Some` for a positive value. The
+default budget is 64 turns. A yield lets other ready tasks run. It
+cannot preempt a running handler or force a batch of futures to finish.
+
 `RestartLimiterConfig` has an `enabled: bool` field alongside the counts, so
 build it with `..Default::default()` rather than listing fields.
 
 ## What the prelude exports
 
-Macros from `acton_macro`, all of `acton_ern`, `async_trait`, and `tokio`.
+Macros from `acton_macro`, all of `acton_ern`, `async_trait`,
+`runtime` and `TurnBudget`. Import `#[acton_test]` separately with
+`use acton_test::prelude::acton_test;`.
 
 **Core:** `ActonApp`, `ActorRuntime`, `ActorHandle`, `Broker`, `BrokerRef`,
 `ParentRef`, `Reply`, `AskError`, `DEFAULT_ASK_TIMEOUT`, `ScheduledSend`,
@@ -348,4 +443,8 @@ Macros from `acton_macro`, all of `acton_ern`, `async_trait`, and `tokio`.
 
 **Under `ipc`:** `IpcClient`, `IpcClientConfig`, `IpcConfig`, `IpcEnvelope`,
 `IpcError`, `IpcListenerHandle`, `IpcListenerStats`, `IpcResponse`,
-`IpcTypeRegistry`, `RemoteActorRef`, `ShutdownResult`, `RemoteRequest`.
+`IpcTypeRegistry`, `RemoteActorRef`, `ShutdownResult`.
+
+**Under `ipc` or `distributed`** the prelude exports `RemoteRequest`.
+Import network types from `acton_reactive::distributed` and replicated
+state types from `acton_reactive::durable`. These are separate modules.

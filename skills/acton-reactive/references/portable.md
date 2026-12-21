@@ -1,0 +1,112 @@
+# Portable actors and device links in Acton 11
+
+Choose `acton-core` 11 directly for `no_std` firmware. Its default
+bounded mailbox and the `acton-executor` scheduler need no allocator.
+`acton_core::executor` re-exports the scheduler. On bare metal provide a
+`critical-section` implementation for the target. A managed host can
+enable `acton-reactive`'s `portable` feature to access `acton_core` with
+`alloc` as `acton_reactive::portable`. The managed host still needs `std`.
+
+## Run a typed mailbox
+
+Use a separate module for the portable prelude. Here is a host executable
+depending only on `acton-core`. The actor and its mailbox can run inside
+a board's entry point too.
+
+```rust
+use acton_core::{
+    executor::{Scheduler, Task},
+    prelude::*,
+};
+use core::pin::pin;
+
+#[acton_actor]
+struct Counter(u32);
+
+impl Actor for Counter {
+    type Message = u32;
+    async fn handle(&mut self, amount: u32) -> Control {
+        self.0 += amount;
+        Control::Continue
+    }
+}
+
+fn main() {
+    static SCHEDULER: Scheduler<1> = Scheduler::new();
+    let mailbox = Mailbox::<u32, 2>::new();
+    let (handle, inbox) = mailbox.open().unwrap();
+    handle.try_send(2).unwrap();
+    handle.try_send(3).unwrap();
+    handle.close();
+    let mut counter = Counter::default();
+    {
+        let mut task = pin!(Task::new(inbox.run(&mut counter)));
+        {
+            let mut runner = SCHEDULER.try_start().unwrap();
+            runner.spawn(task.as_mut()).unwrap();
+            runner.run().unwrap();
+        }
+        assert_eq!(task.as_mut().take_output(), Some(Exit::Drained));
+    }
+    assert_eq!(counter.0, 5);
+}
+```
+
+- Pin each task for the runner's lifetime. Schedule producers alongside
+  the actor if they may wait for capacity. `run()` reports idle when
+  unfinished tasks need an external wake. Integrate `run_until_idle`
+  with the platform wake source for ongoing I/O.
+- Opening grants one inbox. `try_send` reports `Full` or `Closed` and
+  returns the original message. `send(...).await` waits for capacity.
+  `Control::Drain` closes admission and finishes accepted work.
+  `Control::Stop` discards the backlog. A stale handle remains closed
+  after the mailbox reopens.
+- For requests implement the portable `Request` and accept `Call`
+  messages. Reserve one `ReplySlot` per outstanding `ask_in`. Reject
+  overload explicitly and apply deadlines outside the operation.
+
+## Bridge a trusted device stream
+
+Enable `distributed,portable` on the host and use [an authenticated
+export](distributed.md). Keep network identities and URI routing on
+the host. Provision the device session, alias and generation at both ends.
+Host and device must agree on the payload codec. The 14-byte header carries
+a nonzero correlation number and route. Payloads are bounded at 64 bytes.
+
+```rust
+use acton_core::{
+    link::{Binding, Frame, Kind, Route, MAX_FRAME_LEN},
+    Mailbox,
+};
+
+fn main() {
+    let mailbox = Mailbox::<u8, 2>::new();
+    let (handle, _inbox) = mailbox.open().unwrap();
+    let route = Route::new(7, 1, 1).unwrap();
+    let binding = Binding::new(route, handle).unwrap();
+    let mut packet = [0; MAX_FRAME_LEN];
+    let n = Frame::tell(route, 1, &[21]).unwrap().encode(&mut packet).unwrap();
+    let frame = Frame::decode(&packet[..n]).unwrap();
+    let receipt = binding.try_send(frame, |bytes| match bytes {
+        [reading] => Some(*reading),
+        _ => None,
+    }).unwrap();
+    assert_eq!(receipt.kind(), Kind::Accepted);
+    assert_eq!(receipt.correlation(), 1);
+}
+```
+
+The device checks the route before mailbox admission. `Kind::Accepted`
+acknowledges that admission. For a query, correlate a reply with the
+original request. The stream itself needs a trusted link. A session or
+generation number cannot authenticate a peer.
+
+Use `DeviceLink::new` with a nonzero session and a `futures-io` stream.
+Implement `DevicePayload` and, for replies, `DeviceRequest`. On
+`Export::gateway` register `device_message` or `device_request` and
+allow only the intended peers. There is one outstanding exchange per
+link. Handle `Busy` and replace a retired stream with a fresh session.
+Increase the generation when reusing an alias and avoid wraparound.
+
+Run `cargo nextest run --locked -p acton-reactive --features distributed,portable --test device_gateway_tests`
+from the workspace to exercise the host path.

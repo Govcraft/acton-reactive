@@ -1,27 +1,32 @@
-# Supervision and restarts (9.x)
+# Supervision and restarts in Acton Reactive 11.0.0
 
-**This changed completely in 9.0.** In 8.x Acton did not restart actors; the
-strategy and limiter settings recorded intent and nothing read them. In 9.0
-there is a real restart engine. If you carry over an 8.x habit of hand-rolling
-restarts, the child comes back twice.
+Blueprint supervision has restarted actors since 9.0. Remove application
+restart loops when adopting it. By default Acton catches handler panics
+and logs them without ending the actor. A returned handler error also leaves
+the actor running. Plan recovery around actual termination.
 
-## The core idea: a blueprint, not a handle
+## Building a restartable child
 
-To restart an actor, the framework needs to be able to build it again. So you
-do not hand it a started actor; you hand it a **closure it replays** on every
-restart.
+Give the supervisor a **blueprint** that sets up a new state and
+handlers each time it runs.
 
 ```rust
-let child = parent_handle
+let config = ActorConfig::for_supervised_child(
+    "worker",
+    parent_handle.clone(),
+    Some(runtime.broker()),
+)?;
+let mut child = parent_handle
     .supervise_with::<WorkerState>(&runtime, config, |worker| {
-        worker.mutate_on::<Job>(|actor, ctx| { /* ... */ Reply::ready() });
+        worker.mutate_on::<Job>(|_, _| Reply::ready());
     })
     .await?;
 ```
 
-Everything the child needs must be established inside that closure, because
-that closure is the entire definition of the child. State set up outside it
-exists only for the first incarnation.
+Construct each incarnation's initial state and handlers inside the closure.
+Immutable configuration captured by the blueprint can live for the full
+supervision lifetime. Avoid capturing transient request payloads. Retired
+child slots persist in the supervisor in 11.0.0.
 
 ```rust
 pub async fn supervise_with<S: Default + Send + Debug + 'static>(
@@ -32,9 +37,9 @@ pub async fn supervise_with<S: Default + Send + Debug + 'static>(
 ) -> Result<SupervisedChild, SupervisionError>
 ```
 
-**From inside a handler, use `supervise_deferred` instead.** `supervise_with`
-awaits registration on the supervisor's own message loop, so calling it from a
-`mutate_on` handler deadlocks for the same reason `ask` does.
+Use `supervise_deferred` when a supervisor registers a child from its own
+mutable handler. Awaiting `supervise_with` on its own handle waits for an
+acknowledgment that requires the blocked mailbox.
 
 ```rust
 pub fn supervise_deferred<C>(
@@ -44,25 +49,30 @@ pub fn supervise_deferred<C>(
 ) -> Result<SupervisedChild, SupervisionError>
 ```
 
-It registers the child and returns immediately; the child starts afterwards.
-`wait_running()` returns once it is actually up.
+The next mailbox turn launches the child. Return from the handler before
+waiting for it. Never await `wait_running()` inside the registering handler.
+The supervisor can react to a ready message from the child. Starting the
+child does not imply its `after_start` initialization has finished.
 
-## Hold a `SupervisedChild`, not an `ActorHandle`
+## Following a child across restarts
 
-An `ActorHandle` names **one incarnation**. After a restart it points at a dead
-actor and says nothing about it — sends just vanish. This is the single easiest
-way to write a bug that only appears under failure.
+An `ActorHandle` names **one incarnation**. Sending through a stale
+handle returns `()`. Use `ask` or a fallible envelope when failure must
+be visible.
 
 ```rust
-pub fn current(&self) -> Option<ActorHandle>          // always the live one
+pub fn current(&self) -> Option<ActorHandle>          // latest published handle, if present
 pub fn status(&self) -> SupervisionStatus
 pub async fn wait_running(&mut self) -> Result<ActorHandle, SupervisionError>
 pub async fn wait_generation(&mut self, generation: RestartGeneration) -> ...
 pub async fn wait_for(&mut self, ...) -> ...
 ```
 
-`SupervisedChild` works as a field in an `#[acton_actor]` struct, including as
-`Vec<SupervisedChild>` for a pool.
+Use `Option<SupervisedChild>` for a single child in a derived-default
+model or a collection for several children. `current()` is a snapshot,
+so check for `None` and handle delivery failure even after getting a handle.
+For proof of a restart, capture the next generation before triggering it
+and wait for that generation or later. See [testing.md](testing.md).
 
 ## Restart policy: should this child come back?
 
@@ -70,9 +80,9 @@ Set per child via `config.with_restart_policy(..)`.
 
 | `RestartPolicy` | Comes back after |
 |---|---|
-| `Permanent` (default) | any termination, including a clean stop |
+| `Permanent` (default) | normal and abnormal termination, except parent shutdown |
 | `Temporary` | never |
-| `Transient` | abnormal termination only (panic, error) |
+| `Transient` | panic or unexpected inbox closure |
 
 ## Supervision strategy: which children are affected?
 
@@ -83,33 +93,37 @@ Set on the supervisor via `config.with_supervision_strategy(..)`.
 | `OneForOne` (default) | restart just that child |
 | `OneForAll` | stop and restart every child |
 | `RestForOne` | restart that child and everything started after it |
-| `NoRestart` | leave it down |
-| `Escalate` | hand the failure to the supervisor's own supervisor |
+
+`NoRestart` and `Escalate` are `SupervisionDecision` variants. Choose one
+of the three strategies above when configuring the supervisor.
 
 `RestForOne` is the right choice for a pipeline where later stages depend on
 earlier ones.
 
 Group restarts (`OneForAll`, `RestForOne`) stop children in reverse start
 order, apply **one** backoff for the whole group rather than per child, and
-stop-and-leave-down any sibling that has no blueprint — a sibling adopted
-through the legacy `supervise()` cannot be rebuilt.
+leave a sibling without a blueprint stopped. This includes children
+adopted through the legacy `supervise()` path.
 
 ## Restart limiter: stopping a crash loop
 
-Without a bound, a child that fails on startup restarts forever and burns a
-core.
+The engine uses the child's limiter, then the supervisor's setting, then
+the framework defaults. The default limiter is enabled. This example
+allows three restarts per window.
 
 ```rust
-let config = ActorConfig::new_with_name("worker")?
-    .with_restart_limiter(RestartLimiterConfig {
-        max_restarts: 5,
-        ..Default::default()
-    });
+let config = ActorConfig::for_supervised_child(
+    "worker",
+    parent_handle.clone(),
+    Some(runtime.broker()),
+)?
+.with_restart_limiter(RestartLimiterConfig {
+    max_restarts: 3,
+    ..Default::default()
+});
 ```
 
-Build it with `..Default::default()`; the struct has an `enabled: bool`
-alongside the counts and a literal that omits it will not compile. When the
-limit is exceeded the child stays down and `RestartLimitExceeded` is emitted.
+On exhaustion check the terminal status for `SupervisionError::RestartLimit`.
 
 ## Escalation
 
@@ -117,29 +131,24 @@ limit is exceeded the child stays down and `RestartLimitExceeded` is emitted.
 `Escalation::StopSupervisor` (this supervisor cannot do its job without the
 child, so take it down too). Supervision nests to `MAX_SUPERVISION_DEPTH`.
 
-## Observing, not driving
+## Observing a child
 
-The supervisor emits these; subscribe to them for logging, metrics, or health
-checks. Do **not** use them to recreate the child yourself — that is the
-engine's job, and doing both restarts it twice.
+Use `SupervisedChild::status()`, `wait_for` or `wait_generation` to observe
+the engine's decisions. The supervisor can handle `ChildTerminated` directly
+after internal bookkeeping. With `Escalation::NotifyParent`, the supervisor's
+parent receives `SupervisionEscalated` directly. Guard on
+`TerminationReason::ParentShutdown` for planned cascade shutdowns.
 
-| Event | Fields |
-|---|---|
-| `ChildSupervised` | registration of a new child |
-| `ChildRestarted` | `supervisor`, `child`, `generation`, `reason` |
-| `ChildTerminated` | includes `TerminationReason` |
-| `SupervisionEscalated` | a failure moved up a level |
-| `RestartLimitExceeded` | the limiter gave up |
-
-`TerminationReason::ParentShutdown` means the whole tree is going down. Guard
-on it, or your "child died, react!" logic fires during every clean shutdown.
-
-Recovery logic belongs **inside the blueprint**: the closure runs on every
-restart, so that is where you reload a checkpoint or re-establish a connection.
+In 11.0.0 the existence of the `ChildSupervised` and `ChildRestarted` types
+does not mean the restart engine publishes them through the broker.
+Rebuild state or connections inside the child blueprint. For network
+access use `Export::supervised`. For recovery of acknowledged state
+after losing a node, choose a [replication policy](durability.md).
 
 ## `unsupervise` vs `release`
 
-A silent 9.0 behaviour change.
+Call these from outside the supervisor's own handler. Both wait for that
+supervisor to process an inbox message.
 
 | Call | Effect |
 |---|---|
@@ -151,8 +160,6 @@ actor now kills it, and nothing warns you.
 
 ## The legacy path
 
-`supervise(child)` still exists and adopts an already-started actor. It has no
-blueprint, so **the engine will never restart it**. That is a useful firewall
-while migrating: existing code keeps its old behaviour. But the moment you move
-a child to `supervise_with`, delete any hand-rolled restart logic around it, or
-you will get two.
+The legacy `supervise(child)` accepts a `ManagedActor<Idle, S>`, starts
+the child and registers its handle. It cannot recreate that child. Use
+`supervise_with` or `supervise_deferred` for restartable children.

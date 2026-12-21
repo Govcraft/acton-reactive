@@ -19,7 +19,56 @@
       "id": 2,
       "name": "supervised-restart",
       "prompt": "ive got an acton-reactive service where one actor talks to a flaky vendor API and it panics maybe once an hour on a malformed response. right now main() has a loop that notices it died and spawns a new one, which is gross and loses messages. i want it to come back on its own with some backoff, give up if it's crashlooping, and i want a test that actually proves it restarted.",
-      "expected_output": "supervise_with (or supervise_deferred) with a blueprint closure, RestartLimiterConfig built with ..Default::default(), SupervisedChild held rather than ActorHandle, and a test using wait_generation/wait_running rather than sleep. The hand-rolled main loop must be removed, not kept alongside.",
+      "expected_output": "Use a blueprint with a restart limiter. Distinguish caught handler panics from termination. Use the default Permanent policy and a normal stop to prove a replacement. Record the next generation before the trigger, then await wait_generation inside a deadline. Explain that recovery of in-flight messages requires application support.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "later-arrivals",
+      "prompt": "An act_on handler is streaming an HTTP response. A second request that arrives while it is streaming takes a minute before it even starts. How can I keep the provider responsive and prove shutdown drops stalled requests on Acton Reactive 11?",
+      "expected_output": "Explain the read-only batch drain and why a high-water mark alone cannot fix a blocked batch. Keep admission and outcome decisions in the actor. Choose a lifecycle-bound design with cancellation and a stalled-request test in which a later request completes before the first is released.",
+      "files": []
+    },
+    {
+      "id": 4,
+      "name": "peer-reply-routing",
+      "prompt": "My coordinator calls reviewer.send(Review). The reviewer calls ctx.reply_envelope().send(Reviewed).await but the coordinator never sees Reviewed. Show the fix and a deterministic test.",
+      "expected_output": "Use the coordinator handler's ctx.new_envelope with the reviewer's reply address. Check that the coordinator receives Reviewed without a sleep or a cyclic ask.",
+      "files": []
+    },
+    {
+      "id": 5,
+      "name": "standalone-runtime",
+      "prompt": "I am moving a service from Acton 10 to 11. It uses tokio::spawn, a watch sender initialized via Default and a test with a two-second sleep. I have no external I/O clients. How do I port it and test a scheduled send?",
+      "expected_output": "Use the native runtime from the prelude with acton_main and acton_test 11. Initialize a runtime::sync::watch::Sender explicitly. Use ManualClock on the scheduled handle and a delivery outcome followed by a barrier for processing. The app can omit adapters.",
+      "files": []
+    },
+    {
+      "id": 6,
+      "name": "network-grants",
+      "prompt": "One service should expose a supervised inventory actor on another host. One authenticated client may read stock, the other may connect but must not learn that URI. What code and tests do I need on v11?",
+      "expected_output": "Use distributed, direct mutual TLS identity pins, separate node and export permissions, an agent URI, Export::supervised, a wire request and typed reply. Use a direct serde dependency. Verify discovery for the allowed peer, denial for the other and recovery after a generation change.",
+      "files": []
+    },
+    {
+      "id": 7,
+      "name": "uncertain-commit",
+      "prompt": "A three-node Acton service reserves concert seats. The leader disappeared before my client received a reply. How can the caller retry after restart without selling the seat twice?",
+      "expected_output": "Use ordered replication with stable voter identities and the typed durable client. Persist a per-caller sequence, command and recorded input before sending. Replay the identical request across primary change. Resume verified journals, require a majority and keep any external charges separately idempotent.",
+      "files": []
+    },
+    {
+      "id": 8,
+      "name": "offline-counter",
+      "prompt": "Two field offices using Acton 11 must count local events during a WAN outage. What should the UI claim after a write and how do I prove reconnection will not double the count?",
+      "expected_output": "Use crdt and a GrowOnlyCounter with a distinct persistent identity and journal per host. Report a local commit. Distinguish retrying an increment from receiving duplicate state. Test a partition, local resume, repeated merges and convergence.",
+      "files": []
+    },
+    {
+      "id": 9,
+      "name": "portable-link",
+      "prompt": "I need a no_std sensor actor and a host gateway. RAM is tight and the UART may reconnect. Show how a stale request is rejected and where to put authentication.",
+      "expected_output": "Run a typed bounded acton-core mailbox on Acton's fixed-capacity scheduler without an allocator. Use a trusted stream, a fresh session and generation, a nonzero correlation, a payload of at most 64 bytes and a validated Binding. Authorize callers on the distributed,portable host gateway. Respect the one-exchange limit.",
       "files": []
     }
   ]

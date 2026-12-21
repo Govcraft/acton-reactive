@@ -1,6 +1,40 @@
-# Migrating to 10.0
+# Migrating to 11.0.0
 
-From 9.x:
+Start with the application's lockfile and targets. Upgrade `acton-reactive`
+and the `acton_test` dev dependency to 11. Align direct `acton-ern` and
+`mti` dependencies with 4 and 2 when exchanging those types. Use
+`distributed::AgentUri` or `agent-uri` 0.7 for public addresses.
+
+## From 10.x
+
+Acton drives the program and tests through its own scheduler. The prelude
+exports `runtime`. Update explicitly named types too.
+
+| Previously | Acton 11 |
+|---|---|
+| `#[tokio::main]` | `#[acton_main]` |
+| `#[tokio::test]` | `#[acton_test]` from `acton_test::prelude` |
+| `tokio::spawn` | `runtime::spawn` |
+| `tokio::task::{JoinHandle, spawn_blocking}` | `runtime::task::{JoinHandle, spawn_blocking}` |
+| `tokio::time` for sleep, timeout or interval | `runtime::time` |
+| `tokio::sync::mpsc` | `runtime::mpsc` |
+| `tokio::sync::watch` | `runtime::sync::watch`, initialize the sender explicitly |
+| `tokio_util::sync::CancellationToken` | `runtime::sync::CancellationToken` |
+| `tokio_util::task::TaskTracker` | `runtime::task::TaskTracker` |
+
+Check runtime-specific I/O separately. A library can require its original
+drivers even if a future is `Send`. For an existing Tokio service keep its
+runtime alive and install `acton_tokio::TokioContext` on the Acton builder.
+Use the separate `acton-embassy` adapter to receive from an existing Embassy
+channel. Standalone Acton programs can omit both adapters.
+
+For Unix IPC raw sockets, use `acton_reactive::ipc::transport` and
+`futures-io` traits. For network calls, explicitly export typed operations
+to pinned peers. Choose `ordered` for majority-backed state or `crdt` for
+offline updates. These features bring in `distributed`. See
+[networking](distributed.md) and [durability](durability.md).
+
+## Earlier changes from 9.x to 10.0
 
 - Handler futures need `Send + 'static`, not `Sync`. Remove `Sync` from explicit
   boxed handler return signatures to match the changed callback type. Inline
@@ -12,9 +46,10 @@ From 9.x:
   set admission to preserve a customized 9.x read-timeout admission deadline.
 - Runtime clones share their root registry. `shutdown_all` reaches actors
   registered through any clone; use a separate runtime for an independent
-  lifecycle.
+  lifecycle. The registry retains handles for stopped roots. Reuse
+  long-lived actors for repeated work.
 
-# Migrating from 8.x to 9.0
+## Earlier changes from 8.x to 9.0
 
 ## Start here: the changes no compiler will catch
 
@@ -35,7 +70,7 @@ hand-rolled restart comes back **twice**.
 The firewall: children adopted through the legacy `supervise()` have no
 blueprint and are never restarted by the engine, so nothing already shipped
 changes behaviour on its own. That protection ends the moment you migrate a
-child — at which point the old restart logic has to go.
+child, at which point the old restart logic has to go.
 
 **3. Cascading shutdown reaches further.** It now includes children supervised
 via a handle clone taken after start, which 8.x missed.
@@ -73,17 +108,18 @@ let count = handle.ask(GetCount).await?;
 This is the change with the widest blast radius on code *quality*, because it
 removes the main reason tests reached for `sleep`. See `testing.md`.
 
-Do not let it become RPC, though: `ask` belongs at the system's boundary. Never
-call it from inside a `mutate_on` handler — mutable handlers are awaited inline
-on the message loop, so the actor cannot process the message that would answer.
+Use `ask` at application boundaries. Awaiting it in a handler can block
+mailbox progress. Self-asks and cycles can time out. Use
+`ctx.new_envelope(&peer.reply_address())` to receive a reply as a message.
 
-**`FlushBroadcasts`.** A broadcast has no reply path, so previously there was no
-way to know a fan-out had landed. `broker.ask(FlushBroadcasts).await?` answers
-with `BroadcastsFlushed` once every subscriber's inbox has the message.
+**`FlushBroadcasts`.** The broker replies with `BroadcastsFlushed` after
+attempting earlier local fan-out. Use a subsequent mutable query on the
+recipient to check that it processed the event.
 
-**`SupervisedChild`.** Replaces holding an `ActorHandle` for a child. A handle
-names one incarnation and goes stale across a restart silently; `current()`
-always resolves to the live one.
+**`SupervisedChild`.** An `ActorHandle` refers to one incarnation.
+`current()` gives the latest published handle or `None`. To prove that a
+restart occurred, capture the next generation before the transition and
+use `wait_generation`. See [testing.md](testing.md).
 
 **The restart engine.** `supervise_with` / `supervise_deferred`, restart
 policies, supervision strategies, the restart limiter, escalation. See
@@ -95,7 +131,7 @@ policies, supervision strategies, the restart limiter, escalation. See
    `ipc_expose`).
 2. Grep for `unsupervise` and decide, per call site, whether you meant
    `release`.
-3. Grep for hand-rolled restart logic and leave it alone for now — it still
+3. Grep for hand-rolled restart logic and leave it alone for now. It still
    works, because legacy `supervise()` children are not restarted by the
    engine.
 4. Migrate children to `supervise_with` **one at a time**, deleting that

@@ -7,9 +7,9 @@ loses the reply path for nothing.
 
 ## Subscribing
 
-Subscriptions must be registered on the builder, **before** `start()`.
-A `subscribe` after the actor starts is silently ignored — no error, no
-warning, just an actor that never hears anything.
+Subscribe on the builder when you need initial events. Calling
+`handle.subscribe::<M>().await` after startup also sends a subscription to
+the broker. It queues the registration and does not replay prior events.
 
 ```rust
 let mut watcher = app.new_actor::<Watcher>();
@@ -30,37 +30,33 @@ broker.broadcast(PriceChanged { price }).await;
 
 ## Ordering: what is and is not guaranteed
 
-**Per subscriber, broadcasts are ordered.** The broker's inbox is FIFO and its
-`BrokerRequest` handler is a `mutate_on` that awaits fan-out before dequeuing
-the next broadcast. So a given subscriber receives broadcasts in the order they
-were published.
+The broker handles `BrokerRequest` with `mutate_on` and awaits
+fan-out before dequeuing the next broadcast. For a given subscriber,
+successful deliveries follow broker dequeue order. Concurrent publishers
+can race for mailbox admission. A full subscriber mailbox can delay
+subsequent broadcasts.
 
-**Across subscribers, nothing is ordered.** Subscriber A may have processed
-broadcast 2 while subscriber B is still on broadcast 1. Do not write logic that
-assumes two subscribers are at the same point.
+Subscribers can process the same event at different times. Read-only
+handler futures within one subscriber may also finish out of order.
 
 ## Knowing a broadcast arrived
 
-Broadcasts are fire-and-forget by design: `BrokerRequestEnvelope` carries only
-the message `Arc`, with the reply address stripped, so a subscriber cannot
-answer one. The broker can speak for the fan-out:
+The broker forwards the message without the original publisher's
+return address. The subscriber cannot use `ctx.reply_envelope()` to
+acknowledge it to that publisher. Ask the broker to flush first.
 
 ```rust
 broker.broadcast(Tick).await;
 broker.ask(FlushBroadcasts).await?;      // -> BroadcastsFlushed
 ```
 
-`FlushBroadcasts` proves the broker has finished delivering to every
-subscriber's inbox. It does **not** prove any subscriber has *processed* the
-message. For that, ask the subscriber something afterwards; its FIFO inbox
-makes the answer proof that the broadcast was handled first.
-
-This two-step is how pub/sub tests stay deterministic without sleeping.
+`FlushBroadcasts` waits for earlier local broker fan-out attempts. To
+observe the subscriber's effects, follow it with a query handled by
+`mutate_on` on that subscriber. A read-only query may overlap read-only
+work. IPC push queues and external recipients require separate checks.
 
 ## Design note
 
-A broadcast is a statement of fact about the past — `OrderPlaced`,
-`PriceChanged`, `ConfigReloaded` — not an instruction. If you find yourself
-broadcasting `DoTheThing` and expecting exactly one actor to act on it, you
-wanted a direct send. Naming broadcasts as events keeps the coupling honest:
-the publisher genuinely does not care who is listening, including nobody.
+Broadcast facts like `OrderPlaced`, `PriceChanged` or `ConfigReloaded`.
+Use a direct request when exactly one actor should decide or answer.
+Network exports are explicit. They do not federate local brokers.
