@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+
 import withMarkdoc from '@markdoc/next.js'
 
 import withSearch from './src/markdoc/search.mjs'
@@ -8,6 +10,7 @@ const basePath = process.env.GITHUB_ACTIONS ? '/acton-reactive' : ''
 const nextConfig = {
   pageExtensions: ['js', 'jsx', 'md', 'ts', 'tsx'],
   output: 'export',
+  outputFileTracingRoot: fileURLToPath(new URL('.', import.meta.url)),
   images: {
     unoptimized: true,
   },

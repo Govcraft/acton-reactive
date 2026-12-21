@@ -10,6 +10,21 @@ Two kinds of migration live here: [upgrading between Acton versions](#upgrading-
 
 ## Upgrading Acton Reactive
 
+### 11.0.x → 11.1.0
+
+Existing mailboxes, hosted actors and host-initiated `DeviceLink` streams
+keep their APIs. To let firmware call a host, use `acton-core` 11.1 on the
+board and `acton-reactive` 11.1 with `distributed,portable` on the
+[gateway](/docs/distributed/device-links). Rebuild both halves of the
+[ESP32 monitor](/docs/distributed/esp32-monitor). Its sample packet layout
+and CSV changed to record where the thermostat ran.
+
+For [durable device requests](/docs/distributed/transactions), enable
+`ordered,portable` on the host. Configure the same scope and trusted
+gateways on every voter before initializing storage. These grants are
+part of the journal identity. Existing groups without device grants keep
+their identity.
+
 ### 10.x → 11.0.0
 
 Acton now schedules managed actors, timers, supervision, IPC sessions and

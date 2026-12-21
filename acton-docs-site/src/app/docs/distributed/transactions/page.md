@@ -71,6 +71,44 @@ effect is charging a card, keep the same payment ID through every retry.
 writer may open the journal. Keep the same binding and avoid issuing direct
 commands from the same client alongside this queue.
 
+## Keep a command across a device restart
+
+Firmware can use `acton_core::routing::DurableRef` without a heap or a
+filesystem. Pair it with an [ordered device grant](/docs/distributed/durable-actors).
+Run this test from the Acton workspace to drop a committed reply and
+replace both the gateway and primary.
+
+```shell
+cargo nextest run --locked -p acton-reactive --features ordered,portable --test device_durable_tests
+```
+
+1. Reserve two independent erase banks for the outbox. Implement
+   `storage::Flash`, including ordered durability barriers. Size each bank
+   with `Outbox::<F, N, CAP>::required_bank_size()`. `RamFlash` simulates
+   the driver in volatile memory.
+2. Call `DurableRef::<R, _, N, CAP>::create(flash, scope, uri)?` once on
+   erased banks. Persist a mutation with `enqueue(&request)?` even when
+   offline. Use `enqueue_at(sequence, &request)?` if rebooting before
+   seeing the returned sequence is possible.
+3. On reboot use `resume` with the original partition, scope and URI.
+   Call `deliver(&client).await?` for the oldest queued command. It saves
+   the answer before returning a receipt. `saved()?` can read it offline.
+4. Record local consumption by scope and sequence, then call
+   `acknowledge(receipt.sequence)?`. The next command can now proceed.
+   A crash before acknowledgement can expose the receipt again.
+
+`N` bounds the number of commands. Choose `CAP` large enough for the
+largest of the encoded reply, the encoded command plus 24 bytes, and the
+encoded command plus three bytes plus the URI and operation name. Set
+both client and gateway `MAX` to fit the reply and the command with its
+24-byte header. Test full queues and interrupted writes on the target.
+
+Ordinary gateway registrations reject queued delivery. With
+`register_queued` a custom handler must persist its own command and
+result atomically by scope and sequence. Use `register_durable` for the
+ordered actor implementation. Neither method makes external effects
+atomic with actor state.
+
 ## Commit outgoing work with state
 
 Suppose a collector records each increment and forwards it to a separate

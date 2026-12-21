@@ -7,9 +7,11 @@ nextjs:
 ---
 
 The [monitor example](https://github.com/Govcraft/acton-reactive/tree/main/devices/monitor)
-runs three `no_std` actors on Acton's fixed-capacity scheduler. The Linux
-gateway runs a supervisor, a dashboard and a storage actor. A second
-Acton process can request a new alarm threshold through the gateway.
+keeps the sensor and indicator on the ESP32. A single `ActorRef` lets the
+sensor ask a local thermostat or an actor on the Linux gateway whether
+the reading exceeds the limit. A second Acton process can set the limit.
+Build the 11.1 firmware and gateway together. The sample uses route 254
+for readings and separate routes for the thermostat.
 
 ## Run the firmware without USB
 
@@ -32,7 +34,8 @@ loopback. No physical serial port or saved Wi-Fi profile is used.
 A passing run reports unique readings, the number queued during the outage
 and zero drops. The exact count depends on timing. To save the CSV after
 the build, run `python3 -B devices/monitor/emulate.py --readings run.csv`
-with an unused file name.
+with an unused file name. The `execution` column shows which actor answered
+each check. The gateway verifies online answers against the checks it ran.
 
 ## Follow one threshold change
 
@@ -45,9 +48,13 @@ with an unused file name.
 3. The gateway sends a new threshold in a reply. The default is 28°C.
    A controller can select 27, 28 or 29°C instead. A later reading must
    report that threshold before the controller receives confirmation.
-4. The board disconnects for three seconds. Threshold evaluation and the
-   local indicator continue. When DHCP completes again, the board resends
-   queued readings in order under the new route session.
+4. With the new limit, the sensor calls `monitor.threshold.v1` on
+   `agent://lab.example/greenhouse/check_01h455vb4pex5vsknk084sn02q`.
+   Discovery and the reply share a 250 ms budget. This check is pure,
+   so the sensor can repeat it locally if the response is lost.
+5. The board disconnects for three seconds. The local thermostat answers
+   while the indicator continues. After DHCP completes, the board resolves
+   the host again and resends queued readings in order under the new session.
 
 The device retains up to 32 readings in RAM. When full, it keeps older
 unacknowledged readings and counts lost samples. A reboot clears this queue.
@@ -81,9 +88,9 @@ A conflicting change is rejected during the test.
 
 The [hardware guide](https://github.com/Govcraft/acton-reactive/blob/main/devices/monitor/README.md)
 covers building, wiring, flashing and explicit NetworkManager provisioning.
-The classic ESP32 ran this test on hardware. The ESP32-C6 passed the
-firmware test in emulation. The C6 UART pin mapping and radio behavior on
+The original local thermostat ran on classic ESP32 hardware. The routed
+firmware cross-compiles for the classic and passed the C6 emulator test. The C6 UART pin mapping and radio behavior on
 a specific physical board still need a hardware run.
 
-The [device link guide](/docs/distributed/device-links) covers compact
-stream routes and how the datagram channel protects this example.
+The [device link guide](/docs/distributed/device-links) covers both
+directions of actor calls and how the datagram channel protects this example.

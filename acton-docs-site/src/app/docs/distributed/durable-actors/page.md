@@ -131,7 +131,7 @@ primary when the read needs a fresh majority decision.
 
 For a group accepting only local submissions by voters, configure
 `ReplicaConfig::local_only()` and submit through the primary's
-`ReplicaHandle`. This mode excludes `allow` and `receive_from`. The
+`ReplicaHandle`. This mode excludes `allow`, `allow_device` and `receive_from`. The
 replication traffic still uses authenticated sessions and a majority.
 
 ## Retry across a primary change
@@ -174,6 +174,31 @@ attempt and can encounter ambiguous advertisements.
 A client that can restart mid-request can use a [durable inbox](/docs/distributed/transactions)
 to persist its input and pending reply. An ordered actor can also commit
 outgoing work with its state using `emit` and `Outbox`.
+
+## Keep one device identity through a gateway change
+
+Enable `ordered,portable` on the host. For each writer, provision a
+stable 16-byte `Scope`. Give every voter the same gateway identities for
+that scope **before creating the journal**. Use
+`config.allow_device(scope, [gateway_a, gateway_b])?`. An ordinary `allow`
+grant does not authorize device traffic. Each scope takes one of the 128
+ordered caller slots. Every listed gateway can act for that device.
+
+Authenticate the device independently at either gateway. Bind that channel
+to its provisioned scope. Obtain a `DurableClient` from
+`node.durable_actor::<A>(uri, voters)?`, then call
+`gateway.register_durable(client, scope, timeout)?`. The command must
+implement the portable `Request`, `Payload` and `Rpc` traits in addition
+to the hosted traits. Match `Rpc::NAME` to `RemoteRequest::MESSAGE_TYPE`
+and implement `Payload` for the reply. Put observations in the command.
+The device path uses zero for the recorded clock and seed.
+
+A [device outbox](/docs/distributed/transactions) resends the same scope,
+sequence and content after losing a reply. The new gateway submits it to
+the current primary. The primary returns the last committed reply for
+that device, even if a second device used the same gateway and sequence.
+Protect that sequence history against rollback and keep one writer per
+scope. A device cannot change its own gateway authorization.
 
 ## Restore a member
 

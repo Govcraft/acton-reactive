@@ -3,22 +3,24 @@ title: Device links
 nextjs:
   metadata:
     title: Device links
-    description: Forward typed messages to a bounded mailbox on a device using a trusted gateway and fixed-size frames.
+    description: Call an authorized host actor from firmware or forward a host request to a device through a bounded gateway.
 ---
 
-Keep the certificate chain, public URI and authorization rules on a
-gateway. The device needs a typed mailbox, a compact route and a small
-frame buffer. Use `acton-core` directly on firmware without `std`.
-On the host, enable both `distributed` and `portable`.
+A device can ask a host actor for a decision or serve requests from a host.
+The gateway authenticates peers and grants access to individual operations.
+Use `acton-core` without `std` on the board. On the host, enable both
+`distributed` and `portable`.
 
 ```shell
-cargo add acton-reactive@11 --features distributed,portable
+cargo add acton-reactive@11.1 --features distributed,portable
 cargo add serde --features derive
 ```
 
-A remote caller connects to the [authenticated gateway](/docs/distributed/connecting-nodes).
-The gateway maps an authorized operation to a provisioned route and encodes
-its payload. The device verifies the route and correlation before replying.
+| Initiator | On the device | On the host |
+| --- | --- | --- |
+| The device asks for a decision | `routing::ActorRef` and `Client` | `DeviceGateway` |
+| The device queues a mutation | `routing::DurableRef` | `DeviceGateway::register_durable` with `ordered` |
+| The host calls a device | `link::Binding` | `DeviceLink` on an [authenticated gateway](/docs/distributed/connecting-nodes) |
 
 {% callout type="warning" title="Trust the device transport separately" %}
 The compact link provides framing and stale-route checks. It has no peer
@@ -36,7 +38,7 @@ feature of `acton-core` adds `link::datagram::Channel`. The
 that sends control decisions in authenticated replies to readings.
 
 ```shell
-cargo add acton-core@11 --no-default-features --features secure-link
+cargo add acton-core@11.1 --no-default-features --features secure-link
 ```
 
 Create one channel with `Role::Device` and one with `Role::Gateway`
@@ -50,7 +52,107 @@ changes. A reboot that loses either counter requires a fresh key. Provision
 that key separately through a trusted path and never reuse it for a new
 pair of channels. The gateway still owns authorization of the URI.
 
-## Define the gateway codec
+## Ask a host actor from firmware
+
+Keep the operation definition in a shared `no_std` crate. This example
+compares the result of a pure check at two locations. The deployment code
+changes the binding between calls. The application always calls `ask`.
+
+```rust
+use acton_core::{
+    routing::{ActorRef, Client, Error, Exchange, Payload, Rpc},
+    ActorHandle, Call, ReplySlot, Request,
+};
+
+const URI: &str = "agent://lab.example/greenhouse/check_01h455vb4pex5vsknk084sn02q";
+
+struct Temperature(u8);
+impl Request for Temperature {
+    type Response = bool;
+}
+impl Rpc for Temperature {
+    const NAME: &'static str = "example.hot.v1";
+}
+impl Payload for Temperature {
+    fn encode(&self, out: &mut [u8]) -> Result<usize, Error> {
+        self.0.encode(out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        u8::decode(bytes).map(Self)
+    }
+}
+
+async fn check<'a, 's, T: Exchange>(
+    local: &'a ActorHandle<'a, Call<'s, Temperature>, 1>,
+    slot: &'s ReplySlot<bool>,
+    client: &'a Client<T, 64>,
+) -> Result<(), Error> {
+    let mut alarm = ActorRef::local(local, slot);
+    let first = alarm.ask(Temperature(30)).await?;
+    alarm.bind_remote(client, URI)?;
+    let second = alarm.ask(Temperature(30)).await?;
+    assert_eq!(first, second);
+    Ok(())
+}
+```
+
+Run the local inbox on the device scheduler. Create the shared client with
+`Client::<_, 64>::new(transport, 1)?`. Its `Exchange` implementation sends
+one request frame and returns the length of the authenticated reply frame
+written to the supplied buffer. Give the exchange a deadline. A second
+simultaneous caller gets `Busy`.
+
+On the host create one `DeviceGateway` per authenticated device. Here the
+gateway answers the check directly using the shared message type.
+
+```rust
+use acton_reactive::distributed::DeviceGateway;
+
+fn gateway() -> Result<DeviceGateway<64>, Error> {
+    let mut gateway = DeviceGateway::new();
+    gateway.register::<Temperature, _, _>(URI, |reading| async move {
+        Ok(reading.0 >= 28)
+    })?;
+    Ok(gateway)
+}
+```
+
+Pass each authenticated request to `gateway.exchange(frame, &mut out).await?`.
+Decode the returned prefix as a `Frame` and seal it before sending it back.
+A custom handler must enforce its own deadline. The
+[ESP32 monitor](/docs/distributed/esp32-monitor) calls a managed actor and
+checks which machine answered each request.
+
+To use the current owner of a hosted actor, call
+`register_remote::<R>(remote, timeout)` for a request or
+`register_message::<M>(remote, timeout)` for mailbox admission. Implement
+the appropriate hosted wire trait as well as `Rpc`. Their operation names
+must match. Use `register` for translation between different payload types.
+The first call resolves a canonical URI and operation against the device's
+allowlist. A URI alone confers no access.
+
+## Budget and recover a device request
+
+Each direction can carry up to `MAX` logical bytes, at most 65,535. Set
+the same limit at both ends. A 64-byte frame payload holds 59 bytes of data
+plus the fragment header. The client sends fragments in order and fetches
+the remaining reply. Resolution has its own bound of 512 URI bytes plus
+one length byte and up to 128 operation bytes. Account for both message
+buffers, discovery storage and transport state when sizing the device task.
+
+Aliases 1 through 253 identify grants. Alias 255 resolves names. Alias 254
+is available for separate application traffic. Keep the gateway alive
+with its channel. After reconnecting, advance the nonzero session with
+`client.reconnect(next)?`. The next call resolves the route again.
+`withdraw::<R>(URI)` invalidates the grant. The client can resolve and
+retry once when the gateway confirms the old grant expired before dispatch.
+
+Timeouts and cancellations can leave an operation in progress. Repeating a
+pure check is safe. For a mutation, save the command in a
+[device outbox](/docs/distributed/transactions) and recover its exact
+receipt. Switching a binding alone transfers no actor state.
+
+## Send a host request to the device
 
 This gateway sends a one-byte reading to a sensor actor and expects one
 byte containing the highest reading so far. A one-way send of the same type
@@ -160,7 +262,7 @@ decode the complete frame. For a request, pass a typed `ReplySlot` to
 correlation. Use `try_send` when a full mailbox must reject the operation
 without waiting.
 
-## Reconnect safely
+## Reconnect a host-initiated stream safely
 
 - Replacing an actor within a session requires `route.next_generation()`
   and `binding.rebind(new_route, handle)`. Retire the alias on exhaustion.
@@ -174,11 +276,14 @@ without waiting.
 
 The first command runs the device example on the host. The second uses
 real TLS peers and a byte stream connected to an `acton-core` actor.
-The test also injects a stale reply to check stream retirement.
+The test also injects a stale reply to check stream retirement. The third
+command exercises device-initiated requests, route changes, gateway loss
+and recovery on a new primary. Ordered journal tests require Unix.
 
 ```shell
 cargo run --locked -p acton-core --no-default-features --example device_link
 cargo nextest run --locked -p acton-reactive --features distributed,portable --test device_gateway_tests
+cargo nextest run --locked -p acton-reactive --features ordered,portable --test device_client_tests --test device_durable_tests
 ```
 
 The workspace also runs the device example in emulated Cortex-M4 and
