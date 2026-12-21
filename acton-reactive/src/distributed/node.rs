@@ -143,7 +143,7 @@ impl ActorRuntime {
             changed: Event::new(),
             catalogue: watch::Sender::new(()),
             tasks: TaskTracker::new(),
-            #[cfg(feature = "durable")]
+            #[cfg(any(feature = "ordered", feature = "crdt"))]
             services: TaskTracker::new(),
             stop: CancellationToken::new(),
         });
@@ -318,7 +318,7 @@ pub(super) struct Shared {
     pub changed: Event,
     pub catalogue: watch::Sender<()>,
     pub tasks: TaskTracker,
-    #[cfg(feature = "durable")]
+    #[cfg(any(feature = "ordered", feature = "crdt"))]
     services: TaskTracker,
     stop: CancellationToken,
 }
@@ -330,13 +330,13 @@ impl Shared {
 
     async fn wait(&self) {
         self.tasks.wait().await;
-        #[cfg(feature = "durable")]
+        #[cfg(any(feature = "ordered", feature = "crdt"))]
         self.services.wait().await;
     }
 
     fn stop(&self) {
         if self.tasks.close() {
-            #[cfg(feature = "durable")]
+            #[cfg(any(feature = "ordered", feature = "crdt"))]
             self.services.close();
             self.stop.cancel();
             let retired = std::mem::take(&mut *self.state());
@@ -494,7 +494,7 @@ impl Shared {
 
 // Managed services finish any in-progress disk write before returning.
 // Their tasks count separately from the unauthenticated handshake budget.
-#[cfg(feature = "durable")]
+#[cfg(any(feature = "ordered", feature = "crdt"))]
 impl Node {
     pub(crate) fn clock(&self) -> Arc<dyn Clock> {
         self.shared().config.clock.clone()
@@ -527,14 +527,14 @@ impl Node {
     }
 }
 
-#[cfg(feature = "durable")]
+#[cfg(any(feature = "ordered", feature = "crdt"))]
 pub struct Registration {
     node: Node,
     address: String,
     grant: String,
 }
 
-#[cfg(feature = "durable")]
+#[cfg(any(feature = "ordered", feature = "crdt"))]
 impl Drop for Registration {
     fn drop(&mut self) {
         let shared = self.node.shared();

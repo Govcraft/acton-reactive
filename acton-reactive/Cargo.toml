@@ -77,8 +77,12 @@ distributed = [
     "dep:agent-uri", "dep:async-io", "dep:event-listener", "dep:futures-channel",
     "dep:futures-rustls", "dep:mti", "dep:serde_json", "dep:sha2",
 ]
-## Deterministic durable actors with authenticated replication.
-durable = ["distributed", "dep:acton-consensus"]
+## Both durable actor policies. Each may also be enabled separately.
+durable = ["ordered", "crdt"]
+## Ordered actors that require a durable quorum for new commands.
+ordered = ["distributed", "dep:acton-consensus"]
+## Mergeable actors that can commit locally while disconnected.
+crdt = ["distributed"]
 
 [dependencies.parking_lot]
 workspace = true

@@ -1,9 +1,9 @@
 //! Deterministic application state, command admission and replay.
 
+use super::shared::{bytes, digest, value};
 use acton_consensus::StateRoot;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::{DurableActor, DurableRequest};
 use crate::distributed::DeliveryError;
@@ -13,20 +13,6 @@ use crate::distributed::DeliveryError;
 pub(super) const MAX_SNAPSHOT: usize = 32 * 1024;
 pub(super) const MAX_CHANGE: usize = 8 * 1024;
 pub(super) const SNAPSHOT_INTERVAL: u64 = 8;
-
-pub(super) fn digest(bytes: &[u8]) -> StateRoot {
-    Sha256::digest(bytes).into()
-}
-
-pub(super) fn bytes<T: Serialize>(item: &T) -> Result<Vec<u8>, DeliveryError> {
-    serde_json::to_vec(item).map_err(|_| DeliveryError::InvalidMessage)
-}
-
-fn value<T: Serialize>(item: &T) -> Result<Value, DeliveryError> {
-    let mut item = serde_json::to_value(item).map_err(|_| DeliveryError::InvalidMessage)?;
-    item.sort_all_objects();
-    Ok(item)
-}
 
 fn decode<T: DeserializeOwned>(item: &Value) -> Result<T, DeliveryError> {
     serde_json::from_value(item.clone()).map_err(|_| DeliveryError::InvalidMessage)

@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use super::{
     group::{Group, Replication},
-    model::{bytes, digest, Change, Intent, Model, MAX_CHANGE, SNAPSHOT_INTERVAL},
+    model::{Change, Intent, Model, MAX_CHANGE, SNAPSHOT_INTERVAL},
+    shared::{bytes, digest},
+    store::Start,
     DurableActor,
 };
 use crate::distributed::{DeliveryError, PeerId};
@@ -91,13 +93,6 @@ impl Position {
             committed: replica.commit_number(),
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Start {
-    Create,
-    Resume,
-    Replace(u64),
 }
 
 pub(super) struct Batch {

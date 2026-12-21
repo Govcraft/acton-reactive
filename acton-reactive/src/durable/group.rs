@@ -6,7 +6,8 @@ use acton_consensus::{ClusterConfig, Message, ReplicaId, StateRoot};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    model::{bytes, digest, Change, Model, MAX_CHANGE, MAX_SNAPSHOT, SNAPSHOT_INTERVAL},
+    model::{Change, Model, MAX_CHANGE, MAX_SNAPSHOT, SNAPSHOT_INTERVAL},
+    shared::{bytes, digest, endpoint, invalid},
     DurableActor, ReplicaConfig,
 };
 use crate::{
@@ -157,19 +158,6 @@ impl Group {
 fn index_of(members: &[PeerId], peer: PeerId) -> Option<ReplicaId> {
     let index = members.iter().position(|id| *id == peer)?;
     Some(ReplicaId(u8::try_from(index).ok()?))
-}
-
-pub(super) fn endpoint(kind: &str, address: &AgentUri, scope: StateRoot) -> io::Result<AgentUri> {
-    let prefix = u128::from_be_bytes(scope[..16].try_into().map_err(invalid)?);
-    AgentUri::parse(&format!(
-        "agent://acton.invalid/{kind}/g{prefix:032x}/{}",
-        address.agent_id()
-    ))
-    .map_err(invalid)
-}
-
-pub(super) fn invalid(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
 }
 
 /// The sender's identity comes exclusively from the authenticated session.

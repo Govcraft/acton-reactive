@@ -1,19 +1,38 @@
-//! Durable actors with ordered commands, replicated state and recoverable replies.
+//! Durable actors use an explicit consistency policy.
 //!
-//! A fixed odd group stores the log for each actor. Only its primary admits
-//! new commands. A successful reply requires a durable majority. The same
-//! command and sequence can be retried if the reply is lost.
+//! With `ordered`, a primary orders commands for a fixed group and each
+//! new result needs a durable majority. With `crdt`, a node persists its
+//! own changes while disconnected and merges state when peers return.
+//! The `durable` feature enables both policies.
 
-mod actor;
-mod group;
 mod journal;
-mod machine;
-mod model;
-mod service;
+mod shared;
 mod store;
 
-pub use actor::{DurableActor, DurableRequest, RecordedInput, ReplicaConfig};
-pub use machine::{ReplicaRole, ReplicaStatus};
-pub use service::ReplicaHandle;
-#[cfg(test)]
+#[cfg(feature = "ordered")]
+mod actor;
+#[cfg(feature = "ordered")]
+mod group;
+#[cfg(feature = "ordered")]
+mod machine;
+#[cfg(feature = "ordered")]
+mod model;
+#[cfg(feature = "ordered")]
+mod service;
+#[cfg(all(test, feature = "ordered"))]
 mod simulation;
+
+#[cfg(feature = "ordered")]
+pub use actor::{DurableActor, DurableRequest, RecordedInput, ReplicaConfig};
+#[cfg(feature = "ordered")]
+pub use machine::{ReplicaRole, ReplicaStatus};
+#[cfg(feature = "ordered")]
+pub use service::ReplicaHandle;
+#[cfg(feature = "crdt")]
+mod merge;
+#[cfg(feature = "crdt")]
+mod merge_service;
+#[cfg(feature = "crdt")]
+pub use merge::{GrowOnlyCounter, LocalCommit, MergeActor, MergeConfig};
+#[cfg(feature = "crdt")]
+pub use merge_service::MergeHandle;

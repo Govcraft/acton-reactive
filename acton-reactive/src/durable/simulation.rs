@@ -10,8 +10,10 @@ use sha2::{Digest, Sha256};
 
 use super::{
     group::{Group, Replication},
-    machine::{Batch, Machine, Start},
-    model::{bytes, Intent},
+    machine::{Batch, Machine},
+    model::Intent,
+    shared::bytes,
+    store::Start,
     DurableActor, DurableRequest, RecordedInput, ReplicaConfig, ReplicaStatus,
 };
 use crate::{
@@ -45,7 +47,7 @@ impl DurableActor for Tape {
     }
 }
 
-fn pin(id: u8) -> PeerId {
+const fn pin(id: u8) -> PeerId {
     PeerId::from_bytes([id; 32])
 }
 

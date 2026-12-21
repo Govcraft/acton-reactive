@@ -6,8 +6,16 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{journal::Journal, machine::Start};
+use super::journal::Journal;
 use crate::runtime::task::spawn_blocking;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Start {
+    Create,
+    Resume,
+    #[cfg(feature = "ordered")]
+    Replace(u64),
+}
 
 pub(super) struct Store(Arc<Mutex<Journal>>);
 
@@ -20,7 +28,7 @@ impl Store {
             let (journal, image) = Journal::open(&path)?;
             match (start, &image) {
                 (Start::Resume, None) => Err(io::ErrorKind::NotFound.into()),
-                (Start::Create | Start::Replace(_), Some(_)) => {
+                (other, Some(_)) if other != Start::Resume => {
                     Err(io::ErrorKind::AlreadyExists.into())
                 }
                 _ => Ok((Self(Arc::new(Mutex::new(journal))), image)),

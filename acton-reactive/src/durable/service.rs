@@ -11,9 +11,11 @@ use futures_util::{future::join_all, FutureExt};
 use serde_json::Value;
 
 use super::{
-    group::{invalid, Group, Replication},
-    machine::{Batch, Machine, Start},
+    group::{Group, Replication},
+    machine::{Batch, Machine},
     model::Intent,
+    shared::{invalid, rejected, Lease},
+    store::Start,
     store::Store,
     DurableActor, DurableRequest, ReplicaConfig, ReplicaRole, ReplicaStatus,
 };
@@ -21,20 +23,12 @@ use crate::{
     distributed::{within, DeliveryError, Export, Node, PeerId, Registration, RemoteActor},
     prelude::Clock,
     runtime::{
-        mpsc::{self, error::TrySendError},
+        mpsc,
         sync::{watch, CancellationToken},
     },
 };
 
 const MAX_CALLERS: usize = 32;
-
-struct Lease(CancellationToken);
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
 
 /// Observes a locally hosted durable actor. Dropping the last handle
 /// stops that replica. Use [`Self::shutdown`] to wait for journal release.
@@ -144,13 +138,6 @@ impl Node {
 struct Submission {
     intent: Intent,
     reply: oneshot::Sender<Result<Value, DeliveryError>>,
-}
-
-const fn rejected<T>(reason: &TrySendError<T>) -> DeliveryError {
-    match reason {
-        TrySendError::Full(_) => DeliveryError::Busy,
-        TrySendError::Closed(_) => DeliveryError::Unavailable,
-    }
 }
 
 async fn submit<A: DurableActor>(

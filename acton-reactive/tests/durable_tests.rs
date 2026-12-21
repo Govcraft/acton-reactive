@@ -1,5 +1,5 @@
 //! Multi-node durability with real Acton schedulers, sockets and files.
-#![cfg(all(feature = "durable", unix))]
+#![cfg(all(feature = "ordered", unix))]
 
 #[path = "support/peers.rs"]
 mod peers;
