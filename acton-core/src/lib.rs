@@ -54,6 +54,7 @@ mod error;
 pub mod link;
 mod mailbox;
 mod request;
+pub mod routing;
 mod shared;
 
 /// The standalone future scheduler and cooperative actor driver.
