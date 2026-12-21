@@ -6,9 +6,9 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Credentials {
-    ca: Vec<u8>,
-    leaf: Vec<u8>,
-    key: Vec<u8>,
+    pub(super) ca: Vec<u8>,
+    pub(super) leaf: Vec<u8>,
+    pub(super) key: Vec<u8>,
 }
 
 impl Credentials {

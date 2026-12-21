@@ -61,7 +61,9 @@ jobs:
     - name: Run tests
       run: cargo nextest run --workspace --locked
     - name: Check the network and device gateways
-      run: cargo nextest run --locked -p acton-reactive --no-default-features --features durable,portable --lib --test distributed_tests --test device_gateway_tests
+      run: |
+        cargo nextest run --locked -p acton-reactive --no-default-features --features durable,portable --lib --test distributed_tests --test device_gateway_tests
+        cargo nextest run --locked -p acton-reactive --no-default-features --features distributed --example distributed_counter
     - name: Check no default features
       run: cargo check --locked -p acton-reactive --no-default-features --all-targets
 
