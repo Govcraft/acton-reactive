@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 
-members = ["acton-macro", "acton-test", "acton-reactive", "acton-test-macro"]
+members = ["acton-macro", "acton-test", "acton-reactive", "acton-test-macro", "acton-executor"]
 
 # Shared package metadata
 [workspace.package]
-version = "10.0.0"
+version = "10.1.0"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
 homepage = "https://govcraft.github.io/acton-reactive/"

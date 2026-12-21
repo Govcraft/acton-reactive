@@ -1,0 +1,39 @@
+[package]
+name = "acton-executor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Cooperative, allocation-free actor execution for Acton on embedded and hosted Rust targets."
+keywords = ["actor", "async", "no-std", "embedded", "executor"]
+categories = ["asynchronous", "embedded", "no-std::no-alloc"]
+
+[dependencies]
+embassy-sync = { version = "0.9.0", optional = true }
+tokio = { workspace = true, optional = true }
+
+[lints]
+workspace = true
+
+[features]
+tokio = ["dep:tokio"]
+embassy-sync = ["dep:embassy-sync"]
+
+[dev-dependencies]
+acton-macro.workspace = true
+static_cell = "2.1.1"
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+critical-section = { version = "1.2.0", features = ["std"] }
+embassy-executor = { version = "0.10.0", features = ["platform-std", "executor-thread"] }
+
+[target.'cfg(all(target_os = "none", target_arch = "arm"))'.dev-dependencies]
+cortex-m = { version = "0.7.10", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.7"
+embassy-executor = { version = "0.10.0", features = ["executor-thread", "platform-cortex-m"] }
+semihosting = { version = "0.1.27", features = ["stdio", "panic-handler"] }
+
+[[example]]
+name = "embassy"
+required-features = ["embassy-sync"]
