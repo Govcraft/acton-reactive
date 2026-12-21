@@ -306,19 +306,19 @@ impl Runtime {
             while budget > 0 && pool.tick() {
                 budget -= 1;
             }
-            if budget == 0 {
-                // Timers were not checked. Ask for another turn.
-                break Some(Duration::ZERO);
-            }
             if THREADS {
                 break None;
             }
             match time::fire_due() {
+                // The tasks it woke run now, or in the next turn once
+                // the budget is spent.
                 time::Alarms::Fired => {}
                 time::Alarms::Wait(delay) => break Some(delay),
                 time::Alarms::Idle => break None,
             }
         };
+        // Ready tasks outrank the clock. They are left when the budget
+        // ran out, or when another thread woke one after the last poll.
         if driver.finish() {
             Some(Duration::ZERO)
         } else {
