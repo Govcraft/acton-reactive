@@ -163,6 +163,29 @@ impl Export {
         )
     }
 
+    /// Forward one typed message through a gateway. The handler returns
+    /// only after the destination has acknowledged admission.
+    pub fn forward_message<M, F, Fut>(self, handler: F) -> Result<Self, DeliveryError>
+    where
+        M: RemoteMessage + DeserializeOwned,
+        F: Fn(PeerId, M) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), DeliveryError>> + Send + 'static,
+    {
+        let handler = Arc::new(handler);
+        self.register(
+            Operation::Send,
+            M::MESSAGE_TYPE,
+            true,
+            Box::new(move |_, peer, value, _| {
+                let handler = handler.clone();
+                Box::pin(async move {
+                    handler(peer, decode::<M>(value)?).await?;
+                    Ok(Value::Null)
+                })
+            }),
+        )
+    }
+
     /// Forward a typed gateway request. The first argument is the
     /// authenticated caller, independent of the request body.
     pub fn forward<R, F, Fut>(self, handler: F) -> Result<Self, DeliveryError>

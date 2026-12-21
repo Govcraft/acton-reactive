@@ -5,6 +5,8 @@
 //! Discovery exchanges authorized addresses on direct connections only.
 //! A disconnected call has an unknown outcome and is never replayed.
 
+#[cfg(feature = "portable")]
+mod device;
 mod error;
 mod export;
 mod identity;
@@ -15,6 +17,8 @@ mod wire;
 
 pub use crate::traits::RemoteRequest;
 pub use agent_uri::AgentUri;
+#[cfg(feature = "portable")]
+pub use device::{DeviceLink, DevicePayload, DeviceRequest};
 pub use error::DeliveryError;
 #[cfg(any(feature = "ordered", feature = "crdt"))]
 pub(crate) use export::valid_name;
