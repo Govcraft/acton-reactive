@@ -59,7 +59,9 @@ impl<F: Flash, T: Image> Store<F, T> {
         // both copies live. Finish that commit before exposing its state.
         if let Some(previous) = previous {
             if word(&mut flash, previous, RETIRED)? == BLANK {
-                retire(&mut flash, previous)?;
+                // An interrupted erase or program can leave a word looking
+                // blank. Avoid a second program on the same flash cells.
+                erase(&mut flash, previous)?;
             }
         }
         Ok(Self {
@@ -162,6 +164,11 @@ fn latest<F: Flash>(flash: &mut F) -> Result<(Bank, u64, Option<Bank>), Error<F:
     Ok(state)
 }
 
+fn erase<F: Flash>(flash: &mut F, bank: Bank) -> Result<(), Error<F::Error>> {
+    flash.erase(bank).map_err(Error::Flash)?;
+    flash.sync().map_err(Error::Flash)
+}
+
 fn retire<F: Flash>(flash: &mut F, bank: Bank) -> Result<(), Error<F::Error>> {
     flash
         .program(bank, RETIRED, &[0; WORD_SIZE])
@@ -180,10 +187,9 @@ fn save<F: Flash, T: Image>(
     } else {
         (Bank::B, Bank::A)
     };
-    if generation > 1 {
-        flash.erase(bank).map_err(Error::Flash)?;
-        flash.sync().map_err(Error::Flash)?;
-    }
+    // Even during first provisioning, a failed prior attempt may have
+    // left an apparently blank word that is unsafe to program again.
+    erase(flash, bank)?;
     let mut output = Writer {
         flash,
         bank,

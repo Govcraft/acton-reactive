@@ -7,9 +7,17 @@
 //! inactive bank, synchronizes its data and checksum, and writes the commit
 //! word before retiring the old bank. A reset during an update can expose
 //! either complete state. On a failed write, reopen to determine which one.
+//! Recovery can erase a superseded bank if a reset interrupted retirement.
 //!
-//! The CRC-32C detects accidental corruption. A damaged newest committed
-//! image fails recovery instead of silently rolling back. Reserve trusted
+//! Call `create` only on a newly provisioned pair of erased banks. A reset
+//! during provisioning can leave no committed image. In that case, `resume`
+//! fails and the driver must explicitly erase both banks before another
+//! `create`. Never automatically reinitialize a deployed device on a read
+//! error. Reconcile its previous requests before assigning a fresh scope.
+//!
+//! The CRC-32C detects accidental corruption. Once an update succeeds,
+//! damage to its image fails recovery instead of silently rolling back.
+//! This assumes one fault at a time and a conforming driver. Reserve trusted
 //! storage and protect it separately against tampering or rollback attacks.
 //! Each update uses a bank erase. Size the flash for the expected write
 //! rate or implement wear leveling in the driver.

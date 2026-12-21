@@ -447,3 +447,63 @@ fn interrupted_enqueue_response_and_consumption_retry_without_gaps_or_duplicates
     assert_eq!(queue.front().unwrap().unwrap().sequence, 2);
     assert_eq!(queue.enqueue(b"third"), Ok(3));
 }
+
+#[test]
+fn interrupted_recovery_always_preserves_the_newer_commit() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut state = State::create(&mut flash, SCOPE, b"before").unwrap();
+    state.store(b"after").unwrap();
+    // Model a reset just after the commit barrier and before retirement.
+    flash.banks[Bank::A.index()][WORD_SIZE..2 * WORD_SIZE].fill(0xff);
+    interrupt_every_step(
+        &flash.banks,
+        |flash| State::resume(flash, SCOPE).map(drop),
+        |flash| {
+            let mut state = State::resume(flash, SCOPE).unwrap();
+            assert_eq!(state.load().unwrap(), b"after");
+            state.store(b"next").unwrap();
+            assert_eq!(
+                State::resume(flash, SCOPE).unwrap().load().unwrap(),
+                b"next"
+            );
+        },
+    );
+}
+
+#[test]
+fn damaged_latest_queue_does_not_fall_back_to_retired_state() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut queue = TestQueue::create(&mut flash, SCOPE).unwrap();
+    queue.enqueue(&[11; 24]).unwrap();
+    queue.enqueue(&[22; 24]).unwrap();
+    queue.record_reply(1, &[33; 24]).unwrap();
+    // This full image uses every byte of bank B, including the retirement word.
+    for bit in 0..BANK_BYTES * 8 {
+        let mut damaged = TestFlash::boot(&flash.banks);
+        damaged.banks[Bank::B.index()][bit / 8] ^= 1 << (bit % 8);
+        assert!(TestQueue::resume(&mut damaged, SCOPE).is_err(), "bit {bit}");
+    }
+    // Damage confined to the retired payload does not affect the committed data.
+    flash.banks[Bank::A.index()][4 * WORD_SIZE] ^= 1;
+    let queue = TestQueue::resume(&mut flash, SCOPE).unwrap();
+    assert_eq!(
+        queue.front().unwrap().unwrap().reply,
+        Some([33; 24].as_slice())
+    );
+}
+
+#[test]
+fn inconsistent_generation_pairs_cannot_choose_a_winner() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut state = State::create(&mut flash, SCOPE, b"first").unwrap();
+    state.store(b"next").unwrap();
+    for invalid in [1_u64, 3, 4, u64::MAX - 1] {
+        let marker = &mut flash.banks[Bank::B.index()][..WORD_SIZE];
+        marker[..8].copy_from_slice(&invalid.to_le_bytes());
+        marker[8..].copy_from_slice(&(!invalid).to_le_bytes());
+        assert!(matches!(
+            State::resume(&mut flash, SCOPE),
+            Err(Error::Ambiguous)
+        ));
+    }
+}
