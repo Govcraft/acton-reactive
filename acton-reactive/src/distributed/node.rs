@@ -1,6 +1,7 @@
 //! Runtime ownership, routing and authorized actor advertisements.
 
 mod discovery;
+mod lan;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -45,6 +46,7 @@ pub struct NodeConfig {
     pub(super) peers: BTreeMap<PeerId, Option<Seed>>,
     follow: BTreeMap<PeerId, ServerName<'static>>,
     contacts: BTreeSet<PeerId>,
+    lan: Option<lan::Lan>,
     pub(super) clock: Arc<dyn Clock>,
 }
 
@@ -58,6 +60,7 @@ impl NodeConfig {
             peers: BTreeMap::new(),
             follow: BTreeMap::new(),
             contacts: BTreeSet::new(),
+            lan: None,
             clock: Arc::new(SystemClock),
         }
     }
@@ -140,6 +143,7 @@ impl ActorRuntime {
             ));
         }
         config.check_discovery()?;
+        let multicast = config.lan.map(lan::Lan::bind).transpose()?;
         let listener = Async::<TcpListener>::bind(config.bind)?;
         let address = listener.get_ref().local_addr()?;
         let shared = Arc::new(Shared {
@@ -157,6 +161,9 @@ impl ActorRuntime {
         });
         self.0.nodes.add(&shared)?;
         shared.spawn(session::listen(shared.clone(), listener));
+        if let Some(multicast) = multicast {
+            multicast.start(&shared);
+        }
         for (&peer, seed) in &shared.config.peers {
             if seed.is_some() || shared.config.follow.contains_key(&peer) {
                 shared.spawn(session::dial(shared.clone(), peer));

@@ -614,3 +614,50 @@ async fn introductions_follow_a_restarted_peer_on_a_new_port() -> anyhow::Result
     assert_eq!(remote.ask(Read).await?, 0);
     app.shutdown_all().await
 }
+
+#[acton_test]
+async fn local_multicast_finds_only_allowed_endpoints_without_any_seed() -> anyhow::Result<()> {
+    use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+    let [a, b, c, d] = identities();
+    let mut app = ActonApp::launch_async().await;
+    let interface = Ipv4Addr::LOCALHOST;
+    let port = UdpSocket::bind(loopback())?.local_addr()?.port();
+    let group = SocketAddrV4::new(Ipv4Addr::new(239, 192, 42, 11), port);
+    assert!(app
+        .start_node(
+            NodeConfig::new(loopback(), a.clone())
+                .multicast(SocketAddrV4::new(interface, port), interface)
+        )
+        .is_err());
+    let config = |key| NodeConfig::new(loopback(), key).multicast(group, interface);
+    let reader = app.start_node(config(a).discover(b.id(), name()).discover(d.id(), name()))?;
+    let adjacent = app.start_node(
+        config(d)
+            .multicast(
+                SocketAddrV4::new(Ipv4Addr::new(239, 192, 42, 12), port),
+                interface,
+            )
+            .allow(reader.id()),
+    )?;
+    let other = app.start_node(config(c).allow(reader.id()))?;
+    let host = app.start_node(config(b).allow(reader.id()))?;
+    host.export(
+        Export::actor(&uri(), start_counter(&mut app).await)
+            .allow(reader.id())
+            .message::<Increment>()?
+            .request::<Read>()?,
+    )?;
+    let remote = reader.actor(&uri());
+    assert_eq!(remote.wait_available(WAIT).await?, host.id());
+    assert_eq!(other.peers(), []);
+    assert_eq!(
+        reader
+            .wait_connected(adjacent.id(), Duration::from_millis(180))
+            .await,
+        Err(DeliveryError::Timeout)
+    );
+    assert_eq!(reader.peers(), [host.id()]);
+    remote.send(Increment(11)).await?;
+    assert_eq!(remote.ask(Read).await?, 11);
+    app.shutdown_all().await
+}
