@@ -11,9 +11,9 @@ keywords = ["actor", "async", "testing"]
 categories = ["asynchronous", "development-tools::testing"]
 
 [dependencies]
+acton-executor = { version = "11.0.0", path = "../acton-executor", features = ["std"] }
 acton_test_macro = { version = "11.0.0", path = "../acton-test-macro" }
 parking_lot.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 
 [lints]

@@ -104,9 +104,9 @@ dependencies = [
 name = "acton_test"
 version = "11.0.0"
 dependencies = [
+ "acton-executor",
  "acton_test_macro",
  "parking_lot",
- "tokio",
  "tracing",
 ]
 

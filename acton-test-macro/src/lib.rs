@@ -15,121 +15,63 @@
  */
 
 use proc_macro::TokenStream;
-
 use quote::quote;
-use syn::{parse_macro_input, ItemFn};
+use syn::{parse_macro_input, ItemFn, LitInt, LitStr};
 
+/// Runs an asynchronous test on a private Acton runtime.
+///
+/// The default is two workers. Select `flavor = "current_thread"` for a
+/// single driver or `worker_threads = N` for a custom pool. Tests which
+/// intentionally catch panics may specify `allow_panics`. A panic escaping
+/// the test itself always reaches the test harness.
 #[proc_macro_attribute]
-pub fn acton_test(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(item as ItemFn);
-    let vis = &input.vis;
-    let sig = &input.sig;
-    let body = &input.block;
-    let attrs = &input.attrs;
-    let name = &sig.ident;
-    let inputs = &sig.inputs;
-    let output = &sig.output;
-
-    let async_name = syn::Ident::new(&format!("__{name}_async"), name.span());
-
-    let output = quote! {
-            #[test]
-            #(#attrs)*
-            #vis fn #name() {
-                use std::sync::atomic::{AtomicBool, Ordering};
-                use std::sync::Arc;
-                use std::panic;
-                use tracing::{info, error, Span};
-
-                #[derive(Clone, Default)]
-                struct PanicInfo {
-                    occurred: Arc<AtomicBool>,
-                    message: Arc<parking_lot::Mutex<Option<String>>>,
-                    location: Arc<parking_lot::Mutex<Option<String>>>,
-                }
-
-                let panic_info = Arc::new(PanicInfo::default());
-                let panic_info_clone = Arc::clone(&panic_info);
-
-                // The panic hook is process-global, but `cargo test` runs every test
-                // in one process on many threads. Without a filter, a panic raised by
-                // one test is recorded by every other test that happens to be running,
-                // and each then fails reporting a stranger's message. (`cargo nextest`
-                // gives each test its own process, which hides this entirely.)
-                //
-                // So tag this test's threads and only record panics raised on them:
-                // the harness thread running `#[test]`, and the runtime workers below.
-                let thread_tag = format!("acton-test-{}", stringify!(#name));
-                let own_thread = std::thread::current().name().map(str::to_string);
-
-                let tag_for_hook = thread_tag.clone();
-                let orig_hook = panic::take_hook();
-                panic::set_hook(Box::new(move |info| {
-                    let current = std::thread::current();
-                    let current_name = current.name().unwrap_or_default();
-                    let is_ours = current_name.starts_with(tag_for_hook.as_str())
-                        || own_thread.as_deref() == Some(current_name);
-
-                    if is_ours {
-                        // Panic payloads are `&str` for `panic!("literal")` and `String`
-                        // for a formatted message; missing the second reported every
-                        // formatted panic as "No error message".
-                        let message = info
-                            .payload()
-                            .downcast_ref::<&str>()
-                            .map(|s| (*s).to_string())
-                            .or_else(|| info.payload().downcast_ref::<String>().cloned());
-
-                        panic_info_clone.occurred.store(true, Ordering::SeqCst);
-                        *panic_info_clone.message.lock() = message.clone();
-                        *panic_info_clone.location.lock() = info
-                            .location()
-                            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
-
-                        let cleaned_message = message
-                            .unwrap_or_else(|| "No error message".to_string())
-                            .trim()
-                            .replace('\n', " ");
-                        error!("Panic: {}", cleaned_message);
-                    }
-
-                    orig_hook(info);
-                }));
-
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .thread_name(thread_tag.as_str())
-                    .enable_all()
-                    .build()
-                    .unwrap();
-
-                let result = runtime.block_on(async {
-                    panic_info.occurred.store(false, Ordering::SeqCst);
-                    *panic_info.message.lock() = None;
-                    *panic_info.location.lock() = None;
-
-                    let test_span = tracing::info_span!("acton_test", name = stringify!(#name));
-                    let _enter = test_span.enter();
-
-                    #async_name().await
-                });
-
-         if panic_info.occurred.load(Ordering::SeqCst) {
-        let message = panic_info.message.lock().clone();
-        let location = panic_info.location.lock().clone();
-        let location_str = location.unwrap_or_else(|| "unknown location".to_string());
-        let cleaned_message = message
-            .unwrap_or_else(|| "No error message".to_string())
-            .trim()
-            .replace('\n', " ");
-        let panic_message = format!("Panic at {}: {}", location_str, cleaned_message);
-        panic!("{}", panic_message);
+pub fn acton_test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut input = parse_macro_input!(item as ItemFn);
+    if input.sig.asyncness.take().is_none() {
+        return syn::Error::new_spanned(input.sig, "acton_test requires an async function")
+            .into_compile_error()
+            .into();
     }
-
-                result.unwrap()
+    let mut allow_panics = false;
+    let mut current = None;
+    let mut workers = None;
+    let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("allow_panics") && !allow_panics {
+            allow_panics = true;
+        } else if meta.path.is_ident("flavor") && current.is_none() {
+            let flavor = meta.value()?.parse::<LitStr>()?;
+            current = Some(match flavor.value().as_str() {
+                "multi_thread" => false,
+                "current_thread" => true,
+                _ => return Err(meta.error("expected multi_thread or current_thread")),
+            });
+        } else if meta.path.is_ident("worker_threads") && workers.is_none() {
+            let count = meta.value()?.parse::<LitInt>()?.base10_parse::<usize>()?;
+            if count == 0 {
+                return Err(meta.error("worker_threads must be greater than zero"));
             }
-
-            async fn #async_name(#inputs) #output #body
-        };
-
-    output.into()
+            workers = Some(count);
+        } else {
+            return Err(meta.error("unknown or duplicate acton_test option"));
+        }
+        Ok(())
+    });
+    parse_macro_input!(attr with parser);
+    let builder = if current == Some(true) {
+        if workers.is_some() {
+            return syn::Error::new_spanned(input.sig, "current_thread cannot use worker_threads")
+                .into_compile_error()
+                .into();
+        }
+        quote!(::acton_test::runtime::Builder::new_current_thread())
+    } else {
+        let workers = workers.unwrap_or(2);
+        quote!(::acton_test::runtime::Builder::new_multi_thread().worker_threads(#workers))
+    };
+    let name = &input.sig.ident;
+    let body = input.block;
+    input.block = syn::parse_quote!({
+        ::acton_test::support::run(stringify!(#name), #builder, #allow_panics, async move #body)
+    });
+    quote!(#[test] #input).into()
 }
