@@ -25,6 +25,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "acton-embassy"
+version = "11.0.0"
+dependencies = [
+ "acton-core",
+ "acton-executor",
+ "cortex-m",
+ "cortex-m-rt",
+ "critical-section",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-sync",
+ "semihosting",
+ "static_cell",
+]
+
+[[package]]
 name = "acton-ern"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
