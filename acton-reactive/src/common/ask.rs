@@ -73,8 +73,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+use crate::runtime::mpsc;
+use crate::runtime::sync::CancellationToken;
 use tracing::{instrument, trace};
 
 use crate::message::{Envelope, MessageAddress, MessageError, OutboundEnvelope};
@@ -315,7 +315,7 @@ pub async fn send_request<R>(
 where
     R: Request,
 {
-    tokio::time::timeout(
+    crate::runtime::time::timeout(
         timeout,
         exchange::<R>(recipient, cancellation_token, request),
     )

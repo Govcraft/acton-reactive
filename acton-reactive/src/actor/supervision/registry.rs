@@ -31,8 +31,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::runtime::sync::watch;
 use acton_ern::Ern;
-use tokio::sync::watch;
 
 use super::plan::{ExpectedTermination, SlotSnapshot, SlotView};
 use super::{ChildSpawner, SupervisionError, SupervisionState, SupervisionStatus};
@@ -1304,7 +1304,7 @@ mod tests {
 
     // ---- registry fixtures -----------------------------------------------
     //
-    // Every fixture below is built without a Tokio runtime. `mpsc::channel` and
+    // Every fixture below is built without an Acton runtime. `mpsc::channel` and
     // `watch::channel` both allocate without touching an executor, and nothing
     // here polls a future, so these tests run on a bare thread.
 
@@ -1350,7 +1350,7 @@ mod tests {
 
     /// A real `ActorHandle` with a real mailbox, built without a runtime.
     fn handle(id: &Ern) -> ActorHandle {
-        let (outbox, _inbox) = tokio::sync::mpsc::channel(8);
+        let (outbox, _inbox) = crate::runtime::mpsc::channel(8);
         ActorHandle::new(id.clone(), outbox)
     }
 

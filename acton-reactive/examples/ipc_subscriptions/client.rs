@@ -45,14 +45,14 @@ use acton_reactive::ipc::protocol::{
     read_frame, write_frame, Format, MAX_FRAME_SIZE, MSG_TYPE_DISCOVER, MSG_TYPE_PUSH,
     MSG_TYPE_RESPONSE, MSG_TYPE_SUBSCRIBE, MSG_TYPE_UNSUBSCRIBE,
 };
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{
     socket_exists, socket_is_alive, IpcConfig, IpcDiscoverRequest, IpcDiscoverResponse,
     IpcPushNotification, IpcSubscribeRequest, IpcSubscriptionResponse, IpcUnsubscribeRequest,
 };
 use acton_reactive::prelude::acton_main;
+use acton_reactive::runtime::time::timeout;
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
-use tokio::time::timeout;
 
 /// Default server name to connect to.
 const DEFAULT_SERVER: &str = "ipc_subscriptions_server";
@@ -120,7 +120,7 @@ fn resolve_socket_path() -> PathBuf {
 
 /// Sends a subscribe request.
 async fn send_subscribe(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     message_types: Vec<String>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request = IpcSubscribeRequest::new(message_types);
@@ -134,7 +134,7 @@ async fn send_subscribe(
 
 /// Sends an unsubscribe request.
 async fn send_unsubscribe(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     message_types: Vec<String>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request = IpcUnsubscribeRequest::new(message_types);
@@ -148,7 +148,7 @@ async fn send_unsubscribe(
 
 /// Sends a discovery request for both actors and message types.
 async fn send_discover_all(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request = IpcDiscoverRequest::new();
     let correlation_id = request.correlation_id.clone();
@@ -161,7 +161,7 @@ async fn send_discover_all(
 
 /// Sends a discovery request for actors only.
 async fn send_discover_actors(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request = IpcDiscoverRequest::actors_only();
     let correlation_id = request.correlation_id.clone();
@@ -232,8 +232,8 @@ fn handle_subscription_response(response: &IpcSubscriptionResponse) {
 
 /// Demo 0: Discover available actors and message types before subscribing.
 async fn demo_discovery(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("====================================================================");
@@ -298,8 +298,8 @@ async fn demo_discovery(
 
 /// Demo 1: Subscribe to all message types and receive notifications.
 async fn demo_subscribe_all(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("====================================================================");
@@ -328,8 +328,8 @@ async fn demo_subscribe_all(
     println!("\nReceiving notifications for 15 seconds...\n");
 
     // Receive push notifications for 15 seconds
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while tokio::time::Instant::now() < deadline {
+    let deadline = acton_reactive::runtime::time::Instant::now() + Duration::from_secs(15);
+    while acton_reactive::runtime::time::Instant::now() < deadline {
         match timeout(Duration::from_secs(1), read_frame(reader, MAX_FRAME_SIZE)).await {
             Ok(Ok((msg_type, _format, payload))) => {
                 if msg_type == MSG_TYPE_PUSH {
@@ -352,8 +352,8 @@ async fn demo_subscribe_all(
 
 /// Demo 2: Subscribe only to price updates.
 async fn demo_prices_only(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("====================================================================");
@@ -390,8 +390,8 @@ async fn demo_prices_only(
     println!("(Note: You should NOT see trade or system events)\n");
 
     // Receive push notifications for 10 seconds
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while tokio::time::Instant::now() < deadline {
+    let deadline = acton_reactive::runtime::time::Instant::now() + Duration::from_secs(10);
+    while acton_reactive::runtime::time::Instant::now() < deadline {
         match timeout(Duration::from_secs(1), read_frame(reader, MAX_FRAME_SIZE)).await {
             Ok(Ok((msg_type, _format, payload))) => {
                 if msg_type == MSG_TYPE_PUSH {
@@ -414,8 +414,8 @@ async fn demo_prices_only(
 
 /// Demo 3: Subscribe to trades only.
 async fn demo_trades_only(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("====================================================================");
@@ -452,8 +452,8 @@ async fn demo_trades_only(
     println!("(Trades occur every 5 seconds)\n");
 
     // Receive push notifications for 12 seconds
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-    while tokio::time::Instant::now() < deadline {
+    let deadline = acton_reactive::runtime::time::Instant::now() + Duration::from_secs(12);
+    while acton_reactive::runtime::time::Instant::now() < deadline {
         match timeout(Duration::from_secs(1), read_frame(reader, MAX_FRAME_SIZE)).await {
             Ok(Ok((msg_type, _format, payload))) => {
                 if msg_type == MSG_TYPE_PUSH {
@@ -511,7 +511,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(&socket_path).await?;
     println!("Connected successfully!");
 
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Run demonstrations
     demo_discovery(&mut reader, &mut writer).await?;

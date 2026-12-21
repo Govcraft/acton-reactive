@@ -17,7 +17,7 @@
 //! Defends the two promises `ask` makes: it answers, and it always finishes.
 //!
 //! The second is the load-bearing one. `ask` exists so that callers stop synchronising
-//! with `tokio::time::sleep`, and a request/reply primitive that can wedge a task would
+//! with `runtime::time::sleep`, and a request/reply primitive that can wedge a task would
 //! be worse than the sleeps it replaces. So every way a reply can fail to arrive gets a
 //! test here that *provokes* it and asserts a returned value.
 //!
@@ -39,7 +39,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use runtime::sync::SetOnce;
 
 use acton_reactive::prelude::*;
 use acton_test::prelude::*;
@@ -129,10 +129,13 @@ impl Request for Echo {
 ///
 /// `stored_request` is notified once the `Deferred` handler has stored its reply
 /// envelope. Tests wait on it rather than assuming a spawned `ask` has already reached
-/// the inbox: `tokio::spawn` does not run the task before the spawning code continues,
+/// the inbox: `runtime::spawn` does not run the task before the spawning code continues,
 /// so ordering between a spawned request and a later one is not guaranteed by the
 /// inbox's FIFO. Waiting for the actor to say it got there is what makes it certain.
-async fn start_counter(runtime: &mut ActorRuntime, stored_request: Arc<Notify>) -> ActorHandle {
+async fn start_counter(
+    runtime: &mut ActorRuntime,
+    stored_request: Arc<SetOnce<()>>,
+) -> ActorHandle {
     let mut actor = runtime.new_actor::<Counter>();
 
     actor
@@ -166,7 +169,7 @@ async fn start_counter(runtime: &mut ActorRuntime, stored_request: Arc<Notify>) 
             actor.model.deferred = Some(ctx.reply_envelope());
             // Announced only after the envelope is stored, so a waiter that sees this
             // knows the request has genuinely arrived and is being held.
-            stored_request.notify_one();
+            let _ = stored_request.set(());
             Reply::ready()
         })
         .mutate_on::<Echo>(|_actor, ctx| {
@@ -181,8 +184,8 @@ async fn start_counter(runtime: &mut ActorRuntime, stored_request: Arc<Notify>) 
 }
 
 /// A notifier for tests that do not care when the `Deferred` handler runs.
-fn unused_signal() -> Arc<Notify> {
-    Arc::new(Notify::new())
+fn unused_signal() -> Arc<SetOnce<()>> {
+    Arc::new(SetOnce::new())
 }
 
 /// The happy path: the caller gets the handler's answer back, typed.
@@ -194,7 +197,7 @@ async fn ask_returns_the_reply_the_handler_sent() -> anyhow::Result<()> {
     handle.send(Increment).await;
     handle.send(Increment).await;
 
-    let count = tokio::time::timeout(PATIENCE, handle.ask(GetCount))
+    let count = runtime::time::timeout(PATIENCE, handle.ask(GetCount))
         .await
         .expect("ask must resolve, not hang")?;
 
@@ -220,7 +223,7 @@ async fn ask_proves_every_earlier_message_was_processed() -> anyhow::Result<()> 
 
     // No sleep anywhere. If `ask` did not order behind the increments, this count would
     // come back short.
-    let count = tokio::time::timeout(PATIENCE, handle.ask(GetCount))
+    let count = runtime::time::timeout(PATIENCE, handle.ask(GetCount))
         .await
         .expect("ask must resolve, not hang")?;
 
@@ -239,14 +242,14 @@ async fn ask_reports_no_reply_when_the_handler_does_not_answer() -> anyhow::Resu
     let mut runtime = ActonApp::launch_async().await;
     let handle = start_counter(&mut runtime, unused_signal()).await;
 
-    let outcome = tokio::time::timeout(PATIENCE, handle.ask(Ignored))
+    let outcome = runtime::time::timeout(PATIENCE, handle.ask(Ignored))
         .await
         .expect("a handler that never replies must not hang the caller");
 
     assert_eq!(outcome, Err(AskError::NoReply));
 
     // The actor is unharmed and still answering: a silent handler is not an error.
-    let count = tokio::time::timeout(PATIENCE, handle.ask(GetCount))
+    let count = runtime::time::timeout(PATIENCE, handle.ask(GetCount))
         .await
         .expect("ask must resolve, not hang")?;
     assert_eq!(count.value, 1, "the silent handler still did its work");
@@ -259,15 +262,13 @@ async fn ask_reports_no_reply_when_the_handler_does_not_answer() -> anyhow::Resu
 /// survives; without it the actor dies. Either way the caller must be released, so this
 /// test is deliberately not gated on that feature.
 ///
-/// Uses `#[tokio::test]` rather than `#[acton_test]`, following the convention in
-/// `panic_recovery_tests.rs`: the `acton_test` macro's panic detection would fail the
-/// test on the very panic it is trying to provoke.
-#[tokio::test(flavor = "multi_thread")]
+/// The handler panic is intentional. The assertion is about the reply.
+#[acton_test(allow_panics)]
 async fn ask_reports_no_reply_when_the_handler_panics() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let handle = start_counter(&mut runtime, unused_signal()).await;
 
-    let outcome = tokio::time::timeout(PATIENCE, handle.ask(Panics))
+    let outcome = runtime::time::timeout(PATIENCE, handle.ask(Panics))
         .await
         .expect("a panicking handler must not hang the caller");
 
@@ -284,10 +285,10 @@ async fn ask_reports_no_reply_when_the_handler_panics() -> anyhow::Result<()> {
 #[acton_test]
 async fn ask_reports_no_reply_when_the_actor_stops_holding_the_request() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
-    let stored = Arc::new(Notify::new());
+    let stored = Arc::new(SetOnce::new());
     let handle = start_counter(&mut runtime, Arc::clone(&stored)).await;
 
-    let asking = tokio::spawn({
+    let asking = runtime::spawn({
         let handle = handle.clone();
         async move { handle.ask(Deferred).await }
     });
@@ -297,13 +298,13 @@ async fn ask_reports_no_reply_when_the_actor_stops_holding_the_request() -> anyh
     // its send yet, in which case the actor would be stopped before the request ever
     // arrived and this would pass as `Undeliverable` — a different failure wearing this
     // test's name.
-    tokio::time::timeout(PATIENCE, stored.notified())
+    runtime::time::timeout(PATIENCE, stored.wait())
         .await
         .expect("the actor must receive and store the request");
 
     handle.stop().await?;
 
-    let outcome = tokio::time::timeout(PATIENCE, asking)
+    let outcome = runtime::time::timeout(PATIENCE, asking)
         .await
         .expect("a stopped actor must release anyone waiting on it")?;
 
@@ -322,7 +323,7 @@ async fn ask_reports_undeliverable_when_the_actor_has_already_stopped() -> anyho
 
     handle.stop().await?;
 
-    let outcome = tokio::time::timeout(PATIENCE, handle.ask(GetCount))
+    let outcome = runtime::time::timeout(PATIENCE, handle.ask(GetCount))
         .await
         .expect("asking a stopped actor must fail promptly, not hang");
 
@@ -340,7 +341,7 @@ async fn ask_reports_unexpected_reply_when_the_handler_answers_with_another_type
     let mut runtime = ActonApp::launch_async().await;
     let handle = start_counter(&mut runtime, unused_signal()).await;
 
-    let outcome = tokio::time::timeout(PATIENCE, handle.ask(Confused))
+    let outcome = runtime::time::timeout(PATIENCE, handle.ask(Confused))
         .await
         .expect("ask must resolve, not hang");
 
@@ -371,7 +372,7 @@ async fn ask_times_out_when_the_actor_holds_the_request_and_never_answers() -> a
     let handle = start_counter(&mut runtime, unused_signal()).await;
 
     // The handler stores the reply envelope, so a sender stays alive indefinitely.
-    let outcome = tokio::time::timeout(
+    let outcome = runtime::time::timeout(
         PATIENCE,
         handle.ask_with_timeout(Deferred, Duration::from_millis(100)),
     )
@@ -402,7 +403,7 @@ async fn a_dropped_reply_address_is_reported_without_waiting_for_the_deadline() 
     // The real default deadline, six times longer than this test's patience: if `ask`
     // waited it out instead of noticing closure, PATIENCE would fire first and fail
     // this test rather than letting it pass slowly.
-    let outcome = tokio::time::timeout(
+    let outcome = runtime::time::timeout(
         PATIENCE,
         handle.ask_with_timeout(Ignored, DEFAULT_ASK_TIMEOUT),
     )
@@ -435,13 +436,13 @@ async fn concurrent_asks_each_receive_their_own_reply() -> anyhow::Result<()> {
     let mut asks = Vec::new();
     for token in 0..25 {
         let handle = handle.clone();
-        asks.push(tokio::spawn(async move {
+        asks.push(runtime::spawn(async move {
             (token, handle.ask(Echo { token }).await)
         }));
     }
 
     for ask in asks {
-        let (token, reply) = tokio::time::timeout(PATIENCE, ask)
+        let (token, reply) = runtime::time::timeout(PATIENCE, ask)
             .await
             .expect("every concurrent ask must resolve")?;
         let echoed = reply?;

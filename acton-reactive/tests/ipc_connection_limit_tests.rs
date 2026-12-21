@@ -27,8 +27,8 @@ use acton_reactive::ipc::{
     start_listener, IpcClient, IpcConfig, IpcEnvelope, IpcError, IpcLimitsConfig, IpcTypeRegistry,
     SocketConfig,
 };
+use acton_reactive::runtime::sync::CancellationToken;
 use dashmap::DashMap;
-use tokio_util::sync::CancellationToken;
 
 /// Build a listener config bound to a private socket with the given connection limit.
 fn test_config(socket_path: std::path::PathBuf, max_connections: usize) -> IpcConfig {
@@ -89,7 +89,7 @@ async fn connect_and_occupy_a_permit(
         if stats.connections_active() >= expected_active {
             return client;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        acton_reactive::runtime::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("server never registered {expected_active} active connection(s)");
 }
@@ -99,7 +99,7 @@ async fn connect_and_occupy_a_permit(
 /// A client refused because the server is at its connection limit must learn
 /// *that* — not `Broken pipe`, not a bare `ConnectionClosed`. This is the test
 /// that fails without the fix.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_connection_refused_at_the_limit_reports_the_limit_not_a_broken_pipe() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -135,7 +135,7 @@ async fn a_connection_refused_at_the_limit_reports_the_limit_not_a_broken_pipe()
 }
 
 /// The refusal is also readable directly, without having to issue a request.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_refused_connection_exposes_its_rejection_reason() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -167,7 +167,7 @@ async fn a_refused_connection_exposes_its_rejection_reason() {
 }
 
 /// An accepted connection is unaffected by the rejection path.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_connection_within_the_limit_is_not_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -197,7 +197,7 @@ async fn a_connection_within_the_limit_is_not_refused() {
 
 /// `IpcListenerStats` reports the live count against the configured ceiling, so an
 /// embedder can preflight instead of discovering the limit by being refused.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn stats_report_the_connection_count_against_the_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -395,14 +395,14 @@ fn no_config_file_yields_defaults() {
 
 /// Timeouts must not be mistaken for refusals: an idle, accepted connection that
 /// is never refused reports no rejection reason.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn an_idle_connection_records_no_rejection() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
     let (handle, cancel) = start_test_listener(test_config(socket.clone(), 2)).await;
 
     let client = IpcClient::connect(&socket).await.expect("connect");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    acton_reactive::runtime::time::sleep(Duration::from_millis(50)).await;
 
     assert!(client.rejection_reason().is_none());
 

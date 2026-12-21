@@ -23,7 +23,7 @@
 //!
 //! # Overview
 //!
-//! External processes cannot directly access Tokio MPSC channels used for internal
+//! External processes cannot directly access the channels used for internal
 //! actor communication. The IPC module bridges this gap by providing:
 //!
 //! - A type registry for mapping message type names to deserializers
@@ -92,14 +92,12 @@ pub use security::{
 };
 
 // Subscription manager types - used by external clients for broker forwarding
-#[allow(unused_imports)]
 pub use subscription_manager::{
-    create_push_channel, ConnectionId, PatternSubscriptionError, PeerCredentials, PushReceiver,
-    PushSender, SubscriptionManager, SubscriptionPattern, SubscriptionStats,
+    ConnectionId, PatternSubscriptionError, PeerCredentials, SubscriptionManager,
+    SubscriptionPattern, SubscriptionStats,
 };
 
 // IPC types - used by external clients for message serialization
-#[allow(unused_imports)]
 pub use types::{
     ActorInfo, IpcDiscoverRequest, IpcDiscoverResponse, IpcEnvelope, IpcError,
     IpcPatternSubscribeRequest, IpcPatternSubscriptionResponse, IpcPatternUnsubscribeRequest,
@@ -152,6 +150,9 @@ mod registry;
 
 /// Subscription manager for IPC broker forwarding.
 pub mod subscription_manager;
+
+/// Asynchronous Unix sockets used by the IPC protocol.
+pub mod transport;
 
 /// Defines IPC-specific types: [`IpcEnvelope`], [`IpcResponse`], [`IpcError`].
 mod types;

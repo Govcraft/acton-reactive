@@ -55,10 +55,10 @@ use std::time::Duration;
 use acton_reactive::ipc::protocol::{
     is_heartbeat, read_frame, read_response, write_envelope, write_heartbeat, MAX_FRAME_SIZE,
 };
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{socket_exists, socket_is_alive, IpcConfig, IpcEnvelope};
 use acton_reactive::prelude::acton_main;
-use tokio::net::UnixStream;
-use tokio::time::timeout;
+use acton_reactive::runtime::time::timeout;
 
 /// Displays connection status information.
 async fn display_connection_status(socket_path: &Path) {
@@ -69,8 +69,8 @@ async fn display_connection_status(socket_path: &Path) {
 
 /// Sends a heartbeat and waits for response.
 async fn send_heartbeat(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n--- Heartbeat Test ---");
     write_heartbeat(writer).await?;
@@ -90,8 +90,8 @@ async fn send_heartbeat(
 
 /// Sends a message to a target actor and displays the response.
 async fn send_message(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     target: &str,
     message_type: &str,
     payload: serde_json::Value,
@@ -127,8 +127,8 @@ async fn send_message(
 
 /// Demonstrates error handling by sending to a non-existent actor.
 async fn demonstrate_error_handling(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n=== Error Handling Demonstration ===");
 
@@ -213,7 +213,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(&socket_path).await?;
     println!("Connected successfully!");
 
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Test heartbeat
     send_heartbeat(&mut reader, &mut writer).await?;

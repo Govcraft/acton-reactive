@@ -91,10 +91,7 @@ struct SubscriberActor {
 /// Benchmarks the cost of creating a single actor.
 #[divan::bench]
 fn actor_creation(bencher: Bencher<'_, '_>) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -115,10 +112,7 @@ fn actor_creation(bencher: Bencher<'_, '_>) {
 /// Benchmarks creating multiple actors in sequence.
 #[divan::bench(args = [1, 10, 100])]
 fn actor_creation_batch(bencher: Bencher<'_, '_>, count: usize) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -148,10 +142,7 @@ fn actor_creation_batch(bencher: Bencher<'_, '_>, count: usize) {
 /// Benchmarks sending messages to a single actor (fire-and-forget).
 #[divan::bench(args = [100, 1000, 10000])]
 fn message_throughput_single_actor(bencher: Bencher<'_, '_>, message_count: usize) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -178,7 +169,7 @@ fn message_throughput_single_actor(bencher: Bencher<'_, '_>, message_count: usiz
 
             // Wait for all messages to be processed
             while received.load(Ordering::SeqCst) < expected {
-                tokio::task::yield_now().await;
+                runtime::task::yield_now().await;
             }
 
             black_box(received.load(Ordering::SeqCst));
@@ -195,10 +186,7 @@ fn message_throughput_single_actor(bencher: Bencher<'_, '_>, message_count: usiz
 fn message_throughput_multi_actor(bencher: Bencher<'_, '_>, actor_count: usize) {
     const MESSAGES_PER_ACTOR: usize = 1000;
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -230,7 +218,7 @@ fn message_throughput_multi_actor(bencher: Bencher<'_, '_>, actor_count: usize) 
 
             // Wait for all messages to be processed
             while received.load(Ordering::SeqCst) < total_messages {
-                tokio::task::yield_now().await;
+                runtime::task::yield_now().await;
             }
 
             black_box(received.load(Ordering::SeqCst));
@@ -255,20 +243,16 @@ fn message_throughput_multi_actor(bencher: Bencher<'_, '_>, actor_count: usize) 
 /// dispatch → handler invocation.
 #[divan::bench]
 fn send_to_handler_latency(bencher: Bencher<'_, '_>) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
-    let (handle, notify, _runtime) = rt.block_on(async {
+    let (handle, mut notify, _runtime) = rt.block_on(async {
         let mut runtime = ActonApp::launch_async().await;
-        let notify = Arc::new(tokio::sync::Notify::new());
-        let notify_clone = notify.clone();
+        let (ack, notify) = runtime::mpsc::channel(1);
 
         let mut actor = runtime.new_actor_with_name::<CounterActor>("latency_actor".to_string());
 
         actor.mutate_on_sync::<Increment>(move |_actor, _event| {
-            notify_clone.notify_one();
+            ack.try_send(()).expect("one in-flight request");
         });
 
         let handle = actor.start().await;
@@ -278,7 +262,7 @@ fn send_to_handler_latency(bencher: Bencher<'_, '_>) {
     bencher.bench_local(|| {
         rt.block_on(async {
             handle.send(Increment).await;
-            notify.notified().await;
+            notify.recv().await.expect("acknowledgement");
         });
     });
 
@@ -294,10 +278,7 @@ fn send_to_handler_latency(bencher: Bencher<'_, '_>) {
 /// Benchmarks request-reply latency with a single ping-pong exchange.
 #[divan::bench]
 fn ping_pong_single(bencher: Bencher<'_, '_>) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -338,7 +319,7 @@ fn ping_pong_single(bencher: Bencher<'_, '_>) {
 
             // Wait for pong
             while pong_received.load(Ordering::SeqCst) < 1 {
-                tokio::task::yield_now().await;
+                runtime::task::yield_now().await;
             }
 
             black_box(pong_received.load(Ordering::SeqCst));
@@ -354,10 +335,7 @@ fn ping_pong_single(bencher: Bencher<'_, '_>) {
 /// Benchmarks sustained request-reply latency with multiple ping-pong exchanges.
 #[divan::bench(args = [10, 100, 1000])]
 fn ping_pong_sustained(bencher: Bencher<'_, '_>, exchange_count: usize) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -401,7 +379,7 @@ fn ping_pong_sustained(bencher: Bencher<'_, '_>, exchange_count: usize) {
 
             // Wait for all pongs
             while pong_received.load(Ordering::SeqCst) < exchange_count {
-                tokio::task::yield_now().await;
+                runtime::task::yield_now().await;
             }
 
             black_box(pong_received.load(Ordering::SeqCst));
@@ -423,10 +401,7 @@ fn ping_pong_sustained(bencher: Bencher<'_, '_>, exchange_count: usize) {
 fn broker_broadcast(bencher: Bencher<'_, '_>, subscriber_count: usize) {
     const BROADCAST_COUNT: usize = 100;
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {
@@ -459,7 +434,7 @@ fn broker_broadcast(bencher: Bencher<'_, '_>, subscriber_count: usize) {
             }
 
             // Give subscriptions time to register
-            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+            runtime::time::sleep(runtime::time::Duration::from_millis(10)).await;
 
             // Get broker handle from first actor
             let broker = handles[0].get_broker().expect("Broker should be available");
@@ -473,7 +448,7 @@ fn broker_broadcast(bencher: Bencher<'_, '_>, subscriber_count: usize) {
 
             // Wait for all messages to be received
             while received.load(Ordering::SeqCst) < total_expected {
-                tokio::task::yield_now().await;
+                runtime::task::yield_now().await;
             }
 
             black_box(received.load(Ordering::SeqCst));
@@ -494,10 +469,7 @@ fn broker_broadcast(bencher: Bencher<'_, '_>, subscriber_count: usize) {
 /// Benchmarks spawning child actors under supervision.
 #[divan::bench(args = [1, 5, 10, 20])]
 fn supervision_spawn_children(bencher: Bencher<'_, '_>, child_count: usize) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = runtime::Builder::new_multi_thread().build().unwrap();
 
     bencher.bench_local(|| {
         rt.block_on(async {

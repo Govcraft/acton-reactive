@@ -63,12 +63,12 @@ struct Ping;
 /// `send` on an unbounded sender is synchronous, which is what a handler that
 /// must not await needs.
 type Registrations = (
-    tokio::sync::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
-    tokio::sync::mpsc::UnboundedReceiver<Result<SupervisedChild, SupervisionError>>,
+    runtime::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
+    runtime::mpsc::UnboundedReceiver<Result<SupervisedChild, SupervisionError>>,
 );
 
 fn registration_channel() -> Registrations {
-    tokio::sync::mpsc::unbounded_channel()
+    runtime::mpsc::unbounded_channel()
 }
 
 /// A blueprint whose child takes its time coming up, and says when it stops.
@@ -82,7 +82,7 @@ fn slow_blueprint(
     let stopped = Arc::clone(stopped);
     move |actor: &mut ManagedActor<Idle, Worker>| {
         actor.before_start(|_actor| async move {
-            tokio::time::sleep(SLOW_START).await;
+            runtime::time::sleep(SLOW_START).await;
         });
         let stopped = Arc::clone(&stopped);
         actor.after_stop(move |_actor| {
@@ -144,7 +144,7 @@ async fn supervising_from_a_blueprint_starts_the_child_and_records_it() -> anyho
     let config = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;
     let expected_id = config.id();
 
-    let mut child = tokio::time::timeout(
+    let mut child = runtime::time::timeout(
         PATIENCE,
         parent.supervise_with(&runtime, config, counting_blueprint(&applications)),
     )
@@ -158,7 +158,7 @@ async fn supervising_from_a_blueprint_starts_the_child_and_records_it() -> anyho
         "the blueprint runs once per start"
     );
 
-    let handle = tokio::time::timeout(PATIENCE, child.wait_running())
+    let handle = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the child must reach running")?;
     assert_eq!(handle.id(), expected_id);
@@ -183,7 +183,7 @@ async fn a_duplicate_is_rejected_and_the_second_child_is_stopped() -> anyhow::Re
 
     // Same parent, same name: deterministic identity makes this a real collision.
     let second = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;
-    let error = tokio::time::timeout(
+    let error = runtime::time::timeout(
         PATIENCE,
         parent.supervise_with(&runtime, second, counting_blueprint(&applications)),
     )
@@ -214,12 +214,12 @@ async fn supervising_through_a_stopped_parent_resolves_with_an_error() -> anyhow
     let stale = parent.clone();
 
     parent.stop().await?;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     let applications = Arc::new(AtomicUsize::new(0));
     let config = ActorConfig::for_supervised_child("orphan", stale.clone(), None)?;
 
-    let error = tokio::time::timeout(
+    let error = runtime::time::timeout(
         PATIENCE,
         stale.supervise_with(&runtime, config, counting_blueprint(&applications)),
     )
@@ -248,11 +248,11 @@ async fn a_parent_that_stops_before_recording_never_reports_success() -> anyhow:
 
     let config = ActorConfig::for_supervised_child("racer", parent.clone(), None)?;
     let handle = parent.clone();
-    let stopper = tokio::spawn(async move {
+    let stopper = runtime::spawn(async move {
         let _ = handle.stop().await;
     });
 
-    let result = tokio::time::timeout(
+    let result = runtime::time::timeout(
         PATIENCE,
         parent.supervise_with(&runtime, config, counting_blueprint(&applications)),
     )
@@ -277,7 +277,7 @@ async fn releasing_an_unknown_child_is_rejected() -> anyhow::Result<()> {
     let parent = runtime.new_actor::<Parent>().start().await;
 
     let stranger = ActorConfig::for_supervised_child("stranger", parent.clone(), None)?;
-    let error = tokio::time::timeout(PATIENCE, parent.unsupervise(&stranger.id()))
+    let error = runtime::time::timeout(PATIENCE, parent.unsupervise(&stranger.id()))
         .await
         .expect("unsupervise must not hang")
         .expect_err("nothing by that name is supervised");
@@ -319,12 +319,12 @@ async fn a_handler_can_put_a_child_under_its_own_actors_supervision() -> anyhow:
 
     parent.send(HireWorker { name: "worker" }).await;
 
-    let mut child = tokio::time::timeout(PATIENCE, outcomes.recv())
+    let mut child = runtime::time::timeout(PATIENCE, outcomes.recv())
         .await
         .expect("the handler must run")
         .expect("the handler reports its outcome")?;
 
-    let handle = tokio::time::timeout(PATIENCE, child.wait_running())
+    let handle = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the queued start must actually happen")?;
 
@@ -372,12 +372,12 @@ async fn a_duplicate_is_rejected_inside_the_handler_before_anything_is_built() -
 
     parent.send(HireWorker { name: "worker" }).await;
 
-    let mut accepted = tokio::time::timeout(PATIENCE, outcomes.recv())
+    let mut accepted = runtime::time::timeout(PATIENCE, outcomes.recv())
         .await
         .expect("the handler must run")
         .expect("the handler reports its first outcome")
         .expect("the first registration is accepted");
-    let error = tokio::time::timeout(PATIENCE, outcomes.recv())
+    let error = runtime::time::timeout(PATIENCE, outcomes.recv())
         .await
         .expect("the handler must run")
         .expect("the handler reports its second outcome")
@@ -388,7 +388,7 @@ async fn a_duplicate_is_rejected_inside_the_handler_before_anything_is_built() -
         "unexpected error: {error}"
     );
 
-    tokio::time::timeout(PATIENCE, accepted.wait_running())
+    runtime::time::timeout(PATIENCE, accepted.wait_running())
         .await
         .expect("the accepted child still starts")?;
     assert_eq!(
@@ -435,7 +435,7 @@ async fn stopping_with_starts_still_queued_resolves_every_waiting_caller() -> an
     let mut children = Vec::new();
     for _ in 0..8 {
         children.push(
-            tokio::time::timeout(PATIENCE, outcomes.recv())
+            runtime::time::timeout(PATIENCE, outcomes.recv())
                 .await
                 .expect("the handler must run")
                 .expect("the handler reports its outcome")
@@ -446,7 +446,7 @@ async fn stopping_with_starts_still_queued_resolves_every_waiting_caller() -> an
     parent.stop().await?;
 
     for child in &mut children {
-        let outcome = tokio::time::timeout(PATIENCE, child.wait_running())
+        let outcome = runtime::time::timeout(PATIENCE, child.wait_running())
             .await
             .expect("every caller must be answered, running or not");
         if let Ok(ref handle) = outcome {
@@ -473,7 +473,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_starts() -> anyhow::Re
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let stopped = Arc::new(AtomicBool::new(false));
     let (registered, mut outcomes) = registration_channel();
-    let (pinged, mut pongs) = tokio::sync::mpsc::unbounded_channel::<Instant>();
+    let (pinged, mut pongs) = runtime::mpsc::unbounded_channel::<Instant>();
 
     let mut parent = runtime.new_actor::<Parent>();
     let blueprint = slow_blueprint(&stopped);
@@ -493,12 +493,12 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_starts() -> anyhow::Re
     parent.send(HireWorker { name: "slowpoke" }).await;
     parent.send(Ping).await;
 
-    let mut child = tokio::time::timeout(PATIENCE, outcomes.recv())
+    let mut child = runtime::time::timeout(PATIENCE, outcomes.recv())
         .await
         .expect("the handler must run")
         .expect("the handler reports its outcome")?;
 
-    let ponged_at = tokio::time::timeout(PATIENCE, pongs.recv())
+    let ponged_at = runtime::time::timeout(PATIENCE, pongs.recv())
         .await
         .expect("the supervisor must answer while the child is still starting")
         .expect("the ping handler reports back");
@@ -515,7 +515,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_starts() -> anyhow::Re
     );
 
     // The child does arrive, in its own time.
-    let handle = tokio::time::timeout(PATIENCE, child.wait_running())
+    let handle = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the child must finish starting")?;
     assert_eq!(handle.id(), *child.ern());
@@ -549,21 +549,21 @@ async fn a_supervisor_that_stops_mid_start_stops_the_child_it_started() -> anyho
     let parent = parent.start().await;
 
     parent.send(HireWorker { name: "slowpoke" }).await;
-    let child = tokio::time::timeout(PATIENCE, outcomes.recv())
+    let child = runtime::time::timeout(PATIENCE, outcomes.recv())
         .await
         .expect("the handler must run")
         .expect("the handler reports its outcome")?;
 
     // Long enough for the loop to have launched the start, far too short for
     // that start to have finished.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         child.status().state(),
         SupervisionState::Starting,
         "the start really is in flight when the supervisor is stopped"
     );
 
-    tokio::time::timeout(PATIENCE, parent.stop())
+    runtime::time::timeout(PATIENCE, parent.stop())
         .await
         .expect("stopping must not hang on an in-flight start")?;
 
@@ -610,17 +610,17 @@ async fn a_start_in_flight_when_the_supervisor_stops_is_settled_not_abandoned() 
     let supervisor_id = parent.id();
 
     parent.send(HireWorker { name: "slowpoke" }).await;
-    let mut child = tokio::time::timeout(PATIENCE, outcomes.recv())
+    let mut child = runtime::time::timeout(PATIENCE, outcomes.recv())
         .await
         .expect("the handler must run")
         .expect("the handler reports its outcome")?;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
-    tokio::time::timeout(PATIENCE, parent.stop())
+    runtime::time::timeout(PATIENCE, parent.stop())
         .await
         .expect("stopping must not hang on an in-flight start")?;
 
-    let error = tokio::time::timeout(PATIENCE, child.wait_running())
+    let error = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("a caller waiting on an abandoned start must not wait forever")
         .expect_err("the child never came up");
@@ -694,7 +694,7 @@ async fn unsupervising_a_child_stops_it_and_frees_its_name() -> anyhow::Result<(
         )
         .await?;
 
-    tokio::time::timeout(PATIENCE, parent.unsupervise(&child_id))
+    runtime::time::timeout(PATIENCE, parent.unsupervise(&child_id))
         .await
         .expect("unsupervise must not hang")?;
 
@@ -707,7 +707,7 @@ async fn unsupervising_a_child_stops_it_and_frees_its_name() -> anyhow::Result<(
 
     // The name is free again, so the same child can be supervised afresh.
     let again = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         parent.supervise_with(&runtime, again, counting_blueprint(&applications)),
     )
@@ -742,7 +742,7 @@ async fn releasing_a_child_frees_its_name_and_leaves_it_running() -> anyhow::Res
         )
         .await?;
 
-    let released = tokio::time::timeout(PATIENCE, parent.release(&child_id))
+    let released = runtime::time::timeout(PATIENCE, parent.release(&child_id))
         .await
         .expect("release must not hang")?
         .expect("the supervisor was holding a handle to a running child");
@@ -758,7 +758,7 @@ async fn releasing_a_child_frees_its_name_and_leaves_it_running() -> anyhow::Res
 
     // And the name is free, exactly as after unsupervise.
     let again = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         parent.supervise_with(&runtime, again, counting_blueprint(&applications)),
     )
@@ -795,9 +795,9 @@ async fn releasing_through_a_stopped_supervisor_resolves_with_an_error() -> anyh
 
     let stale = parent.clone();
     parent.stop().await?;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
-    let error = tokio::time::timeout(PATIENCE, stale.unsupervise(&child_id))
+    let error = runtime::time::timeout(PATIENCE, stale.unsupervise(&child_id))
         .await
         .expect("unsupervise must resolve, not hang, when the supervisor is gone")
         .expect_err("a stopped supervisor cannot release a child");

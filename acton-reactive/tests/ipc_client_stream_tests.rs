@@ -99,7 +99,7 @@ async fn test_request_stream_consumes_all_frames() -> anyhow::Result<()> {
     let mut stream_rx = client.request_stream(envelope).await?;
 
     let mut frames = Vec::new();
-    while let Some(frame) = tokio::time::timeout(Duration::from_secs(5), stream_rx.recv())
+    while let Some(frame) = runtime::time::timeout(Duration::from_secs(5), stream_rx.recv())
         .await
         .expect("stream should terminate, not hang")
     {
@@ -150,7 +150,7 @@ async fn test_request_stream_unknown_actor_yields_error_frame() -> anyhow::Resul
     );
     let mut stream_rx = client.request_stream(envelope).await?;
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), stream_rx.recv())
+    let frame = runtime::time::timeout(Duration::from_secs(5), stream_rx.recv())
         .await
         .expect("stream should terminate, not hang")
         .expect("should receive an error frame");
@@ -160,7 +160,7 @@ async fn test_request_stream_unknown_actor_yields_error_frame() -> anyhow::Resul
     assert!(error.contains("nonexistent"), "unexpected error: {error}");
 
     // The channel closes after the final frame
-    let next = tokio::time::timeout(Duration::from_secs(5), stream_rx.recv())
+    let next = runtime::time::timeout(Duration::from_secs(5), stream_rx.recv())
         .await
         .expect("stream should terminate, not hang");
     assert!(next.is_none());

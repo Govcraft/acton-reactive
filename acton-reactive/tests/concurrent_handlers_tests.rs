@@ -102,7 +102,7 @@ async fn test_act_on_concurrent_readonly() -> anyhow::Result<()> {
 
             // Simulate some work to test concurrency
             Reply::pending(async move {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                runtime::time::sleep(Duration::from_millis(10)).await;
                 // This should be safe for concurrent execution
             })
         })
@@ -133,7 +133,7 @@ async fn test_act_on_concurrent_readonly() -> anyhow::Result<()> {
         handle.send(MutableMessage).await;
     }
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    runtime::time::sleep(Duration::from_millis(500)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -158,7 +158,7 @@ async fn test_concurrent_readonly_state_safety() -> anyhow::Result<()> {
             Reply::pending(async move {
                 // Ensure we don't have mutable access to non-atomic fields
                 // This would not compile if we tried to mutate non-atomic state
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                runtime::time::sleep(Duration::from_millis(5)).await;
             })
         })
         .after_stop(|actor| {
@@ -174,7 +174,7 @@ async fn test_concurrent_readonly_state_safety() -> anyhow::Result<()> {
         handle.send(ConcurrentMessage).await;
     }
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    runtime::time::sleep(Duration::from_millis(500)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -219,7 +219,7 @@ async fn test_readonly_complex_data_access() -> anyhow::Result<()> {
             actor.model.read_count.fetch_add(1, Ordering::SeqCst);
 
             Reply::pending(async move {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                runtime::time::sleep(Duration::from_millis(1)).await;
             })
         })
         .mutate_on::<AddData>(|actor, envelope| {
@@ -251,7 +251,7 @@ async fn test_readonly_complex_data_access() -> anyhow::Result<()> {
     handle.send(AddData(6)).await;
     handle.send(AddData(7)).await;
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    runtime::time::sleep(Duration::from_millis(200)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -272,7 +272,7 @@ async fn test_concurrent_performance() -> anyhow::Result<()> {
 
             Reply::pending(async move {
                 // Simulate work
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                runtime::time::sleep(Duration::from_millis(10)).await;
             })
         })
         .after_stop(|actor| {
@@ -296,7 +296,7 @@ async fn test_concurrent_performance() -> anyhow::Result<()> {
         handle.send(PerformanceMessage).await;
     }
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    runtime::time::sleep(Duration::from_millis(200)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -318,7 +318,7 @@ async fn test_concurrent_execution_verification() -> anyhow::Result<()> {
 
             Reply::pending(async move {
                 // Each handler waits 1 second
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                runtime::time::sleep(Duration::from_secs(1)).await;
 
                 // Record completion time
                 let now = std::time::Instant::now();
@@ -366,7 +366,7 @@ async fn test_concurrent_execution_verification() -> anyhow::Result<()> {
     }
 
     // Wait for completion with buffer
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    runtime::time::sleep(Duration::from_secs(3)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -387,7 +387,7 @@ async fn test_mixed_handlers() -> anyhow::Result<()> {
             actor.model.read_only_hits.fetch_add(1, Ordering::SeqCst);
 
             Reply::pending(async move {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                runtime::time::sleep(Duration::from_millis(5)).await;
             })
         })
         .mutate_on::<MutableOp>(|actor, envelope| {
@@ -434,7 +434,7 @@ async fn test_mixed_handlers() -> anyhow::Result<()> {
 
     handle.send(StatsRequest).await;
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    runtime::time::sleep(Duration::from_millis(300)).await;
     runtime.shutdown_all().await?;
 
     Ok(())

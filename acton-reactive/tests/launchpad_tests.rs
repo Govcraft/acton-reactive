@@ -139,7 +139,7 @@ async fn test_launch_passing_acton() -> anyhow::Result<()> {
 }
 
 async fn wait_and_respond() {
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    runtime::time::sleep(Duration::from_secs(1)).await;
     info!("Waited, then...SUCCESS! PONG!");
 }
 

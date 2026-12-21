@@ -44,8 +44,8 @@ use std::sync::Arc;
 
 use acton_macro::{acton_actor, acton_message};
 use acton_reactive::ipc::protocol::{read_response, write_envelope};
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::prelude::*;
-use tokio::net::UnixStream;
 
 // ============================================================================
 // Message Definitions
@@ -342,7 +342,7 @@ async fn demonstrate_uds_communication(
         .await;
 
     // Small delay to ensure listener is ready
-    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    runtime::time::sleep(runtime::time::Duration::from_millis(50)).await;
 
     // Check socket state after starting
     printer
@@ -364,7 +364,7 @@ async fn demonstrate_uds_communication(
         .await;
 
     let stream = UnixStream::connect(&socket_path).await?;
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Create and send an envelope using the wire protocol
     let envelope = IpcEnvelope::new(
@@ -421,7 +421,7 @@ async fn demonstrate_uds_communication(
         .await;
 
     // Small delay for cleanup
-    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    runtime::time::sleep(runtime::time::Duration::from_millis(50)).await;
 
     // Verify socket is cleaned up
     printer
@@ -558,7 +558,7 @@ async fn main() {
     }
 
     // Allow time for async message processing
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    runtime::time::sleep(runtime::time::Duration::from_millis(100)).await;
 
     // Demonstrate hiding actors
     printer

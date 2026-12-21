@@ -56,7 +56,7 @@ impl Default for MessageAddress {
     /// This is primarily useful for placeholder initialization before a real address is known.
     /// Messages cannot be successfully sent using the default address's channel sender.
     fn default() -> Self {
-        let (outbox, _) = tokio::sync::mpsc::channel(1); // Create a dummy, likely closed sender
+        let (outbox, _) = crate::runtime::mpsc::channel(1); // Create a dummy, likely closed sender
         Self::new(outbox, Ern::default())
     }
 }

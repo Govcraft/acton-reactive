@@ -46,6 +46,9 @@
 //!
 //! See the README.md in this directory for more details.
 
+#[path = "../support/interrupt.rs"]
+mod interrupt;
+
 use std::collections::HashMap;
 use std::io::{stdout, Write};
 use std::sync::Arc;
@@ -62,8 +65,8 @@ use crossterm::{
         LeaveAlternateScreen,
     },
 };
-use futures::StreamExt;
-use tokio::sync::watch;
+use futures_util::{FutureExt, StreamExt};
+use runtime::sync::watch;
 
 // ============================================================================
 // Message Definitions
@@ -370,27 +373,27 @@ impl Dashboard {
     /// Run the render loop until shutdown.
     async fn run(&self, mut shutdown_rx: watch::Receiver<bool>) {
         let mut event_stream = EventStream::new();
-        let mut render_interval = tokio::time::interval(Duration::from_millis(100));
+        let mut render_interval = runtime::time::interval(Duration::from_millis(100));
 
         loop {
-            tokio::select! {
+            futures_util::select_biased! {
                 // Check for shutdown signal
-                result = shutdown_rx.changed() => {
-                    if result.is_ok() && *shutdown_rx.borrow() {
+                result = shutdown_rx.changed().fuse() => {
+                    if result.is_err() || *shutdown_rx.borrow() {
                         break;
                     }
-                }
+                },
 
                 // Rate-limited render
-                _ = render_interval.tick() => {
+                _ = render_interval.tick().fuse() => {
                     let state = self.state_rx.borrow().clone();
                     if let Err(e) = Self::render(&state) {
                         eprintln!("Render error: {e}");
                     }
-                }
+                },
 
                 // Handle keyboard events
-                event = event_stream.next() => {
+                event = event_stream.next().fuse() => {
                     if let Some(Ok(Event::Key(key_event))) = event {
                         if key_event.code == KeyCode::Char('c')
                             && key_event.modifiers.contains(KeyModifiers::CONTROL)
@@ -560,16 +563,16 @@ async fn stats_update_loop(
     state_tx: watch::Sender<DashboardState>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let mut interval = tokio::time::interval(Duration::from_millis(250));
+    let mut interval = runtime::time::interval(Duration::from_millis(250));
 
     loop {
-        tokio::select! {
-            result = shutdown_rx.changed() => {
-                if result.is_ok() && *shutdown_rx.borrow() {
+        futures_util::select_biased! {
+            result = shutdown_rx.changed().fuse() => {
+                if result.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
-            }
-            _ = interval.tick() => {
+            },
+            _ = interval.tick().fuse() => {
                 state_tx.send_modify(|state| {
                     state.connections_active = stats.connections_active();
                     state.connections_total = stats.connections_accepted();
@@ -658,7 +661,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Verify socket is ready
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     if socket_exists(&socket_path) {
         state_tx.send_modify(|state| {
             state.add_activity("Socket ready for connections".to_string());
@@ -669,20 +672,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stats_clone = listener_handle.stats.clone();
     let stats_shutdown_rx = shutdown_rx.clone();
     let stats_state_tx = state_tx.clone();
-    tokio::spawn(async move {
+    runtime::spawn(async move {
         stats_update_loop(stats_clone, stats_state_tx, stats_shutdown_rx).await;
     });
 
     // Run dashboard until Ctrl+C
     let dashboard_shutdown_rx = shutdown_rx.clone();
-    let dashboard_task = tokio::spawn(async move {
+    let dashboard_task = runtime::spawn(async move {
         dashboard.run(dashboard_shutdown_rx).await;
     });
 
     // Wait for Ctrl+C or dashboard exit
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = dashboard_task => {}
+    futures_util::select_biased! {
+        result = interrupt::ctrl_c().fuse() => result?,
+        result = dashboard_task.fuse() => result?,
     }
 
     // Signal shutdown
@@ -692,7 +695,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener_handle.stop();
 
     // Allow time for async cleanup
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;

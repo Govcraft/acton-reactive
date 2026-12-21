@@ -23,9 +23,7 @@
 //! since without it panics propagate and abort the actor task.
 #![cfg(feature = "catch-handler-panics")]
 //!
-//! Note: These tests use `#[tokio::test]` instead of `#[acton_test]` because
-//! the `acton_test` macro's panic detection would fail the test when we
-//! intentionally trigger panics to verify they are caught by the framework.
+//! Each test intentionally triggers a panic to verify the handler contract.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -60,7 +58,7 @@ struct ReadOnlyPanicMessage;
 struct ReadOnlySuccessMessage;
 
 /// Test that an actor continues processing messages after a mutable handler panics.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_actor_continues_after_mutable_handler_panic() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let counter = Arc::new(AtomicU32::new(0));
@@ -82,13 +80,13 @@ async fn test_actor_continues_after_mutable_handler_panic() -> anyhow::Result<()
     handle.send(PanicMessage).await;
 
     // Give time for the panic to be processed
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // Actor should still be alive and process subsequent messages
     handle.send(IncrementCounter).await;
     handle.send(IncrementCounter).await;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // Verify actor continued processing after panic
     assert_eq!(
@@ -102,7 +100,7 @@ async fn test_actor_continues_after_mutable_handler_panic() -> anyhow::Result<()
 }
 
 /// Test that read-only handlers continue after one panics.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_readonly_handlers_continue_after_panic() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let success_counter = Arc::new(AtomicU32::new(0));
@@ -124,13 +122,13 @@ async fn test_readonly_handlers_continue_after_panic() -> anyhow::Result<()> {
     handle.send(ReadOnlyPanicMessage).await;
 
     // Give time for the panic to be processed
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // Actor should still process subsequent read-only messages
     handle.send(ReadOnlySuccessMessage).await;
     handle.send(ReadOnlySuccessMessage).await;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // Verify actor continued processing after panic
     assert_eq!(
@@ -144,7 +142,7 @@ async fn test_readonly_handlers_continue_after_panic() -> anyhow::Result<()> {
 }
 
 /// Test that panic message content is preserved (verifiable via logs).
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_panic_with_custom_message() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let counter = Arc::new(AtomicU32::new(0));
@@ -170,12 +168,12 @@ async fn test_panic_with_custom_message() -> anyhow::Result<()> {
         })
         .await;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // Actor should still be alive
     handle.send(IncrementCounter).await;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     assert_eq!(
         counter.load(Ordering::SeqCst),
@@ -188,7 +186,7 @@ async fn test_panic_with_custom_message() -> anyhow::Result<()> {
 }
 
 /// Test multiple panics don't crash the actor.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_multiple_panics_handled() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let counter = Arc::new(AtomicU32::new(0));
@@ -214,7 +212,7 @@ async fn test_multiple_panics_handled() -> anyhow::Result<()> {
     handle.send(PanicMessage).await;
     handle.send(IncrementCounter).await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // All IncrementCounter messages should be processed despite panics
     assert_eq!(

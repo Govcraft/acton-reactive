@@ -14,8 +14,9 @@ use acton_reactive::ipc::{
     IpcPatternSubscriptionResponse, IpcPatternUnsubscribeRequest, IpcPushNotification,
     IpcTypeRegistry, SocketConfig,
 };
+use acton_reactive::runtime;
 use dashmap::DashMap;
-use tokio_util::sync::CancellationToken;
+use runtime::sync::CancellationToken;
 
 fn formats() -> Vec<Format> {
     #[cfg(feature = "ipc-messagepack")]
@@ -28,10 +29,11 @@ fn formats() -> Vec<Format> {
     }
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn pattern_frames_round_trip_in_both_formats() {
     for format in formats() {
-        let (mut writer, mut reader) = tokio::io::duplex(4096);
+        let (mut writer, mut reader) =
+            acton_reactive::ipc::transport::UnixStream::pair().expect("socket pair");
         let request = IpcPatternSubscribeRequest::with_correlation_id(
             "pattern_request",
             vec!["Order*".into(), "*".into()],
@@ -70,7 +72,7 @@ async fn pattern_frames_round_trip_in_both_formats() {
     }
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn client_patterns_deliver_once_and_mutate_atomically_in_both_formats() {
     for format in formats() {
         let directory = tempfile::tempdir().unwrap();
@@ -117,7 +119,7 @@ async fn client_patterns_deliver_once_and_mutate_atomically_in_both_formats() {
         let manager = handle.subscription_manager();
         let notification = IpcPushNotification::new("OrderCreated", None, serde_json::json!({}));
         manager.forward_to_subscribers(&notification);
-        let received = tokio::time::timeout(Duration::from_secs(5), pushes.recv())
+        let received = runtime::time::timeout(Duration::from_secs(5), pushes.recv())
             .await
             .unwrap()
             .unwrap();
@@ -135,7 +137,7 @@ async fn client_patterns_deliver_once_and_mutate_atomically_in_both_formats() {
             serde_json::json!({}),
         ));
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), pushes.recv())
+            runtime::time::timeout(Duration::from_secs(5), pushes.recv())
                 .await
                 .unwrap()
                 .unwrap()
@@ -153,7 +155,7 @@ async fn verify_subscription_mutations(
     client: &IpcClient,
     manager: &acton_reactive::ipc::SubscriptionManager,
     notification: &IpcPushNotification,
-    pushes: &mut tokio::sync::mpsc::Receiver<IpcPushNotification>,
+    pushes: &mut runtime::mpsc::Receiver<IpcPushNotification>,
 ) {
     let rejected = client
         .subscribe_patterns(vec!["New*".into(), "invalid".into()])
@@ -191,10 +193,12 @@ async fn verify_subscription_mutations(
             .success
     );
     manager.forward_to_subscribers(notification);
-    assert!(tokio::time::timeout(Duration::from_secs(5), pushes.recv())
-        .await
-        .unwrap()
-        .is_some());
+    assert!(
+        runtime::time::timeout(Duration::from_secs(5), pushes.recv())
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(manager.get_subscriptions(1).len(), 0);
     assert!(manager.has_subscriptions(1));
 
@@ -228,7 +232,7 @@ async fn verify_subscription_mutations(
     assert_eq!(manager.stats().push_notifications_sent(), sent);
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn pattern_rate_limits_are_correlated_counted_and_leave_state_unchanged() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("limited.sock");
@@ -276,7 +280,7 @@ async fn pattern_rate_limits_are_correlated_counted_and_leave_state_unchanged() 
     cancel.cancel();
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn pattern_only_connection_outlives_an_idle_unsubscribed_connection() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("idle.sock");
@@ -314,7 +318,7 @@ async fn pattern_only_connection_outlives_an_idle_unsubscribed_connection() {
     let mut idle_pushes = idle.take_push_receiver().unwrap();
     // Observe the actual non-subscriber timeout, rather than sleeping and guessing.
     assert!(
-        tokio::time::timeout(Duration::from_secs(5), idle_pushes.recv())
+        runtime::time::timeout(Duration::from_secs(5), idle_pushes.recv())
             .await
             .unwrap()
             .is_none()
@@ -327,7 +331,7 @@ async fn pattern_only_connection_outlives_an_idle_unsubscribed_connection() {
             serde_json::json!({}),
         ));
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), subscribed_pushes.recv())
+        runtime::time::timeout(Duration::from_secs(5), subscribed_pushes.recv())
             .await
             .unwrap()
             .unwrap()
@@ -346,7 +350,7 @@ struct LateOrder {
 #[acton_reactive::prelude::acton_message]
 struct InternalOnly;
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn broker_routes_a_type_registered_after_the_pattern_subscription() {
     use acton_reactive::prelude::*;
 
@@ -378,7 +382,7 @@ async fn broker_routes_a_type_registered_after_the_pattern_subscription() {
     let broker = runtime.broker();
     broker.broadcast(LateOrder { number: 42 }).await;
     broker.ask(FlushBroadcasts).await.unwrap();
-    let notification = tokio::time::timeout(Duration::from_secs(5), pushes.recv())
+    let notification = runtime::time::timeout(Duration::from_secs(5), pushes.recv())
         .await
         .unwrap()
         .unwrap();

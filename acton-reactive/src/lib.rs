@@ -20,7 +20,7 @@
 //! # Acton Reactive
 //!
 //! This crate provides the foundational components for the Acton asynchronous
-//! actor system, built on top of Tokio. It establishes a robust, message-passing
+//! actor system, running on Acton’s scheduler. It establishes a robust, message-passing
 //! framework with clear separation of concerns for actor state, runtime management,
 //! communication, and lifecycle.
 //!
@@ -30,7 +30,7 @@
 //!   and logic, managed by the runtime.
 //! - **Handles (`ActorHandle`)**: External references for interacting with actors
 //!   (sending messages, stopping, supervising).
-//! - **Messaging**: Asynchronous communication via Tokio MPSC channels, using
+//! - **Messaging**: Asynchronous communication via bounded MPSC channels, using
 //!   messages implementing the `ActonMessage` trait.
 //! - **Broker (`Broker`)**: Central publish-subscribe mechanism for topic-based
 //!   message distribution.
@@ -64,6 +64,8 @@ compile_error!(
 );
 
 /// Internal utilities and structures used throughout the Acton framework.
+pub use acton_executor::runtime;
+
 pub(crate) mod common;
 
 /// Defines the core actor structures and logic.
@@ -94,6 +96,7 @@ pub use acton_core as portable;
 /// This module is only available when the `ipc` feature is enabled.
 #[cfg(feature = "ipc")]
 pub mod ipc {
+    pub use crate::common::ipc::transport;
     pub use crate::common::ipc::{
         socket_exists, socket_is_alive, start_listener, start_listener_with_policy, ActorInfo,
         ConfigSource, ConnectionId, IpcAccessDenied, IpcAdmission, IpcClient, IpcClientConfig,
@@ -117,16 +120,16 @@ pub mod ipc {
     pub mod protocol {
         pub use crate::common::ipc::protocol::{
             is_discover, is_heartbeat, is_stream, is_subscribe, is_subscribe_patterns,
-            is_unsubscribe, is_unsubscribe_patterns, read_envelope, read_frame, read_response,
-            write_discover, write_discover_with_format, write_discovery_response,
+            is_unsubscribe, is_unsubscribe_patterns, read_envelope, read_frame, read_push,
+            read_response, write_discover, write_discover_with_format, write_discovery_response,
             write_discovery_response_with_format, write_envelope, write_envelope_with_format,
             write_frame, write_heartbeat, write_pattern_subscription_response,
             write_pattern_subscription_response_with_format, write_push_with_format,
             write_response, write_response_with_format, write_stream_frame,
-            write_stream_frame_with_format, write_subscribe_patterns,
+            write_stream_frame_with_format, write_subscribe, write_subscribe_patterns,
             write_subscribe_patterns_with_format, write_subscribe_with_format,
             write_subscription_response, write_subscription_response_with_format,
-            write_unsubscribe_patterns, write_unsubscribe_patterns_with_format,
+            write_unsubscribe, write_unsubscribe_patterns, write_unsubscribe_patterns_with_format,
             write_unsubscribe_with_format, Format, ProtocolVersion, HEADER_SIZE, HEADER_SIZE_V1,
             HEADER_SIZE_V2, MAX_FRAME_SIZE, MAX_SUPPORTED_VERSION, MIN_SUPPORTED_VERSION,
             MSG_TYPE_DISCOVER, MSG_TYPE_ERROR, MSG_TYPE_HEARTBEAT, MSG_TYPE_PUSH, MSG_TYPE_REQUEST,
@@ -207,10 +210,10 @@ pub mod prelude {
     pub use acton_macro::*;
 
     // External crate re-exports
+    pub use crate::runtime;
     pub use acton_ern::*;
     pub use acton_executor::TurnBudget;
     pub use async_trait::async_trait;
-    pub use tokio;
 
     // Core types
     pub use crate::actor::{

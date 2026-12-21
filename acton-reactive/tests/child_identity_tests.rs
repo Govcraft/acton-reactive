@@ -40,7 +40,7 @@ struct Service;
 
 /// Two children named differently get identifiers that differ *because of their
 /// names*.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn two_children_with_different_names_carry_their_own_names() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor_with_name::<Service>("prices".to_string());
@@ -69,7 +69,7 @@ async fn two_children_with_different_names_carry_their_own_names() -> anyhow::Re
 }
 
 /// The same parent and the same name always yield the same identifier.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn creating_the_same_child_twice_yields_the_same_identifier() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor_with_name::<Service>("prices".to_string());
@@ -91,7 +91,7 @@ async fn creating_the_same_child_twice_yields_the_same_identifier() -> anyhow::R
 }
 
 /// A child's identifier is its parent's, extended — not a fresh one.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_child_identifier_reads_as_the_parent_then_the_name() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor_with_name::<Service>("prices".to_string());
@@ -111,7 +111,7 @@ async fn a_child_identifier_reads_as_the_parent_then_the_name() -> anyhow::Resul
 }
 
 /// Grandchildren keep nesting, so the identifier records the whole ancestry.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_grandchild_records_the_whole_ancestry() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor_with_name::<Service>("prices".to_string());

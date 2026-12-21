@@ -47,7 +47,7 @@ async fn wait_for_flag(flag: &Arc<AtomicBool>) -> bool {
         if flag.load(Ordering::SeqCst) {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     flag.load(Ordering::SeqCst)
 }
@@ -91,7 +91,7 @@ async fn a_child_supervised_through_a_handle_clone_is_stopped_with_its_parent() 
     let child_handle = external.supervise(child).await?;
 
     // Let the registration message reach the parent's task.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     parent.stop().await?;
 
@@ -210,14 +210,14 @@ async fn a_child_adopted_in_a_handler_is_stopped_with_its_parent() -> anyhow::Re
 
     let stopped = Arc::new(AtomicBool::new(false));
     let child = spawn_child(&mut runtime, &stopped);
-    let pending_child = Arc::new(tokio::sync::Mutex::new(Some(child)));
+    let pending_child = Arc::new(std::sync::Mutex::new(Some(child)));
 
     let mut parent_builder = runtime.new_actor::<Parent>();
     parent_builder.mutate_on::<AdoptChild>(move |actor, _envelope| {
         let handle = actor.handle().clone();
         let pending = Arc::clone(&pending_child);
         Reply::pending(async move {
-            let taken = pending.lock().await.take();
+            let taken = pending.lock().expect("child lock poisoned").take();
             if let Some(child) = taken {
                 let _ = handle.supervise(child).await;
             }
@@ -227,7 +227,7 @@ async fn a_child_adopted_in_a_handler_is_stopped_with_its_parent() -> anyhow::Re
 
     parent.send(AdoptChild).await;
     // Let the handler run and its registration reach the parent's task.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     parent.stop().await?;
 
@@ -274,7 +274,7 @@ async fn a_child_supervised_in_a_handler_is_stopped_with_its_parent() -> anyhow:
 
     parent.send(AdoptChild).await;
     // Let the handler run and the parent's loop create what it queued.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     parent.stop().await?;
 
@@ -338,7 +338,7 @@ async fn a_child_present_in_both_views_is_stopped_exactly_once() -> anyhow::Resu
     assert_eq!(parent_builder.handle().children().len(), 1);
 
     let parent = parent_builder.start().await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     parent.stop().await?;
 
     assert!(

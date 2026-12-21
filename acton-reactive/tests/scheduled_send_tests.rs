@@ -118,7 +118,7 @@ async fn start_tally(runtime: &mut ActorRuntime) -> ActorHandle {
 
 /// Asks the actor what it received, with a deadline.
 async fn tally(handle: &ActorHandle) -> anyhow::Result<Count> {
-    let answer = tokio::time::timeout(PATIENCE, handle.ask(GetTally))
+    let answer = runtime::time::timeout(PATIENCE, handle.ask(GetTally))
         .await
         .expect("the tally must resolve, not hang")?;
     Ok(answer)
@@ -126,14 +126,14 @@ async fn tally(handle: &ActorHandle) -> anyhow::Result<Count> {
 
 /// Waits for the schedule to settle, with a deadline.
 async fn settled(scheduled: &ScheduledSend) -> ScheduledSendOutcome {
-    tokio::time::timeout(PATIENCE, scheduled.outcome())
+    runtime::time::timeout(PATIENCE, scheduled.outcome())
         .await
         .expect("a scheduled send must always settle, never hang")
 }
 
 /// Waits for `at_least` deliveries, with a deadline.
 async fn delivered(scheduled: &ScheduledSend, at_least: u64) -> u64 {
-    tokio::time::timeout(PATIENCE, scheduled.wait_for_deliveries(at_least))
+    runtime::time::timeout(PATIENCE, scheduled.wait_for_deliveries(at_least))
         .await
         .expect("the deliveries barrier must resolve, not hang")
 }
@@ -241,7 +241,7 @@ async fn stopping_the_actor_abandons_a_pending_send() -> anyhow::Result<()> {
         .with_clock(clock.clone())
         .send_after(Tick, STEP * 100);
 
-    tokio::time::timeout(PATIENCE, handle.stop())
+    runtime::time::timeout(PATIENCE, handle.stop())
         .await
         .expect("stopping must not wait for a pending schedule")?;
 
@@ -368,7 +368,7 @@ async fn stopping_the_actor_ends_a_repeating_schedule_promptly() -> anyhow::Resu
     let hourly = Interval::from_secs(3600).expect("an hour is not zero");
     let ticks = handle.send_every(Tick, hourly, Cadence::FixedRate);
 
-    tokio::time::timeout(PATIENCE, handle.stop())
+    runtime::time::timeout(PATIENCE, handle.stop())
         .await
         .expect("stop must not wait for a repeating schedule")?;
 

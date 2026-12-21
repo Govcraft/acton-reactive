@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use acton_reactive::prelude::*;
-use tokio::sync::oneshot;
+use futures_channel::oneshot;
 
 const MESSAGES: usize = 16_384;
 
@@ -21,7 +21,7 @@ struct Counter {
 #[acton_message]
 struct Increment;
 
-#[tokio::main(flavor = "current_thread")]
+#[acton_main(flavor = "current_thread")]
 async fn main() {
     for limit in [1, 8, 32, 64, 128] {
         let budget = TurnBudget::new(limit).expect("positive turn limit");

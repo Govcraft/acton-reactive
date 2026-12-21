@@ -17,41 +17,14 @@
 use std::cmp::PartialEq;
 use std::fmt::Debug; // Import Debug
 use std::hash::{Hash, Hasher}; // Import Hash and Hasher
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use tokio::runtime::{Handle, Runtime};
-use tracing::{debug, error, instrument, trace, warn};
-
-/// Shared runtime for synchronous `reply()` calls made outside of a Tokio context.
-///
-/// This runtime is created lazily on first use and persists for the process lifetime.
-/// Using a shared runtime avoids the expensive overhead of creating a new runtime
-/// (and associated thread pools) for each `reply()` call from non-async code.
-///
-/// The runtime uses the multi-threaded flavor with a single worker thread. This allows
-/// `spawn()` to work without blocking the caller (preserving fire-and-forget semantics),
-/// while keeping resource usage minimal since reply operations are lightweight channel sends.
-static SYNC_REPLY_RUNTIME: OnceLock<Runtime> = OnceLock::new();
-
-/// Gets or creates the shared fallback runtime for synchronous `reply()` calls.
-///
-/// This function is called when `reply()` is invoked outside of any Tokio runtime
-/// context. Rather than creating a new runtime per call (expensive), we lazily
-/// initialize a single shared runtime that handles all sync reply operations.
-fn sync_reply_runtime() -> &'static Runtime {
-    SYNC_REPLY_RUNTIME.get_or_init(|| {
-        debug!("Creating shared fallback runtime for sync reply() calls");
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .thread_name("acton-sync-reply")
-            .build()
-            .expect("Failed to create fallback Tokio runtime for sync reply()")
-    })
-}
+use futures_util::FutureExt;
+use tracing::{error, instrument, trace};
 
 use crate::common::{Envelope, MessageError};
 use crate::message::message_address::MessageAddress;
+use crate::runtime::mpsc::error::TrySendError;
 use crate::traits::ActonMessage;
 
 /// Represents a message prepared for sending, including sender and optional recipient addresses.
@@ -73,7 +46,7 @@ pub struct OutboundEnvelope {
     /// If `None`, the recipient might be implied (e.g., sending back to `return_address`).
     pub(crate) recipient_address: Option<MessageAddress>,
     /// The cancellation token for the sending actor.
-    pub(crate) cancellation_token: tokio_util::sync::CancellationToken,
+    pub(crate) cancellation_token: crate::runtime::sync::CancellationToken,
 }
 
 // Note: The PartialEq impl for MessageAddress is defined here, but ideally should be
@@ -120,7 +93,7 @@ impl OutboundEnvelope {
     #[instrument(skip(return_address))]
     pub fn new(
         return_address: MessageAddress,
-        cancellation_token: tokio_util::sync::CancellationToken,
+        cancellation_token: crate::runtime::sync::CancellationToken,
     ) -> Self {
         trace!(sender = %return_address.sender, "Creating new OutboundEnvelope");
         Self {
@@ -149,7 +122,7 @@ impl OutboundEnvelope {
     pub(crate) fn new_with_recipient(
         return_address: MessageAddress,
         recipient_address: MessageAddress,
-        cancellation_token: tokio_util::sync::CancellationToken,
+        cancellation_token: crate::runtime::sync::CancellationToken,
     ) -> Self {
         trace!(sender = %return_address.sender, recipient = %recipient_address.sender, "Creating new OutboundEnvelope with recipient");
         Self {
@@ -161,13 +134,8 @@ impl OutboundEnvelope {
 
     /// Sends a message using this envelope synchronously.
     ///
-    /// This method attempts to send a message without requiring an async context.
-    /// It uses the following strategy:
-    ///
-    /// 1. If called from within a Tokio runtime context, it spawns the send operation
-    ///    on the existing runtime (most efficient).
-    /// 2. If called from outside any Tokio context, it creates a minimal runtime
-    ///    to execute the send (fallback for non-async code paths).
+    /// Schedules delivery on the active Acton runtime. Synchronous callers
+    /// share the process-wide runtime and never need to create a worker pool.
     ///
     /// **Recommendation:** Prefer using the asynchronous [`OutboundEnvelope::send`] method
     /// whenever possible, as it integrates better with async workflows.
@@ -184,102 +152,16 @@ impl OutboundEnvelope {
     #[instrument(skip(self, message), fields(message_type = std::any::type_name_of_val(&message)))]
     pub fn reply(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
         let envelope = self.clone();
-        let message_arc = Arc::new(message);
-
-        // Try to use the existing runtime if we're already in a Tokio context.
-        // This avoids the overhead of creating a new runtime per call.
-        if let Ok(handle) = Handle::try_current() {
-            // We're inside a Tokio runtime - spawn on the existing runtime
-            trace!(
-                sender = %envelope.return_address.sender,
-                recipient = ?envelope.recipient_address.as_ref().map(|r| r.sender.to_string()),
-                "Replying via existing runtime handle"
-            );
-            // Spawn a boxed future to reduce stack usage from large tokio::select! in send_message_inner
-            Self::spawn_reply_task(&handle, envelope, message_arc);
-        } else {
-            // We're outside any Tokio context - use the shared fallback runtime.
-            warn!(
-                sender = %envelope.return_address.sender,
-                "reply() called outside Tokio context; using shared fallback runtime"
-            );
-            Self::spawn_reply_on_fallback(envelope, message_arc);
-        }
+        crate::runtime::spawn(async move {
+            envelope.send_message_inner(Arc::new(message)).await;
+        });
         Ok(())
     }
 
-    /// Helper to spawn reply task on existing runtime, using boxed future.
-    fn spawn_reply_task(
-        handle: &Handle,
-        envelope: Self,
-        message: Arc<dyn ActonMessage + Send + Sync>,
-    ) {
-        handle.spawn(Box::pin(async move {
-            envelope.send_message_inner(message).await;
-        }));
-    }
-
-    /// Spawns a reply task on the shared fallback runtime.
-    ///
-    /// This is much more efficient than the previous approach of creating a new
-    /// `std::thread` and `Runtime` per call. The shared runtime amortizes the
-    /// cost across all sync `reply()` calls.
-    fn spawn_reply_on_fallback(envelope: Self, message: Arc<dyn ActonMessage + Send + Sync>) {
-        sync_reply_runtime().spawn(async move {
-            envelope.send_message_inner(message).await;
-        });
-    }
-
-    /// Crate-internal: Asynchronously sends the message payload to the recipient.
-    /// Handles channel reservation and error logging.
-    ///
-    /// # Performance
-    ///
-    /// This method uses a fast-path optimization: it first attempts `try_reserve()` which
-    /// is non-blocking and avoids async overhead when the channel has capacity (common case).
-    /// Only when the channel is full does it fall back to the async `reserve()` path.
-    ///
-    /// Clones are minimized on the fast path: `sender`/`recipient` identifiers are borrowed
-    /// from the address structs for logging rather than cloned upfront.
     async fn send_message_inner(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
-        let target_address = self
-            .recipient_address
-            .as_ref()
-            .unwrap_or(&self.return_address)
-            .clone();
-        let return_address = self.return_address.clone();
-        let channel_sender = target_address.address.clone();
-
-        // Check if cancelled before attempting send
-        if self.cancellation_token.is_cancelled() {
-            error!(sender = %return_address.sender, recipient = %target_address.sender, "Send aborted: cancellation_token triggered");
-            return;
+        if let Err(error) = self.try_send_dyn(message).await {
+            error!(sender = %self.return_address.sender, %error, "Message delivery failed");
         }
-
-        // Fast path: try non-blocking reserve first (common case when channel has capacity)
-        match channel_sender.try_reserve() {
-            Ok(permit) => {
-                permit.send(Envelope::new(message, return_address, target_address));
-                return;
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
-                error!(sender = %return_address.sender, recipient = %target_address.sender, "Recipient channel is closed");
-                return;
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Full(())) => {
-                // Channel is full, fall through to slow path
-            }
-        }
-
-        // Slow path: channel is full, need to wait for capacity
-        match channel_sender.reserve().await {
-            Ok(permit) => {
-                permit.send(Envelope::new(message, return_address, target_address));
-            }
-            Err(e) => {
-                error!(sender = %return_address.sender, recipient = %target_address.sender, error = %e, "Failed to reserve channel capacity");
-            }
-        };
     }
 
     /// Sends a message asynchronously using this envelope.
@@ -327,7 +209,7 @@ impl OutboundEnvelope {
     ///
     /// # Performance
     ///
-    /// Uses a fast-path with `try_reserve()` for the common case when the channel has capacity.
+    /// Uses a fast-path with `try_send()` for the common case when the channel has capacity.
     #[instrument(skip(self, message), level = "trace", fields(message_type = std::any::type_name_of_val(&message)))]
     pub async fn try_send(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
         self.try_send_dyn(Arc::new(message)).await
@@ -368,48 +250,19 @@ impl OutboundEnvelope {
 
         let channel_sender = &target_address.address;
 
-        // Fast path: try non-blocking reserve first
-        match channel_sender.try_reserve() {
-            Ok(permit) => {
-                let internal_envelope =
-                    Envelope::new(message, self.return_address.clone(), target_address.clone());
-                permit.send(internal_envelope);
-                return Ok(());
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
-                return Err(MessageError::ChannelClosed);
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Full(())) => {
-                // Fall through to slow path
-            }
+        let envelope = Envelope::new(message, self.return_address.clone(), target_address.clone());
+        // Only allocate a waiter when the inbox is full. The failed attempt
+        // gives back the entire envelope, so the payload is never cloned.
+        match channel_sender.try_send(envelope) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Closed(_)) => Err(MessageError::ChannelClosed),
+            Err(TrySendError::Full(pending)) => Box::pin(async move {
+                futures_util::select_biased! {
+                    () = self.cancellation_token.cancelled().fuse() => Err(MessageError::Cancelled),
+                    result = channel_sender.send(pending).fuse() => result.map_err(|_| MessageError::ChannelClosed),
+                }
+            }).await,
         }
-
-        // Slow path: channel is full, need to wait for capacity
-        let channel_sender = channel_sender.clone();
-        let cancellation = self.cancellation_token.clone();
-        let return_addr = self.return_address.clone();
-        let target_addr = target_address.clone();
-
-        Box::pin(async move {
-            tokio::select! {
-                () = cancellation.cancelled() => {
-                    Err(MessageError::Cancelled)
-                }
-                permit_result = channel_sender.reserve() => {
-                    match permit_result {
-                        Ok(permit) => {
-                            let internal_envelope = Envelope::new(message, return_addr, target_addr);
-                            permit.send(internal_envelope);
-                            Ok(())
-                        }
-                        Err(e) => {
-                            Err(MessageError::SendFailed(e.to_string()))
-                        }
-                    }
-                }
-            }
-        })
-        .await
     }
 
     /// Sends an Arc-wrapped message asynchronously using this envelope.
@@ -430,7 +283,7 @@ impl OutboundEnvelope {
     /// Tries to send an Arc-wrapped message without blocking.
     ///
     /// This method is similar to [`send_arc`](OutboundEnvelope::send_arc), but uses
-    /// `try_reserve()` instead of `reserve()`. It returns immediately with an error
+    /// `try_send()`. It returns immediately with an error
     /// if the recipient's channel is full, rather than waiting for capacity.
     ///
     /// This is useful for IPC scenarios where backpressure feedback is needed
@@ -452,40 +305,18 @@ impl OutboundEnvelope {
         message: Arc<dyn ActonMessage + Send + Sync>,
     ) -> Result<(), crate::common::ipc::IpcError> {
         use crate::common::ipc::IpcError;
-        use tokio::sync::mpsc::error::TrySendError;
 
-        // Determine the target address
-        let target_address = self
+        let target = self
             .recipient_address
             .as_ref()
             .unwrap_or(&self.return_address);
-        let target_id = &target_address.sender;
-        let channel_sender = target_address.address.clone();
-
-        trace!(sender = %self.return_address.sender, recipient = %target_id, "Attempting try_send_arc");
-
-        if channel_sender.is_closed() {
-            tracing::error!(sender = %self.return_address.sender, recipient = %target_id, "Recipient channel is closed");
-            return Err(IpcError::IoError("Recipient channel is closed".to_string()));
+        let envelope = Envelope::new(message, self.return_address.clone(), target.clone());
+        match target.address.try_send(envelope) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(IpcError::TargetBusy),
+            Err(TrySendError::Closed(_)) => {
+                Err(IpcError::IoError("Recipient channel is closed".into()))
+            }
         }
-
-        // Try to reserve a send permit without blocking
-        let permit = match channel_sender.try_reserve() {
-            Ok(permit) => permit,
-            Err(TrySendError::Full(())) => {
-                tracing::warn!(sender = %self.return_address.sender, recipient = %target_id, "Target actor inbox is full");
-                return Err(IpcError::TargetBusy);
-            }
-            Err(TrySendError::Closed(())) => {
-                tracing::error!(sender = %self.return_address.sender, recipient = %target_id, "Recipient channel is closed");
-                return Err(IpcError::IoError("Recipient channel is closed".to_string()));
-            }
-        };
-
-        let internal_envelope =
-            Envelope::new(message, self.return_address.clone(), target_address.clone());
-        trace!(sender = %self.return_address.sender, recipient = %target_id, "Sending message via try_reserve permit");
-        permit.send(internal_envelope);
-        Ok(())
     }
 }

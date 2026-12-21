@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use acton_ern::Ern;
 use dashmap::DashMap;
-use futures::future::join_all;
+use futures_util::future::join_all;
 use tracing::{instrument, trace};
 
 use crate::actor::{ActorConfig, Idle, ManagedActor};
@@ -381,7 +381,7 @@ mod tests {
 
     /// Creates an `ActorHandle` with the given identifier for use as a test subscriber.
     fn handle_with_id(id: &Ern) -> ActorHandle {
-        let (outbox, _inbox) = tokio::sync::mpsc::channel(8);
+        let (outbox, _inbox) = crate::runtime::mpsc::channel(8);
         ActorHandle::new(id.clone(), outbox)
     }
 

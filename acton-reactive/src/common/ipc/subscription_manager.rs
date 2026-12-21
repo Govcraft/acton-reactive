@@ -23,10 +23,10 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use acton_executor::runtime::mpsc;
+use acton_executor::runtime::sync::CancellationToken;
 use parking_lot::RwLock;
 use std::sync::Arc;
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 use tracing::{trace, warn};
 
 use super::security::{IpcConnectionContext, IpcOperation, IpcSecurityPolicy};
@@ -837,7 +837,6 @@ fn sorted_patterns(patterns: &HashSet<SubscriptionPattern>) -> Vec<String> {
 /// receive notifications and write them to the connection's stream.
 pub struct PushReceiver {
     /// The connection ID, useful for debugging and logging.
-    #[allow(dead_code)]
     pub conn_id: ConnectionId,
     /// The receiver for push notifications.
     pub receiver: mpsc::Receiver<IpcPushNotification>,
@@ -1062,7 +1061,7 @@ mod tests {
         assert_eq!(manager.subscribed_types_count(), 0);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_forward_to_subscribers() {
         let manager = Arc::new(SubscriptionManager::new());
         let (sender, mut receiver) = mpsc::channel(10);
@@ -1109,7 +1108,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_create_push_channel() {
         let conn_id = 42;
         let buffer_size = 10;

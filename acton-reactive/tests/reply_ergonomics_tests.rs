@@ -35,13 +35,13 @@ mod setup;
 /// This returns a `Future<Output = ()>` which can be passed directly to `Reply::pending()`.
 async fn do_async_work(counter: Arc<AtomicUsize>) {
     // Simulate some async operation
-    tokio::task::yield_now().await;
+    runtime::task::yield_now().await;
     counter.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Another helper that returns a future - this one takes no arguments
 async fn simple_async_task() {
-    tokio::task::yield_now().await;
+    runtime::task::yield_now().await;
 }
 
 /// Tests that `Reply::pending()` can accept a future directly without async move wrapper.

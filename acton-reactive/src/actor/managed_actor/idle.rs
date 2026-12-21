@@ -22,10 +22,10 @@ use std::marker::PhantomData;
 use std::mem;
 use std::sync::atomic::AtomicBool;
 
+use crate::runtime::mpsc::channel;
+use crate::runtime::task::TaskTracker;
 use acton_ern::Ern;
 use acton_executor::TurnBudget;
-use tokio::sync::mpsc::channel;
-use tokio_util::task::TaskTracker;
 use tracing::{error, instrument, trace};
 
 use crate::actor::supervision::SupervisionRegistry;
@@ -939,6 +939,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let mut managed_actor: Self = Self::default();
 
         if let Some(app) = runtime {
+            managed_actor.handle.executor.clone_from(&app.0.executor);
             managed_actor.broker = app.0.broker.clone();
             managed_actor.handle.broker = Box::new(Some(app.0.broker.clone()));
             managed_actor.cancellation_token = Some(app.0.cancellation_token.child_token());
@@ -1038,15 +1039,15 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         }
 
         trace!("Spawning main task (wake) for actor: {}", active_actor.id());
-        // Move ownership of the actor into the spawned task.
-        // This ensures proper memory cleanup when the task completes,
-        // avoiding the previous Box::leak pattern.
-        actor_ref.tracker().spawn(async move {
-            active_actor
-                .wake(message_handlers, read_only_handlers)
-                .await;
-            // active_actor is dropped here when the task completes
-        });
+        let executor = actor_ref.executor();
+        actor_ref.tracker().spawn_on(
+            async move {
+                active_actor
+                    .wake(message_handlers, read_only_handlers)
+                    .await;
+            },
+            &executor,
+        );
         // Close the tracker to indicate the main task is launched.
         actor_ref.tracker().close();
 

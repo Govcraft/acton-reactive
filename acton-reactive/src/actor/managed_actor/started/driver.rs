@@ -1,19 +1,20 @@
-//! Tokio owns readiness. The portable executor accounts for each event,
+//! The hosted scheduler tracks readiness. The portable executor accounts for each event,
 //! flushes pending work and carries the stop reason through a graceful drain.
 
+use futures_util::FutureExt;
 use std::any::TypeId;
 use std::fmt::Debug;
 use std::pin::{pin, Pin};
 use std::time::{Duration, Instant};
 
+use crate::runtime::sync::WaitForCancellationFutureOwned;
 use acton_executor::{Driver, Turn};
-use futures::stream::FuturesUnordered;
-use tokio_util::sync::WaitForCancellationFutureOwned;
+use futures_util::stream::FuturesUnordered;
 use tracing::trace;
 
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
-use super::{log_lifecycle_panic, AssertUnwindSafe, FutureExt};
+use super::{log_lifecycle_panic, AssertUnwindSafe};
 use crate::actor::{ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::{Envelope, FutureBoxReadOnlyOutcome, ReactorMap};
@@ -22,7 +23,7 @@ use crate::message::{
     SupervisedChildStarted, UnregisterSupervisedChild,
 };
 
-struct TokioDriver<'a, Model: Default + Send + Debug + 'static> {
+struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     actor: &'a mut ManagedActor<Started, Model>,
     mutable: &'a ReactorMap<Model>,
     read_only: &'a ReactorMap<Model>,
@@ -42,7 +43,7 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static>(
         panic!("ManagedActor in Started state must always have a cancellation_token");
     };
     let budget = actor.turn_budget();
-    let mut driver = TokioDriver {
+    let mut driver = ManagedDriver {
         actor,
         mutable,
         read_only,
@@ -55,7 +56,7 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static>(
     acton_executor::run(&mut driver, budget).await
 }
 
-impl<Model: Default + Send + Debug + 'static> Driver for TokioDriver<'_, Model> {
+impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model> {
     type Exit = TerminationReason;
 
     #[inline]
@@ -66,20 +67,23 @@ impl<Model: Default + Send + Debug + 'static> Driver for TokioDriver<'_, Model> 
             self.actor.launch_pending_starts();
         }
 
-        // Construct the sleep only when reads are pending. A disabled
-        // select branch still evaluates its future expression.
-        let mut envelope = tokio::select! {
-            () = &mut self.cancelled => {
+        let deadline = (!self.reads.is_empty()).then(|| self.last_flush + self.max_wait);
+        let flush = async move {
+            match deadline {
+                Some(at) => crate::runtime::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        let mut envelope = futures_util::select_biased! {
+            () = self.cancelled.as_mut().fuse() => {
                 trace!("Forceful cancellation triggered for actor: {}", self.actor.id());
                 return Turn::Stop(TerminationReason::ParentShutdown);
-            }
-            () = async {
-                tokio::time::sleep_until((self.last_flush + self.max_wait).into()).await;
-            }, if !self.reads.is_empty() => return Turn::Flush,
-            message = self.actor.inbox.recv() => match message {
+            },
+            () = flush.fuse() => return Turn::Flush,
+            message = self.actor.inbox.recv().fuse() => match message {
                 Some(envelope) => envelope,
                 None => return Turn::Closed(TerminationReason::InboxClosed),
-            }
+            },
         };
 
         // Preserve the routing addresses when unwrapping a broker message.
@@ -130,8 +134,8 @@ impl<Model: Default + Send + Debug + 'static> Driver for TokioDriver<'_, Model> 
     }
 
     async fn yield_now(&mut self) {
-        // Tokio defers the wake until the scheduler has serviced other work.
-        tokio::task::yield_now().await;
+        // Requeue at the tail so other ready tasks can make progress.
+        crate::runtime::task::yield_now().await;
     }
 
     async fn flush(&mut self) {
@@ -153,7 +157,7 @@ impl<Model: Default + Send + Debug + 'static> Driver for TokioDriver<'_, Model> 
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> TokioDriver<'_, Model> {
+impl<Model: Default + Send + Debug + 'static> ManagedDriver<'_, Model> {
     /// Returns true for private notices. Public termination notices also go
     /// through user dispatch, after the restart decision is visible.
     fn handle_supervision(&mut self, type_id: TypeId, envelope: &Envelope) -> bool {
@@ -207,8 +211,8 @@ mod tests {
     use crate::prelude::{ActorHandleInterface, ActorRuntime, Reply, TurnBudget};
 
     // Poll the real driver against a pre-filled inbox. No thread timing or
-    // Tokio scheduling order is needed to observe the boundaries.
-    #[tokio::test]
+    // specific scheduling order is needed to observe the boundaries.
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn ignored_envelopes_and_the_stop_signal_count_toward_the_limit() {
         let budget = TurnBudget::new(2).unwrap();
         let config = ActorConfig::new_with_name("budget")
@@ -247,7 +251,7 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 3);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_yield_between_a_read_and_a_write_preserves_the_read_barrier() {
         let config = ActorConfig::new_with_name("barrier")
             .unwrap()
@@ -259,7 +263,7 @@ mod tests {
         idle.act_on::<u8>(move |_, _| {
             let finished = finished.clone();
             Reply::pending(async move {
-                tokio::task::yield_now().await;
+                crate::runtime::task::yield_now().await;
                 finished.fetch_add(1, Ordering::Relaxed);
             })
         });

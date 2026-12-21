@@ -16,9 +16,7 @@ repository = "https://github.com/Govcraft/acton-reactive"
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
-tokio-util = { version = "0.7.10", features = ["rt"] }
 async-trait = "0.1.80"
-futures = "0.3.30"
 
 # Error handling
 anyhow = "1.0.82"

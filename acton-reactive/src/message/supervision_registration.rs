@@ -32,8 +32,8 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use crate::runtime::sync::{watch, SetOnce};
 use acton_ern::Ern;
-use tokio::sync::{watch, SetOnce};
 
 use crate::actor::{
     ChildIndex, ChildSpawner, RestartGeneration, RestartLimiterConfig, RestartPolicy,

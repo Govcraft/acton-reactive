@@ -30,8 +30,8 @@ use acton_reactive::ipc::{
     start_listener, IpcClient, IpcConfig, IpcEnvelope, IpcLimitsConfig, IpcListenerHandle,
     IpcTypeRegistry, SocketConfig,
 };
+use acton_reactive::runtime::sync::CancellationToken;
 use dashmap::DashMap;
-use tokio_util::sync::CancellationToken;
 
 /// Start a listener on a private socket with no exposed actors.
 async fn start_test_listener(
@@ -77,7 +77,7 @@ async fn connect_and_settle(
         if handle.stats.connections_active() >= expected_active {
             return client;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        acton_reactive::runtime::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("server never registered {expected_active} active connection(s)");
 }
@@ -92,7 +92,7 @@ fn own_uid() -> u32 {
 }
 
 /// The headline behaviour: the listener knows which process connected.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_connection_reports_the_peer_process_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -116,7 +116,7 @@ async fn a_connection_reports_the_peer_process_id() {
 
 /// uid and gid are captured too — these, not the pid, are the sound basis for an
 /// authorization decision.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_connection_reports_the_peer_user_and_group() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -145,7 +145,7 @@ async fn a_connection_reports_the_peer_user_and_group() {
 }
 
 /// Credentials are per-connection, and both connections here are this process.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn every_connection_carries_credentials() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -163,7 +163,7 @@ async fn every_connection_carries_credentials() {
 }
 
 /// A connection that was never established has no credentials to report.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn an_unknown_connection_reports_no_credentials() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -178,7 +178,7 @@ async fn an_unknown_connection_reports_no_credentials() {
 
 /// Credentials are gone once the connection ends, so a recycled id cannot
 /// inherit the previous peer's identity.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn credentials_are_released_when_the_connection_closes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -193,7 +193,7 @@ async fn credentials_are_released_when_the_connection_closes() {
         if handle.subscription_manager().peer_credentials(1).is_none() {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        acton_reactive::runtime::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
         handle.subscription_manager().peer_credentials(1),

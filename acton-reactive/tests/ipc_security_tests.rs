@@ -9,6 +9,7 @@ use acton_reactive::ipc::protocol::{
     MSG_TYPE_SUBSCRIBE, MSG_TYPE_SUBSCRIBE_PATTERNS, MSG_TYPE_UNSUBSCRIBE,
     MSG_TYPE_UNSUBSCRIBE_PATTERNS,
 };
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{
     start_listener_with_policy, IpcAccessDenied, IpcAdmission, IpcConfig, IpcConnectionContext,
     IpcConnectionInfo, IpcEnvelope, IpcIdentity, IpcListenerHandle, IpcOperation,
@@ -16,10 +17,9 @@ use acton_reactive::ipc::{
 };
 use acton_reactive::prelude::*;
 use dashmap::DashMap;
+use runtime::sync::CancellationToken;
+use runtime::{mpsc, sync::SetOnce};
 use serde_json::{json, Value};
-use tokio::net::UnixStream;
-use tokio::sync::{mpsc, Notify};
-use tokio_util::sync::CancellationToken;
 
 struct Policy {
     reject_admission: bool,
@@ -79,7 +79,7 @@ async fn listener(path: &std::path::Path, policy: Arc<dyn IpcSecurityPolicy>) ->
 
 async fn response(stream: &mut UnixStream) -> Value {
     let (_, format, bytes) =
-        tokio::time::timeout(Duration::from_secs(5), read_frame(stream, MAX_FRAME_SIZE))
+        runtime::time::timeout(Duration::from_secs(5), read_frame(stream, MAX_FRAME_SIZE))
             .await
             .expect("response deadline")
             .expect("response frame");
@@ -98,7 +98,7 @@ async fn send(stream: &mut UnixStream, format: Format, operation: u8, payload: &
     response(stream).await
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn admission_rejection_precedes_all_client_frames() {
     for format in formats() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -124,7 +124,7 @@ async fn admission_rejection_precedes_all_client_frames() {
         assert_eq!(rejection["error_code"], IPC_ACCESS_DENIED_CODE);
         assert_eq!(rejection["success"], false);
         assert_eq!(handle.subscription_manager().connection_count(), 0);
-        assert!(tokio::time::timeout(
+        assert!(runtime::time::timeout(
             Duration::from_secs(2),
             read_frame(&mut stream, MAX_FRAME_SIZE)
         )
@@ -135,7 +135,7 @@ async fn admission_rejection_precedes_all_client_frames() {
     }
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn authorization_covers_raw_requests_subscriptions_patterns_and_discovery() {
     for format in formats() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -203,7 +203,7 @@ struct ProbeReply {
 #[acton_actor]
 struct ProbeState;
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn trusted_identity_survives_fire_and_forget_reply_and_stream_dispatch() {
     for format in formats() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -258,7 +258,7 @@ async fn trusted_identity_survives_fire_and_forget_reply_and_stream_dispatch() {
             )
             .await;
             assert!(received["error"].is_null());
-            let context = tokio::time::timeout(Duration::from_secs(2), seen_rx.recv())
+            let context = runtime::time::timeout(Duration::from_secs(2), seen_rx.recv())
                 .await
                 .expect("dispatch deadline")
                 .expect("context");
@@ -271,15 +271,15 @@ async fn trusted_identity_survives_fire_and_forget_reply_and_stream_dispatch() {
 }
 
 struct SlowAdmission {
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
+    entered: Arc<SetOnce<()>>,
+    release: Arc<SetOnce<()>>,
 }
 impl IpcSecurityPolicy for SlowAdmission {
     fn admit(&self, info: IpcConnectionInfo) -> IpcAdmission<'_> {
         Box::pin(async move {
             if info.connection_id() == 1 {
-                self.entered.notify_one();
-                self.release.notified().await;
+                let _ = self.entered.set(());
+                self.release.wait().await;
             }
             Ok(IpcIdentity::new(info.connection_id()))
         })
@@ -293,21 +293,21 @@ impl IpcSecurityPolicy for SlowAdmission {
     }
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn slow_admission_does_not_block_other_connections_and_shutdown_cancels_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
-    let entered = Arc::new(Notify::new());
+    let entered = Arc::new(SetOnce::new());
     let handle = listener(
         &socket,
         Arc::new(SlowAdmission {
             entered: entered.clone(),
-            release: Arc::new(Notify::new()),
+            release: Arc::new(SetOnce::new()),
         }),
     )
     .await;
     let mut first = UnixStream::connect(&socket).await.expect("first");
-    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+    runtime::time::timeout(Duration::from_secs(2), entered.wait())
         .await
         .expect("admission entered");
     let mut second = UnixStream::connect(&socket).await.expect("second");
@@ -324,7 +324,7 @@ async fn slow_admission_does_not_block_other_connections_and_shutdown_cancels_it
         .connection_context(1)
         .is_none());
     handle.stop();
-    assert!(tokio::time::timeout(
+    assert!(runtime::time::timeout(
         Duration::from_secs(2),
         read_frame(&mut first, MAX_FRAME_SIZE)
     )
@@ -333,7 +333,7 @@ async fn slow_admission_does_not_block_other_connections_and_shutdown_cancels_it
     .is_err());
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn revocation_closes_waiting_request_and_stream_and_releases_in_flight_count() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -343,17 +343,15 @@ async fn revocation_closes_waiting_request_and_stream_and_releases_in_flight_cou
         .register::<IdentityProbe>("IdentityProbe");
     runtime.ipc_registry().register::<ProbeReply>("ProbeReply");
     let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
-    let release = Arc::new(Notify::new());
-    let actor_release = release.clone();
     let mut actor = runtime.new_actor::<ProbeState>();
     actor.act_on::<IdentityProbe>(move |_, envelope| {
         let context = envelope.ipc_context().expect("context").clone();
-        let release = actor_release.clone();
+        let (resume, release) = futures_channel::oneshot::channel::<()>();
         let seen = seen_tx.clone();
         let reply = envelope.reply_envelope();
         Reply::pending(async move {
-            seen.send(context).expect("observer");
-            release.notified().await;
+            seen.send((context, resume)).expect("observer");
+            release.await.expect("release this request");
             reply.send(ProbeReply { connection_id: 0 }).await;
         })
     });
@@ -385,13 +383,13 @@ async fn revocation_closes_waiting_request_and_stream_and_releases_in_flight_cou
         )
         .await
         .expect("write");
-        let context = tokio::time::timeout(Duration::from_secs(2), seen_rx.recv())
+        let (context, resume) = runtime::time::timeout(Duration::from_secs(2), seen_rx.recv())
             .await
             .expect("dispatch deadline")
             .expect("context");
         assert_eq!(handle.stats.in_flight_requests(), 1);
         assert!(handle.revoke_connection(context.connection_id()));
-        assert!(tokio::time::timeout(
+        assert!(runtime::time::timeout(
             Duration::from_secs(2),
             read_frame(&mut stream, MAX_FRAME_SIZE)
         )
@@ -399,20 +397,20 @@ async fn revocation_closes_waiting_request_and_stream_and_releases_in_flight_cou
         .expect("revoked socket deadline")
         .is_err());
         assert!(context.is_revoked());
-        tokio::time::timeout(Duration::from_secs(2), async {
+        runtime::time::timeout(Duration::from_secs(2), async {
             while handle.stats.in_flight_requests() != 0 {
-                tokio::task::yield_now().await;
+                runtime::task::yield_now().await;
             }
         })
         .await
         .expect("in-flight accounting cleared");
-        release.notify_one();
+        resume.send(()).expect("resume handler");
     }
     handle.stop();
     runtime.shutdown_all().await.expect("shutdown");
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn admission_timeout_releases_connection_capacity() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -422,8 +420,8 @@ async fn admission_timeout_releases_connection_capacity() {
     config.timeouts.read = 0;
     config.limits.max_connections = 1;
     let policy = Arc::new(SlowAdmission {
-        entered: Arc::new(Notify::new()),
-        release: Arc::new(Notify::new()),
+        entered: Arc::new(SetOnce::new()),
+        release: Arc::new(SetOnce::new()),
     });
     let handle = start_listener_with_policy(
         config,
@@ -441,9 +439,9 @@ async fn admission_timeout_releases_connection_capacity() {
         .as_str()
         .expect("reason")
         .contains("timed out"));
-    tokio::time::timeout(Duration::from_secs(2), async {
+    runtime::time::timeout(Duration::from_secs(2), async {
         while handle.stats.connections_active() != 0 {
-            tokio::task::yield_now().await;
+            runtime::task::yield_now().await;
         }
     })
     .await
@@ -478,7 +476,7 @@ impl IpcSecurityPolicy for PanickingPolicy {
     }
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn policy_panic_closes_session_and_cleans_subscriptions_and_statistics() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -505,7 +503,7 @@ async fn policy_panic_closes_session_and_cleans_subscriptions_and_statistics() {
     )
     .await
     .expect("write");
-    assert!(tokio::time::timeout(
+    assert!(runtime::time::timeout(
         Duration::from_secs(2),
         read_frame(&mut stream, MAX_FRAME_SIZE)
     )
@@ -520,7 +518,7 @@ async fn policy_panic_closes_session_and_cleans_subscriptions_and_statistics() {
     handle.stop();
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn unlimited_admission_does_not_disable_idle_read_timeout() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -528,8 +526,8 @@ async fn unlimited_admission_does_not_disable_idle_read_timeout() {
     config.socket.path = Some(socket.clone());
     config.timeouts.admission = 0;
     config.timeouts.read = 50;
-    let entered = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
+    let entered = Arc::new(SetOnce::new());
+    let release = Arc::new(SetOnce::new());
     let handle = start_listener_with_policy(
         config,
         Arc::new(IpcTypeRegistry::new()),
@@ -543,12 +541,12 @@ async fn unlimited_admission_does_not_disable_idle_read_timeout() {
     .await
     .expect("listener");
     let mut stream = UnixStream::connect(&socket).await.expect("connect");
-    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+    runtime::time::timeout(Duration::from_secs(2), entered.wait())
         .await
         .expect("admission entered");
     // Admission must remain pending beyond the configured idle-read deadline.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    release.notify_one();
+    runtime::time::sleep(Duration::from_millis(150)).await;
+    let _ = release.set(());
     let discovered = send(
         &mut stream,
         Format::Json,
@@ -557,7 +555,7 @@ async fn unlimited_admission_does_not_disable_idle_read_timeout() {
     )
     .await;
     assert_eq!(discovered["success"], true);
-    assert!(tokio::time::timeout(
+    assert!(runtime::time::timeout(
         Duration::from_secs(2),
         read_frame(&mut stream, MAX_FRAME_SIZE)
     )
@@ -567,7 +565,7 @@ async fn unlimited_admission_does_not_disable_idle_read_timeout() {
     handle.stop();
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn admitted_publish_only_connection_survives_admission_deadline() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("ipc.sock");
@@ -612,14 +610,14 @@ async fn admitted_publish_only_connection_survives_admission_deadline() {
         .await;
         assert!(received["error"].is_null());
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), seen_rx.recv())
+            runtime::time::timeout(Duration::from_secs(2), seen_rx.recv())
                 .await
                 .expect("dispatch deadline")
                 .expect("message"),
             identity
         );
         if identity == "before" {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            runtime::time::sleep(Duration::from_millis(150)).await;
         }
     }
     listener.stop();

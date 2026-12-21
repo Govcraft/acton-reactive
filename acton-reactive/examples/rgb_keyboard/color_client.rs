@@ -41,15 +41,15 @@ use acton_reactive::ipc::protocol::{
     read_frame, write_envelope, write_frame, Format, MAX_FRAME_SIZE, MSG_TYPE_PUSH,
     MSG_TYPE_RESPONSE, MSG_TYPE_SUBSCRIBE,
 };
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{
     socket_exists, socket_is_alive, IpcConfig, IpcEnvelope, IpcPushNotification,
     IpcSubscribeRequest, IpcSubscriptionResponse,
 };
 use acton_reactive::prelude::acton_main;
+use acton_reactive::runtime::time::timeout;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
-use tokio::time::timeout;
 
 /// Default server name to connect to.
 const DEFAULT_SERVER: &str = "rgb_keyboard_server";
@@ -114,7 +114,7 @@ fn resolve_socket_path() -> PathBuf {
 
 /// Sends a subscribe request.
 async fn send_subscribe(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     message_types: Vec<String>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request = IpcSubscribeRequest::new(message_types);
@@ -128,7 +128,7 @@ async fn send_subscribe(
 
 /// Sends a color response to the server.
 async fn send_color_response(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     correlation_id: &str,
     component: &str,
     value: u8,
@@ -217,7 +217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(&socket_path).await?;
     println!("Connected successfully!");
 
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Subscribe to ColorRequest broadcasts
     println!("\nSubscribing to ColorRequest...");

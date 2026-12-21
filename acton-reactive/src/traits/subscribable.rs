@@ -176,7 +176,7 @@ where
                 subscriber_context: self.clone_ref(),
             };
             // Spawn a task to send the message asynchronously.
-            tokio::spawn(async move {
+            crate::runtime::spawn(async move {
                 trace!(broker = %broker_handle.id(), type_id = ?type_id, "Sending RemoveSubscription message");
                 broker_handle.send(unsubscription).await;
             });

@@ -387,7 +387,7 @@ pub fn acton_actor(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// async fn main() { }
 /// ```
 ///
-/// The default is a multi-threaded runtime with the default number of worker threads.
+/// By default the Acton worker pool uses the available parallelism.
 #[proc_macro_attribute]
 pub fn acton_main(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as ItemFn);
@@ -417,29 +417,50 @@ pub fn acton_main(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into();
     }
 
-    // Parse configuration attributes
-    let attr_string = attr.to_string();
-    let use_current_thread = attr_string.contains("current_thread");
-
-    // Extract worker_threads if specified
-    let worker_threads: Option<usize> = attr_string
-        .split(',')
-        .find(|s| s.contains("worker_threads"))
-        .and_then(|s| s.split('=').nth(1).and_then(|v| v.trim().parse().ok()));
+    let mut current_thread = None;
+    let mut worker_threads = None;
+    let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("flavor") && current_thread.is_none() {
+            let flavor = meta.value()?.parse::<syn::LitStr>()?;
+            current_thread = Some(match flavor.value().as_str() {
+                "current_thread" => true,
+                "multi_thread" => false,
+                _ => return Err(meta.error("expected multi_thread or current_thread")),
+            });
+        } else if meta.path.is_ident("worker_threads") && worker_threads.is_none() {
+            let count = meta
+                .value()?
+                .parse::<syn::LitInt>()?
+                .base10_parse::<usize>()?;
+            if count == 0 {
+                return Err(meta.error("worker_threads must be greater than zero"));
+            }
+            worker_threads = Some(count);
+        } else {
+            return Err(meta.error("unknown or duplicate acton_main option"));
+        }
+        Ok(())
+    });
+    parse_macro_input!(attr with parser);
+    if current_thread == Some(true) && worker_threads.is_some() {
+        return syn::Error::new_spanned(sig, "current_thread cannot use worker_threads")
+            .into_compile_error()
+            .into();
+    }
 
     // Generate the runtime builder based on configuration
-    let runtime_builder = if use_current_thread {
+    let runtime_builder = if current_thread == Some(true) {
         quote! {
-            ::acton_reactive::prelude::tokio::runtime::Builder::new_current_thread()
+            ::acton_reactive::runtime::Builder::new_current_thread()
         }
     } else if let Some(threads) = worker_threads {
         quote! {
-            ::acton_reactive::prelude::tokio::runtime::Builder::new_multi_thread()
+            ::acton_reactive::runtime::Builder::new_multi_thread()
                 .worker_threads(#threads)
         }
     } else {
         quote! {
-            ::acton_reactive::prelude::tokio::runtime::Builder::new_multi_thread()
+            ::acton_reactive::runtime::Builder::new_multi_thread()
         }
     };
 
@@ -452,7 +473,6 @@ pub fn acton_main(attr: TokenStream, item: TokenStream) -> TokenStream {
         #(#attrs)*
         #vis fn #fn_name(#fn_inputs) #fn_output {
             #runtime_builder
-                .enable_all()
                 .build()
                 .expect("Failed to build Acton runtime")
                 .block_on(async #body)

@@ -567,7 +567,7 @@ async fn test_request_reply_with_timeout() -> anyhow::Result<()> {
         let reply = ctx.reply_envelope();
 
         Reply::pending(async move {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            runtime::time::sleep(Duration::from_millis(delay)).await;
             reply.send(QuerySuccess("Result".to_string())).await;
         })
     });
@@ -589,7 +589,7 @@ async fn test_request_reply_with_timeout() -> anyhow::Result<()> {
         let reply = ctx.reply_envelope();
 
         Reply::pending(async move {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            runtime::time::sleep(Duration::from_millis(delay)).await;
             reply.send(QuerySuccess("Too late".to_string())).await;
         })
     });

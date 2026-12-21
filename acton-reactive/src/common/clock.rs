@@ -14,28 +14,11 @@
  * limitations under that License.
  */
 
-//! The passage of time, as a seam.
+//! Clocks for scheduled messages.
 //!
-//! Scheduled sends are the crate's first feature whose whole observable
-//! behaviour is *when* something happens. Testing that against the real clock
-//! means sleeping, and sleeping in a test is the habit this codebase has spent
-//! considerable effort removing: it is slow when it works and flaky when it
-//! does not.
-//!
-//! # Why not `tokio::time::pause`
-//!
-//! Tokio's own virtual time would be the obvious answer, and it does not fit:
-//!
-//! * it requires the `test-util` feature, which the workspace does not enable;
-//! * it requires a current-thread runtime, and `#[acton_test]` builds a
-//!   `new_multi_thread` one;
-//! * it is process-global, so it cannot be applied to one actor under test
-//!   while the rest of the system runs on real time.
-//!
-//! An injected clock has none of those constraints, and it hands the same
-//! capability to users: anyone writing an actor with a scheduled send has
-//! exactly the problem this module solves, so [`ManualClock`] is public rather
-//! than a test fixture hidden behind `#[cfg(test)]`.
+//! A handle can use a `ManualClock` to advance deadlines independently of
+//! other actors. Other handles keep using the system clock. The same code
+//! works on a single thread and in a worker pool.
 //!
 //! # Why `timer` is synchronous and returns a future
 //!
@@ -58,7 +41,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::watch;
+use crate::runtime::sync::watch;
 
 /// A future that resolves when an armed timer comes due.
 ///
@@ -96,7 +79,7 @@ pub trait Clock: fmt::Debug + Send + Sync + 'static {
     fn timer(&self, deadline: Instant) -> Timer;
 }
 
-/// The wall clock, backed by [`Instant`] and `tokio::time`.
+/// The wall clock, backed by [`Instant`] and `crate::runtime::time`.
 ///
 /// What every [`ActorHandle`](crate::common::ActorHandle) schedules against
 /// unless [`with_clock`](crate::common::ActorHandle::with_clock) says
@@ -111,11 +94,8 @@ impl Clock for SystemClock {
     }
 
     fn timer(&self, deadline: Instant) -> Timer {
-        // `sleep_until` is created here rather than inside the async block, so
-        // that the timer is registered with tokio's driver before this returns
-        // — the same guarantee `ManualClock` gives, for the same reason.
-        let sleep = tokio::time::sleep_until(deadline.into());
-        Box::pin(sleep)
+        // Capture the absolute deadline now, even if the first poll is delayed.
+        Box::pin(crate::runtime::time::sleep_until(deadline))
     }
 }
 
@@ -259,7 +239,7 @@ mod tests {
     /// A deadline that has already passed must not wait for the next tick of
     /// anything. Scheduling code relies on this to make "send at a time in the
     /// past" mean "send now".
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_system_timer_for_a_past_deadline_resolves_immediately() {
         let clock = SystemClock;
         let deadline = clock
@@ -267,7 +247,7 @@ mod tests {
             .checked_sub(Duration::from_mins(1))
             .expect("a minute ago");
 
-        tokio::time::timeout(Duration::from_secs(5), clock.timer(deadline))
+        crate::runtime::time::timeout(Duration::from_secs(5), clock.timer(deadline))
             .await
             .expect("a past deadline must resolve at once, not wait");
     }
@@ -304,7 +284,7 @@ mod tests {
 
     /// The core of the abstraction: time passes only when told, and then the
     /// timer fires without any real waiting.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_manual_timer_fires_only_once_the_clock_reaches_its_deadline() {
         let clock = ManualClock::new();
         let deadline = clock.now() + Duration::from_secs(10);
@@ -312,12 +292,12 @@ mod tests {
 
         clock.advance(Duration::from_secs(9));
         assert!(
-            futures::poll!(&mut timer).is_pending(),
+            futures_util::poll!(&mut timer).is_pending(),
             "nine seconds is not ten"
         );
 
         clock.advance(Duration::from_secs(1));
-        tokio::time::timeout(Duration::from_secs(5), timer)
+        crate::runtime::time::timeout(Duration::from_secs(5), timer)
             .await
             .expect("the deadline has been reached, so the timer must resolve");
     }
@@ -325,21 +305,21 @@ mod tests {
     /// Landing exactly on the deadline counts as due. The scheduler's
     /// grid arithmetic produces exact hits constantly, so an off-by-one here
     /// would show up as every tick firing one interval late.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_deadline_reached_exactly_is_due() {
         let clock = ManualClock::new();
         let timer = clock.timer(clock.now() + Duration::from_secs(5));
 
         clock.advance(Duration::from_secs(5));
 
-        tokio::time::timeout(Duration::from_secs(5), timer)
+        crate::runtime::time::timeout(Duration::from_secs(5), timer)
             .await
             .expect("an exactly-reached deadline is due, not pending");
     }
 
     /// One advance past several deadlines wakes all of them, not just the
     /// earliest.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn one_advance_wakes_every_timer_it_passes() {
         let clock = ManualClock::new();
         let start = clock.now();
@@ -352,21 +332,24 @@ mod tests {
 
         clock.advance(Duration::from_secs(3));
 
-        tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(timers))
-            .await
-            .expect("every timer the advance passed must resolve");
+        crate::runtime::time::timeout(
+            Duration::from_secs(5),
+            futures_util::future::join_all(timers),
+        )
+        .await
+        .expect("every timer the advance passed must resolve");
     }
 
     /// A timer whose clock has gone away can never come due. Resolving is the
     /// only alternative to leaking the task forever.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_timer_resolves_when_its_clock_is_dropped() {
         let clock = ManualClock::new();
         let timer = clock.timer(clock.now() + Duration::from_hours(1));
 
         drop(clock);
 
-        tokio::time::timeout(Duration::from_secs(5), timer)
+        crate::runtime::time::timeout(Duration::from_secs(5), timer)
             .await
             .expect("a dropped clock must release its waiters rather than hang them");
     }

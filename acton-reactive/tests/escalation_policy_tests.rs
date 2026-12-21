@@ -113,7 +113,7 @@ async fn escalating_chain(escalation: Escalation) -> anyhow::Result<Escalating> 
         .with_escalation(escalation);
     let mut parent = runtime.new_actor_with_config::<Parent>(parent_config);
 
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
         let config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
             .expect("a name plus a live parent is a valid child configuration")
@@ -136,7 +136,7 @@ async fn escalating_chain(escalation: Escalation) -> anyhow::Result<Escalating> 
     let parent = parent.start().await;
 
     parent.send(HireWorker).await;
-    let child = tokio::time::timeout(PATIENCE, registrations.recv())
+    let child = runtime::time::timeout(PATIENCE, registrations.recv())
         .await
         .expect("the supervisor must answer a hire")
         .expect("the channel is open")
@@ -155,12 +155,12 @@ async fn escalating_chain(escalation: Escalation) -> anyhow::Result<Escalating> 
 ///
 /// One restart is the whole allowance, so the second failure has nothing left.
 async fn exhaust_the_allowance(child: &mut SupervisedChild) -> anyhow::Result<SupervisionState> {
-    let handle = tokio::time::timeout(PATIENCE, child.wait_running())
+    let handle = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
     handle.stop().await?;
 
-    let restarted = tokio::time::timeout(
+    let restarted = runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -168,7 +168,7 @@ async fn exhaust_the_allowance(child: &mut SupervisedChild) -> anyhow::Result<Su
     .expect("the one restart the allowance permits must happen")?;
     restarted.stop().await?;
 
-    let status = tokio::time::timeout(PATIENCE, child.wait_for(|s| s.state().is_terminal()))
+    let status = runtime::time::timeout(PATIENCE, child.wait_for(|s| s.state().is_terminal()))
         .await
         .expect("an exhausted child must reach a terminal state, not sit pending")?;
 
@@ -178,13 +178,13 @@ async fn exhaust_the_allowance(child: &mut SupervisedChild) -> anyhow::Result<Su
 /// Whether the supervisor answers a ping, which is whether it is still running.
 async fn supervisor_still_answers(parent: &ActorHandle, pings: &Arc<AtomicUsize>) -> bool {
     let before = pings.load(Ordering::SeqCst);
-    let _ = tokio::time::timeout(PATIENCE, parent.send(Ping)).await;
+    let _ = runtime::time::timeout(PATIENCE, parent.send(Ping)).await;
 
     for _ in 0..200 {
         if pings.load(Ordering::SeqCst) > before {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     false
 }
@@ -196,7 +196,7 @@ async fn wait_for_count(counter: &Arc<AtomicUsize>, expected: usize) -> usize {
         if seen >= expected {
             return seen;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     counter.load(Ordering::SeqCst)
 }
@@ -270,7 +270,7 @@ async fn stop_supervisor_stops_the_supervisor_itself() -> anyhow::Result<()> {
     // A supervisor that never stops — the `NotifyParent` behaviour this policy
     // must not collapse into — waits out `PATIENCE` here and fails.
     let stopped = chain.parent.tracker();
-    tokio::time::timeout(PATIENCE, stopped.wait())
+    runtime::time::timeout(PATIENCE, stopped.wait())
         .await
         .expect("StopSupervisor must stop the supervisor, not merely log about it");
 
@@ -296,7 +296,7 @@ async fn a_supervisor_with_no_parent_escalates_without_complaining() -> anyhow::
     let config = ActorConfig::new_with_name("root")?.with_escalation(Escalation::NotifyParent);
     let mut parent = runtime.new_actor_with_config::<Parent>(config);
 
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
         let child_config =
             ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
@@ -314,7 +314,7 @@ async fn a_supervisor_with_no_parent_escalates_without_complaining() -> anyhow::
     let parent = parent.start().await;
 
     parent.send(HireWorker).await;
-    let mut child = tokio::time::timeout(PATIENCE, registrations.recv())
+    let mut child = runtime::time::timeout(PATIENCE, registrations.recv())
         .await
         .expect("the supervisor must answer a hire")
         .expect("the channel is open")

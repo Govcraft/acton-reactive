@@ -21,7 +21,7 @@ use std::time::Duration;
 use acton_reactive::prelude::*;
 
 /// Tests that the default restart limiter config has sensible values.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_default_restart_limiter_config() {
     let config = RestartLimiterConfig::default();
     assert!(config.enabled);
@@ -33,14 +33,14 @@ async fn test_default_restart_limiter_config() {
 }
 
 /// Tests creating a disabled restart limiter configuration.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_disabled_restart_limiter_config() {
     let config = RestartLimiterConfig::disabled();
     assert!(!config.enabled);
 }
 
 /// Tests that `RestartLimiter` allows restarts within the limit.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_limiter_allows_restarts_within_limit() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -64,7 +64,7 @@ async fn test_limiter_allows_restarts_within_limit() {
 }
 
 /// Tests that backoff grows exponentially.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_backoff_grows_exponentially() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -91,7 +91,7 @@ async fn test_backoff_grows_exponentially() {
 }
 
 /// Tests that backoff is capped at the maximum.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_backoff_capped_at_max() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -119,7 +119,7 @@ async fn test_backoff_capped_at_max() {
 }
 
 /// Tests that resetting consecutive restarts resets backoff.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_reset_consecutive_resets_backoff() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -145,7 +145,7 @@ async fn test_reset_consecutive_resets_backoff() {
 }
 
 /// Tests that stats reflect current limiter state.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_stats_reflects_state() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -174,7 +174,7 @@ async fn test_stats_reflects_state() {
 }
 
 /// Tests that disabled limiter allows unlimited restarts.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_disabled_limiter_allows_unlimited_restarts() {
     let config = RestartLimiterConfig::disabled();
     let mut limiter = RestartLimiter::new(config);
@@ -187,7 +187,7 @@ async fn test_disabled_limiter_allows_unlimited_restarts() {
 }
 
 /// Tests the `RestartLimitExceeded` error display.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_restart_limit_exceeded_display() {
     let err = RestartLimitExceeded {
         attempts: 5,
@@ -205,7 +205,7 @@ async fn test_restart_limit_exceeded_display() {
 /// `with_restart_limiter` is deprecated (it records intent only and has no
 /// runtime effect; see <https://github.com/govcraft/acton-reactive/issues/7>),
 /// but it must keep compiling and running for existing callers.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 #[allow(deprecated)] // Intentionally exercises the deprecated builder method
 async fn test_actor_config_with_restart_limiter() -> anyhow::Result<()> {
     let _config = ActorConfig::new(Ern::with_root("worker")?, None).with_restart_limiter(
@@ -223,7 +223,7 @@ async fn test_actor_config_with_restart_limiter() -> anyhow::Result<()> {
 }
 
 /// Tests that `peek_backoff` doesn't modify state.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_peek_backoff_does_not_modify_state() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -251,7 +251,7 @@ async fn test_peek_backoff_does_not_modify_state() {
 }
 
 /// Tests that cloning a limiter resets its state.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_clone_resets_state() {
     let config = RestartLimiterConfig {
         enabled: true,
@@ -276,7 +276,7 @@ async fn test_clone_resets_state() {
 }
 
 /// Tests configuration helper methods.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_config_helper_methods() {
     let config = RestartLimiterConfig {
         enabled: true,

@@ -74,15 +74,15 @@ struct Ping;
 #[derive(Clone)]
 struct EventLog {
     recorded: Arc<Mutex<Vec<String>>>,
-    announce: tokio::sync::mpsc::UnboundedSender<String>,
+    announce: runtime::mpsc::UnboundedSender<String>,
 }
 
 /// The announcement of every event, in the order the events were recorded.
-type EventStream = tokio::sync::mpsc::UnboundedReceiver<String>;
+type EventStream = runtime::mpsc::UnboundedReceiver<String>;
 
 impl EventLog {
     fn new() -> (Self, EventStream) {
-        let (announce, stream) = tokio::sync::mpsc::unbounded_channel();
+        let (announce, stream) = runtime::mpsc::unbounded_channel();
         let log = Self {
             recorded: Arc::new(Mutex::new(Vec::new())),
             announce,
@@ -121,7 +121,7 @@ impl EventLog {
 
 /// Waits for the next recorded event, failing loudly rather than hanging.
 async fn next_event(stream: &mut EventStream) -> String {
-    tokio::time::timeout(PATIENCE, stream.recv())
+    runtime::time::timeout(PATIENCE, stream.recv())
         .await
         .expect("a lifecycle event must arrive rather than the test waiting out the clock")
         .expect("the log's sender outlives the actors that write to it")
@@ -193,7 +193,7 @@ fn supervising_parent(
     strategy: SupervisionStrategy,
     counters: &Counters,
     log: &EventLog,
-    registered: tokio::sync::mpsc::UnboundedSender<SupervisedChild>,
+    registered: runtime::mpsc::UnboundedSender<SupervisedChild>,
 ) -> ManagedActor<Idle, Parent> {
     let config = ActorConfig::new_with_name("pool")
         .expect("'pool' is a valid root name")
@@ -261,17 +261,17 @@ fn worker_blueprint(
 /// Hires all three children and waits until each is running.
 async fn hire_all(
     parent: &ActorHandle,
-    registrations: &mut tokio::sync::mpsc::UnboundedReceiver<SupervisedChild>,
+    registrations: &mut runtime::mpsc::UnboundedReceiver<SupervisedChild>,
 ) -> anyhow::Result<Vec<(SupervisedChild, ActorHandle)>> {
     parent.send(HireWorkers).await;
 
     let mut children = Vec::with_capacity(NAMES.len());
     for name in NAMES {
-        let mut child = tokio::time::timeout(PATIENCE, registrations.recv())
+        let mut child = runtime::time::timeout(PATIENCE, registrations.recv())
             .await
             .unwrap_or_else(|_| panic!("the supervisor must report hiring {name}"))
             .expect("the channel is open");
-        let handle = tokio::time::timeout(PATIENCE, child.wait_running())
+        let handle = runtime::time::timeout(PATIENCE, child.wait_running())
             .await
             .unwrap_or_else(|_| panic!("the first start of {name} must land"))?;
         children.push((child, handle));
@@ -287,13 +287,13 @@ async fn hire_all(
 /// the send without anybody answering it.
 async fn answers_ping(handle: &ActorHandle, counter: &Arc<AtomicUsize>) -> bool {
     let before = counter.load(Ordering::SeqCst);
-    let _ = tokio::time::timeout(PATIENCE, handle.send(Ping)).await;
+    let _ = runtime::time::timeout(PATIENCE, handle.send(Ping)).await;
 
     for _ in 0..200 {
         if counter.load(Ordering::SeqCst) > before {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     false
 }
@@ -308,7 +308,7 @@ async fn wait_for_builds(counters: &Counters, expected: [usize; 3]) -> [usize; 3
         if seen == expected {
             return seen;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     [counters.builds(0), counters.builds(1), counters.builds(2)]
 }
@@ -336,7 +336,7 @@ async fn one_for_all_restarts_every_child_when_one_of_them_fails() -> anyhow::Re
     // failed comes back, so `alpha` and `charlie` are never rebuilt and the
     // build counts never reach 2.
     let mut runtime = ActonApp::launch_async().await;
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     let counters = Counters::new();
     // Held rather than dropped so the log keeps its announcements; this test
     // reads the recorded order directly instead of waiting on them.
@@ -374,7 +374,7 @@ async fn one_for_all_restarts_every_child_when_one_of_them_fails() -> anyhow::Re
     // ping to the incarnation the supervisor is now holding.
     for (index, name) in NAMES.iter().enumerate() {
         let mut child = children[index].0.clone();
-        let fresh = tokio::time::timeout(
+        let fresh = runtime::time::timeout(
             PATIENCE,
             child.wait_generation(RestartGeneration::FIRST.next()),
         )
@@ -431,7 +431,7 @@ async fn one_for_all_stops_in_reverse_start_order_and_stops_everything_before_st
     //   five of the six, so an assertion could run against a log still missing
     //   a start.
     let mut runtime = ActonApp::launch_async().await;
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     let counters = Counters::new();
     let (log, mut stream) = EventLog::new();
 
@@ -530,7 +530,7 @@ async fn rest_for_one_leaves_the_children_started_before_the_failure_untouched(
     // `OneForAll` passes this test unchanged: bravo and charlie come back
     // either way.
     let mut runtime = ActonApp::launch_async().await;
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     let counters = Counters::new();
     // Held rather than dropped so the log keeps its announcements; this test
     // reads the recorded order directly instead of waiting on them.
@@ -564,7 +564,7 @@ async fn rest_for_one_leaves_the_children_started_before_the_failure_untouched(
 
     for index in [1usize, 2] {
         let mut child = children[index].0.clone();
-        let fresh = tokio::time::timeout(
+        let fresh = runtime::time::timeout(
             PATIENCE,
             child.wait_generation(RestartGeneration::FIRST.next()),
         )
@@ -616,7 +616,7 @@ async fn a_group_restart_is_charged_to_the_child_that_failed_and_not_to_its_sibl
     // credit and the third round escalates. Charged once, each child has only
     // spent what it caused.
     let mut runtime = ActonApp::launch_async().await;
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     let counters = Counters::new();
     // Held rather than dropped so the log keeps its announcements; this test
     // reads the recorded order directly instead of waiting on them.
@@ -649,7 +649,7 @@ async fn a_group_restart_is_charged_to_the_child_that_failed_and_not_to_its_sibl
         );
 
         let mut child = children[1].0.clone();
-        current = tokio::time::timeout(PATIENCE, child.wait_generation(generation_after(round)))
+        current = runtime::time::timeout(PATIENCE, child.wait_generation(generation_after(round)))
             .await
             .unwrap_or_else(|_| panic!("bravo must come back for round {round}"))?;
     }
@@ -695,7 +695,7 @@ async fn a_group_restart_stops_a_child_it_cannot_bring_back_and_leaves_it_down(
     // legacy `supervise()` path — which is also the case that matters in the
     // field, because it is the only one an existing program can hit.
     let mut runtime = ActonApp::launch_async().await;
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     let counters = Counters::new();
     // Held rather than dropped so the log keeps its announcements; this test
     // reads the recorded order directly instead of waiting on them.
@@ -750,7 +750,7 @@ async fn a_group_restart_stops_a_child_it_cannot_bring_back_and_leaves_it_down(
         {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     let events = log.since(injected_at);
 

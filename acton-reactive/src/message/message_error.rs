@@ -46,9 +46,9 @@ impl std::fmt::Display for MessageError {
 
 impl std::error::Error for MessageError {}
 
-/// Converts a `SendError` from Tokio's MPSC channel to a `MessageError`.
-impl<T> From<tokio::sync::mpsc::error::SendError<T>> for MessageError {
-    fn from(_: tokio::sync::mpsc::error::SendError<T>) -> Self {
+/// Converts a `SendError` from Acton's MPSC channel to a `MessageError`.
+impl<T> From<crate::runtime::mpsc::error::SendError<T>> for MessageError {
+    fn from(_: crate::runtime::mpsc::error::SendError<T>) -> Self {
         Self::SendFailed("Channel closed".into())
     }
 }

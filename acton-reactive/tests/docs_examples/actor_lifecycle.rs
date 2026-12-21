@@ -290,7 +290,7 @@ async fn test_async_initialization_pattern() -> anyhow::Result<()> {
             let self_handle = actor.handle().clone();
             Reply::pending(async move {
                 // Simulate async database connection
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                runtime::time::sleep(Duration::from_millis(10)).await;
                 let conn = Connection { connected: true };
                 self_handle.send(SetConnection(conn)).await;
             })

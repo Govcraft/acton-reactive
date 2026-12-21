@@ -79,7 +79,7 @@ impl PriceService {
 async fn get_price(item: &CartItem) -> i32 {
     trace!("Getting price for {}", item.name());
     // Simulate network/database latency.
-    tokio::time::sleep(Duration::from_millis(MOCK_DELAY_MS)).await;
+    runtime::time::sleep(Duration::from_millis(MOCK_DELAY_MS)).await;
     // Generate a random price within the defined range (in cents).
     rand::rng().random_range(PRICE_MIN..=PRICE_MAX)
 }

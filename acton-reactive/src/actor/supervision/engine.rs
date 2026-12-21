@@ -34,13 +34,14 @@
 //! `Self: Sync` — that is, only if the user's model is `Sync`, a bound this
 //! crate refuses to impose.
 
+use futures_util::FutureExt;
 use std::fmt::Debug;
 
 use tracing::{trace, warn};
 
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use crate::runtime::sync::watch;
 
 use super::plan::{evaluate, RestartPlan, SupervisionOutcome};
 use super::registry::{PendingSlot, SlotState, StartRecorded, StartTicket};
@@ -172,7 +173,7 @@ async fn start_supervised_child(
 /// the deadline is logged rather than waited on.
 async fn stop_stray_child(handle: ActorHandle) {
     let deadline = std::time::Duration::from_millis(CONFIG.timeouts.actor_shutdown);
-    match tokio::time::timeout(deadline, handle.stop()).await {
+    match crate::runtime::time::timeout(deadline, handle.stop()).await {
         Ok(Ok(())) => trace!("Stopped unsupervised child {}", handle.id()),
         Ok(Err(error)) => warn!(
             "Unsupervised child {} reported an error while stopping: {error:?}",
@@ -195,7 +196,7 @@ async fn stop_stray_child(handle: ActorHandle) {
 /// that one child its restart, which is the smaller failure.
 async fn stop_group_member(handle: ActorHandle) {
     let deadline = std::time::Duration::from_millis(CONFIG.timeouts.actor_shutdown);
-    match tokio::time::timeout(deadline, handle.stop()).await {
+    match crate::runtime::time::timeout(deadline, handle.stop()).await {
         Ok(Ok(())) => trace!("Stopped {} for a group restart", handle.id()),
         Ok(Err(error)) => warn!(
             "Child {} reported an error while stopping for a group restart: {error:?}",
@@ -823,7 +824,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
             child
         );
 
-        tokio::spawn(async move {
+        crate::runtime::spawn(async move {
             parent.send(notification).await;
         });
     }
@@ -1046,7 +1047,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         let token = self.cancellation_token.clone();
         let delay = backoff.duration();
 
-        tokio::spawn(async move {
+        crate::runtime::spawn(async move {
             // Reverse start order, each child fully down before the one before
             // it is asked. Sequential rather than concurrent because that
             // ordering is the entire content of the strategy: a later child
@@ -1056,12 +1057,12 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
             }
 
             if let Some(token) = token {
-                tokio::select! {
-                    () = token.cancelled() => return,
-                    () = tokio::time::sleep(delay) => {}
+                futures_util::select_biased! {
+                    () = token.cancelled().fuse() => return,
+                    () = crate::runtime::time::sleep(delay).fuse() => {}
                 }
             } else {
-                tokio::time::sleep(delay).await;
+                crate::runtime::time::sleep(delay).await;
             }
 
             // Start order, so an earlier child is back before the ones that
@@ -1226,7 +1227,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     fn is_cancelled(&self) -> bool {
         self.cancellation_token
             .as_ref()
-            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+            .is_some_and(crate::runtime::sync::CancellationToken::is_cancelled)
     }
 
     /// Abandons every start that has not finished, on the way down.
@@ -1408,7 +1409,7 @@ mod tests {
             if flag.load(Ordering::SeqCst) {
                 return true;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            crate::runtime::time::sleep(Duration::from_millis(10)).await;
         }
         flag.load(Ordering::SeqCst)
     }
@@ -1455,7 +1456,7 @@ mod tests {
     /// nothing is draining the inbox the start task delivers to. This is the
     /// loop's supervision arm, minus the loop.
     async fn deliver_one_report(actor: &mut ManagedActor<Started, Supervisor>) {
-        let envelope = tokio::time::timeout(PATIENCE, actor.inbox.recv())
+        let envelope = crate::runtime::time::timeout(PATIENCE, actor.inbox.recv())
             .await
             .expect("a start task must report back")
             .expect("the inbox is open");
@@ -1469,7 +1470,7 @@ mod tests {
         actor.record_started_child(&started);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_start_that_fails_reaches_the_caller_instead_of_stranding_it() {
         // **Fails by hanging** if a failed start only logs: the caller is
         // waiting on a status channel whose sender is alive and whose child
@@ -1482,7 +1483,7 @@ mod tests {
         actor.launch_pending_starts();
         deliver_one_report(&mut actor).await;
 
-        let error = tokio::time::timeout(PATIENCE, child.wait_running())
+        let error = crate::runtime::time::timeout(PATIENCE, child.wait_running())
             .await
             .expect("a failed start must end the wait")
             .expect_err("the child was never created");
@@ -1504,7 +1505,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn launching_a_start_does_not_wait_for_it() {
         // The whole point of the start task. A spawner that never finishes must
         // not stop the supervisor from getting on with its turn, so this call
@@ -1529,7 +1530,7 @@ mod tests {
             })
             .expect("the first registration of a name succeeds");
 
-        tokio::time::timeout(PATIENCE, async { actor.launch_pending_starts() })
+        crate::runtime::time::timeout(PATIENCE, async { actor.launch_pending_starts() })
             .await
             .expect("launching must not wait on the spawner");
 
@@ -1541,7 +1542,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_retired_before_its_turn_is_never_created() {
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = supervisor(&mut runtime);
@@ -1562,7 +1563,7 @@ mod tests {
         assert!(!actor.supervision.has_pending_starts());
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_cancelled_supervisor_launches_nothing_new() {
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = supervisor(&mut runtime);
@@ -1588,7 +1589,7 @@ mod tests {
 
         // And shutdown answers it, rather than leaving the caller waiting.
         actor.cancel_unfinished_children();
-        let error = tokio::time::timeout(PATIENCE, child.wait_running())
+        let error = crate::runtime::time::timeout(PATIENCE, child.wait_running())
             .await
             .expect("shutdown must end the wait")
             .expect_err("the child was never created");
@@ -1599,7 +1600,7 @@ mod tests {
         assert!(!actor.supervision.has_pending_starts());
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn shutdown_answers_a_start_that_is_still_in_flight() {
         // The case that only exists because starts run elsewhere: the slot is
         // neither queued nor running, and the caller is waiting on a child that
@@ -1636,7 +1637,7 @@ mod tests {
 
         actor.cancel_unfinished_children();
 
-        let error = tokio::time::timeout(PATIENCE, waiting.wait_running())
+        let error = crate::runtime::time::timeout(PATIENCE, waiting.wait_running())
             .await
             .expect("a supervisor stopping mid-start must end the wait")
             .expect_err("the child never came up");
@@ -1651,7 +1652,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_this_actor_stopped_supervising_is_stopped_too() {
         // The third way a started child can end up with nobody holding it: the
         // report arrives, but the slot was retired while the start was in
@@ -1764,7 +1765,7 @@ mod tests {
             .max_restarts
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_that_sets_no_allowance_inherits_its_supervisors() {
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = supervisor_allowing(&mut runtime, 9);
@@ -1774,7 +1775,7 @@ mod tests {
         assert_eq!(recorded_allowance(&mut actor, &child), 9);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_childs_own_allowance_overrides_its_supervisors() {
         // The consequence of the ruling, stated plainly: a child can decline
         // its supervisor's policy. Accepted deliberately — a child that knows
@@ -1792,7 +1793,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_burning_through_its_allowance_leaves_its_siblings_untouched() {
         // What per-slot limiter *instances* buy, and the one most likely to
         // regress silently if a limiter is ever hoisted onto the supervisor:
@@ -1868,11 +1869,11 @@ mod tests {
 
     /// A real `ActorHandle` with a real mailbox, built without a runtime.
     fn handle_for(id: &Ern) -> ActorHandle {
-        let (outbox, _inbox) = tokio::sync::mpsc::channel(8);
+        let (outbox, _inbox) = crate::runtime::mpsc::channel(8);
         ActorHandle::new(id.clone(), outbox)
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_with_no_blueprint_is_left_down_without_spending_an_allowance() {
         // The firewall that makes the whole engine safe to ship: a child adopted
         // through the legacy `supervise()` path has no blueprint, so it is never
@@ -1922,7 +1923,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_with_a_blueprint_is_restarted_where_a_legacy_one_is_not() {
         // The other side of the same predicate, so the test above is shown to
         // be about the blueprint rather than about something incidental to the
@@ -1995,7 +1996,7 @@ mod tests {
         (managed, adopted)
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_group_restart_marks_a_sibling_it_cannot_rebuild_as_not_coming_back() {
         // `then_restart` is read off the plan, and this is the only case where
         // the two lists disagree. Setting it unconditionally to `true` leaves
@@ -2031,7 +2032,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_group_restart_marks_a_sibling_it_can_rebuild_as_coming_back() {
         // The other side of the same read, so the test above is shown to be
         // about the plan rather than about something incidental to the fixture.
@@ -2072,7 +2073,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_landed_group_stop_moves_a_sibling_to_the_state_its_flag_names() {
         // The engine's half of the crux. `evaluate` reports which half of the
         // group a landed stop belongs to; this is what that report is *for*.
@@ -2109,7 +2110,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_supervisor_shutting_down_abandons_a_group_restart_instead_of_driving_it() {
         // A shutdown makes every termination expected, and that has to outrank
         // the group. Driving the group here would have the supervisor rebuild,
@@ -2146,7 +2147,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_report_that_lands_after_the_loop_stops_is_not_lost() {
         // The narrow window the drain exists for: delivery succeeded, so the
         // start task has let go of the child, but the loop is already over and

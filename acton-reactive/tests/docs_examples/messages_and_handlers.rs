@@ -284,7 +284,7 @@ async fn test_reply_types() -> anyhow::Result<()> {
 
             Reply::pending(async move {
                 // Async work happens here
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                runtime::time::sleep(Duration::from_millis(10)).await;
                 let _ = data; // Use the data
             })
         })

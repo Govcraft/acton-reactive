@@ -71,7 +71,7 @@ pub fn initialize_tracing() {
             )
             .add_directive("broker_tests=trace".parse().unwrap())
             .add_directive("actor_tests=trace".parse().unwrap())
-            .add_directive("tokio=trace".parse().unwrap())
+            .add_directive("acton_executor=trace".parse().unwrap())
             .add_directive(tracing_subscriber::filter::LevelFilter::TRACE.into());
 
         let subscriber = FmtSubscriber::builder()

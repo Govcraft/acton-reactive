@@ -17,13 +17,13 @@ fn observe_stop(actor: &mut ManagedActor<Idle, LifecycleProbe>, stopped: Arc<Ato
 }
 
 async fn shutdown(runtime: &mut ActorRuntime) {
-    tokio::time::timeout(Duration::from_secs(5), runtime.shutdown_all())
+    runtime::time::timeout(Duration::from_secs(5), runtime.shutdown_all())
         .await
         .expect("shutdown must complete for actors registered through any runtime clone")
         .expect("shutdown should succeed");
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn original_runtime_stops_actors_registered_through_early_clones() {
     let mut runtime = ActonApp::launch_async().await;
     let mut cloned = runtime.clone();
@@ -45,7 +45,7 @@ async fn original_runtime_stops_actors_registered_through_early_clones() {
     assert_eq!(stopped.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn shutdown_from_early_clone_stops_actors_registered_on_original() {
     let mut runtime = ActonApp::launch_async().await;
     let mut cloned = runtime.clone();
@@ -58,7 +58,7 @@ async fn shutdown_from_early_clone_stops_actors_registered_on_original() {
     assert_eq!(stopped.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn setup_function_and_actor_runtime_clones_register_with_original() {
     let mut runtime = ActonApp::launch_async().await;
     let mut cloned = runtime.clone();

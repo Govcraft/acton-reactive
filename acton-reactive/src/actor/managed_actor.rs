@@ -18,10 +18,10 @@ use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 
+use crate::runtime::mpsc::Receiver;
+use crate::runtime::task::TaskTracker;
 use acton_ern::prelude::*;
 use acton_executor::TurnBudget;
-use tokio::sync::mpsc::Receiver;
-use tokio_util::task::TaskTracker;
 
 pub use idle::Idle;
 
@@ -117,9 +117,9 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
         (std::any::TypeId, std::any::TypeId),
         Box<crate::common::ErrorHandler<Model>>,
     >,
-    /// Tokio cancellation token for managing shutdown/cancellation.
+    /// Acton cancellation token for managing shutdown/cancellation.
     /// This will be set to Some(token) when the actor is created, by cloning the root token.
-    pub(crate) cancellation_token: Option<tokio_util::sync::CancellationToken>,
+    pub(crate) cancellation_token: Option<crate::runtime::sync::CancellationToken>,
     /// The restart policy for this actor when supervised.
     /// Determines whether and when the actor should be restarted after termination.
     pub(crate) restart_policy: RestartPolicy,

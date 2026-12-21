@@ -33,7 +33,7 @@ struct Service;
 /// A root actor is reachable under the plain name it was given.
 ///
 /// This is what the documentation promised all along and what the code did not do.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_root_actor_is_exposed_under_its_plain_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -50,7 +50,7 @@ async fn a_root_actor_is_exposed_under_its_plain_name() {
 /// It is regenerated every process start, so a name containing it could not be
 /// written into a client or a config file — which is what made the old behaviour
 /// unusable rather than merely wrong.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn the_generated_suffix_is_not_part_of_the_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -71,7 +71,7 @@ async fn the_generated_suffix_is_not_part_of_the_name() {
 
 /// Two actors that choose the same name are a genuine conflict, and the conflict
 /// is reported instead of one silently replacing the other.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_duplicate_name_is_refused_and_the_first_actor_keeps_serving() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -106,7 +106,7 @@ async fn a_duplicate_name_is_refused_and_the_first_actor_keeps_serving() {
 }
 
 /// The error explains itself well enough to act on.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn the_conflict_error_names_the_holder() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -134,7 +134,7 @@ async fn the_conflict_error_names_the_holder() {
 }
 
 /// Hiding a name releases it, so the conflict is recoverable rather than permanent.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn hiding_a_name_frees_it_for_another_actor() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -172,7 +172,7 @@ async fn hiding_a_name_frees_it_for_another_actor() {
 // this, when really the test would have encoded a bug as a requirement.
 
 /// A supervised child is exposed under its parent's name, then its own.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_supervised_child_is_exposed_beneath_its_parent() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -199,7 +199,7 @@ async fn a_supervised_child_is_exposed_beneath_its_parent() {
 ///
 /// Before the fix both registered under the parent's suffixed root, so the second
 /// silently replaced the first and messages for one were delivered to the other.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn two_supervised_siblings_do_not_collide() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -233,7 +233,7 @@ async fn two_supervised_siblings_do_not_collide() {
 ///
 /// Before the fix the child registered under the parent's own name, so exposing any
 /// child made the parent unreachable.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_supervised_child_does_not_displace_its_parent() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
@@ -258,7 +258,7 @@ async fn a_supervised_child_does_not_displace_its_parent() {
 }
 
 /// Distinct names still coexist; refusing duplicates must not refuse everything.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn distinct_names_are_both_registered() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 

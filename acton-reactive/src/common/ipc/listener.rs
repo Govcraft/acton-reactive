@@ -19,17 +19,19 @@
 //! This module provides the core IPC listener that accepts connections from
 //! external processes and routes messages to actors.
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use acton_ern::prelude::*;
+use acton_executor::runtime::{mpsc, spawn, sync::CancellationToken, task::spawn_blocking, time};
+use async_lock::Semaphore;
 use dashmap::DashMap;
-use tokio::io::AsyncWriteExt;
-use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, Notify, Semaphore};
-use tokio_util::sync::CancellationToken;
+use event_listener::Event;
+use futures_util::io::AsyncWriteExt;
+use futures_util::FutureExt;
 use tracing::{debug, error, info, trace, warn};
 
 use super::config::IpcConfig;
@@ -50,6 +52,7 @@ use super::security::{
 use super::subscription_manager::{
     create_push_channel, PeerCredentials, PushReceiver, SubscriptionManager,
 };
+use super::transport::{self, OwnedReadHalf, OwnedWriteHalf, UnixListener, UnixStream};
 use super::types::CONNECTION_REJECTED_CORRELATION_ID;
 use super::types::{
     ActorInfo, IpcDiscoverRequest, IpcDiscoverResponse, IpcEnvelope, IpcError,
@@ -130,7 +133,7 @@ struct ConnectionLimits {
 pub struct IpcListenerStats {
     /// Total connections accepted.
     pub connections_accepted: AtomicUsize,
-    /// Currently active connections.
+    /// Connections admitted and registered with the subscription manager.
     pub connections_active: AtomicUsize,
     /// Total messages received.
     pub messages_received: AtomicUsize,
@@ -156,28 +159,16 @@ pub struct IpcListenerStats {
     /// limit instead of discovering it by being refused. Zero when the stats were
     /// built without a listener (via [`IpcListenerStats::new`]).
     pub max_connections: AtomicUsize,
+    /// Admission consumes a permit before the connection becomes active.
+    connection_semaphore: Arc<Semaphore>,
     /// Notifier for when all in-flight requests have drained.
     /// This is signaled when `in_flight_requests` reaches zero after being non-zero.
-    drain_complete: Notify,
+    drain_complete: Event,
 }
 
 impl Default for IpcListenerStats {
     fn default() -> Self {
-        Self {
-            connections_accepted: AtomicUsize::new(0),
-            connections_active: AtomicUsize::new(0),
-            messages_received: AtomicUsize::new(0),
-            messages_routed: AtomicUsize::new(0),
-            errors: AtomicUsize::new(0),
-            rate_limited: AtomicUsize::new(0),
-            backpressure_rejections: AtomicUsize::new(0),
-            shutdown_rejections: AtomicUsize::new(0),
-            in_flight_requests: AtomicUsize::new(0),
-            subscriptions_processed: AtomicUsize::new(0),
-            push_notifications_sent: AtomicUsize::new(0),
-            max_connections: AtomicUsize::new(0),
-            drain_complete: Notify::new(),
-        }
+        Self::with_max_connections(0)
     }
 }
 
@@ -234,8 +225,20 @@ impl IpcListenerStats {
     #[must_use]
     pub fn with_max_connections(max_connections: usize) -> Self {
         Self {
+            connections_accepted: AtomicUsize::new(0),
+            connections_active: AtomicUsize::new(0),
+            messages_received: AtomicUsize::new(0),
+            messages_routed: AtomicUsize::new(0),
+            errors: AtomicUsize::new(0),
+            rate_limited: AtomicUsize::new(0),
+            backpressure_rejections: AtomicUsize::new(0),
+            shutdown_rejections: AtomicUsize::new(0),
+            in_flight_requests: AtomicUsize::new(0),
+            subscriptions_processed: AtomicUsize::new(0),
+            push_notifications_sent: AtomicUsize::new(0),
             max_connections: AtomicUsize::new(max_connections),
-            ..Self::default()
+            connection_semaphore: Arc::new(Semaphore::new(max_connections)),
+            drain_complete: Event::new(),
         }
     }
 
@@ -250,12 +253,11 @@ impl IpcListenerStats {
 
     /// Get the number of further connections that can be admitted.
     ///
-    /// Saturates at zero. This is a sample of two independently-read counters, so
-    /// treat it as a preflight hint rather than a reservation.
+    /// Excludes permits held by pending admissions. This is a snapshot and
+    /// does not reserve a connection.
     #[must_use]
     pub fn connections_available(&self) -> usize {
-        self.max_connections()
-            .saturating_sub(self.connections_active())
+        self.connection_semaphore.available_permits()
     }
 
     /// Get the number of connections accepted.
@@ -264,10 +266,10 @@ impl IpcListenerStats {
         self.connections_accepted.load(Ordering::Relaxed)
     }
 
-    /// Get the number of active connections.
+    /// Get the number of admitted connections registered with the listener.
     #[must_use]
     pub fn connections_active(&self) -> usize {
-        self.connections_active.load(Ordering::Relaxed)
+        self.connections_active.load(Ordering::Acquire)
     }
 
     /// Get the number of messages received.
@@ -338,42 +340,24 @@ impl IpcListenerStats {
         let prev = self.in_flight_requests.fetch_sub(1, Ordering::SeqCst);
         // If we just decremented from 1 to 0, notify waiters
         if prev == 1 {
-            self.drain_complete.notify_waiters();
+            self.drain_complete.notify(usize::MAX);
         }
     }
 
     /// Wait until all in-flight requests have completed.
     ///
-    /// This is more efficient than polling as it uses `tokio::sync::Notify`
-    /// to wake up immediately when the last request completes.
+    /// The last request to complete wakes all registered listeners.
     ///
     /// Returns immediately if there are no in-flight requests.
     pub async fn wait_for_drain(&self) {
-        // Fast path: if already drained, return immediately
-        if self.in_flight_requests() == 0 {
-            return;
-        }
-
-        // Wait for notification that drain is complete.
-        // We loop because we might get spurious wakeups or race conditions
-        // where a new request starts after we checked but before we wait.
-        loop {
-            // Set up the notification before checking the count to avoid
-            // the race where count goes to zero between check and wait
-            let notified = self.drain_complete.notified();
-
-            // Check again after setting up notification
+        while self.in_flight_requests() != 0 {
+            // Register before rechecking the count so the final decrement
+            // cannot race the transition into a pending wait.
+            let drained = self.drain_complete.listen();
             if self.in_flight_requests() == 0 {
-                return;
+                break;
             }
-
-            // Wait for notification
-            notified.await;
-
-            // Re-check after waking up (handles spurious wakeups and races)
-            if self.in_flight_requests() == 0 {
-                return;
-            }
+            drained.await;
         }
     }
 }
@@ -394,8 +378,6 @@ struct ConnectionContext {
     actor_registry: Arc<DashMap<String, ActorHandle>>,
     /// Token for shutdown signaling.
     cancel_token: CancellationToken,
-    /// Semaphore for limiting concurrent connections.
-    connection_semaphore: Arc<Semaphore>,
     /// Listener statistics.
     stats: Arc<IpcListenerStats>,
     /// Shutdown coordination state.
@@ -510,8 +492,7 @@ impl IpcListenerHandle {
         }
 
         // Wait for in-flight requests to complete (with timeout)
-        // Uses Notify-based signaling for efficient wake-up instead of polling
-        let drain_result = tokio::time::timeout(drain_timeout, self.stats.wait_for_drain()).await;
+        let drain_result = time::timeout(drain_timeout, self.stats.wait_for_drain()).await;
 
         let drained_gracefully = drain_result.is_ok();
         let remaining = self.stats.in_flight_requests();
@@ -596,57 +577,13 @@ async fn run_inner(
         config.limits.max_connections,
     ));
 
-    // Create the socket directory if it doesn't exist
-    if let Some(parent) = socket_path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|e| {
-            IpcError::IoError(format!(
-                "Failed to create socket directory {}: {}",
-                parent.display(),
-                e
-            ))
-        })?;
-    }
-
-    // Remove stale socket if it exists
-    if socket_path.exists() {
-        if UnixStream::connect(&socket_path).await.is_ok() {
-            return Err(IpcError::ProtocolError(
-                "Another IPC listener is already running at this socket".to_string(),
-            ));
-        }
-        // Stale socket, remove it
-        warn!("Removing stale socket: {}", socket_path.display());
-        tokio::fs::remove_file(&socket_path).await.map_err(|e| {
-            IpcError::IoError(format!(
-                "Failed to remove stale socket {}: {}",
-                socket_path.display(),
-                e
-            ))
-        })?;
-    }
-
-    // Bind the socket
-    let listener = UnixListener::bind(&socket_path).map_err(|e| {
-        IpcError::IoError(format!(
-            "Failed to bind socket at {}: {}",
-            socket_path.display(),
-            e
-        ))
-    })?;
-
-    // Set socket permissions (Unix only)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(config.socket.mode);
-        std::fs::set_permissions(&socket_path, perms).map_err(|e| {
-            IpcError::IoError(format!(
-                "Failed to set socket permissions on {}: {}",
-                socket_path.display(),
-                e
-            ))
-        })?;
-    }
+    let mode = config.socket.mode;
+    let (socket_path, listener) = spawn_blocking(move || {
+        let listener = bind_listener(&socket_path, mode)?;
+        Ok::<_, IpcError>((socket_path, listener))
+    })
+    .await
+    .map_err(|e| IpcError::IoError(format!("Failed to prepare IPC socket: {e}")))??;
 
     let max_connections = config.limits.max_connections;
     info!(
@@ -654,9 +591,6 @@ async fn run_inner(
         "IPC listener started on: {}",
         socket_path.display()
     );
-
-    // Create a semaphore to limit concurrent connections
-    let connection_semaphore = Arc::new(Semaphore::new(max_connections));
 
     // Create shutdown state for graceful drain coordination
     let shutdown_state = Arc::new(ShutdownState::new());
@@ -673,24 +607,19 @@ async fn run_inner(
         type_registry,
         actor_registry,
         cancel_token: cancel_token.clone(),
-        connection_semaphore,
         stats: stats.clone(),
         shutdown_state: shutdown_state.clone(),
         subscription_manager: subscription_manager.clone(),
     };
-    let socket_path_clone = socket_path.clone();
 
-    // Spawn the accept loop
-    tokio::spawn(async move {
+    spawn(async move {
         accept_loop(listener, context).await;
 
-        // Cleanup socket on shutdown
-        if let Err(e) = tokio::fs::remove_file(&socket_path_clone).await {
-            warn!("Failed to remove socket file on shutdown: {}", e);
-        } else {
-            debug!("Socket file removed: {}", socket_path_clone.display());
+        match spawn_blocking(move || std::fs::remove_file(socket_path)).await {
+            Ok(Ok(())) => debug!("IPC socket file removed"),
+            Ok(Err(e)) => warn!("Failed to remove socket file on shutdown: {e}"),
+            Err(e) => warn!("IPC socket cleanup task failed: {e}"),
         }
-
         info!("IPC listener shut down");
     });
 
@@ -703,94 +632,122 @@ async fn run_inner(
     })
 }
 
-/// Main accept loop for the listener.
-async fn accept_loop(listener: UnixListener, ctx: ConnectionContext) {
-    loop {
-        tokio::select! {
-            biased;
+/// Prepare the socket on a blocking worker, including filesystem operations
+/// and the check for another listener at the same address.
+fn bind_listener(socket_path: &Path, mode: u32) -> Result<UnixListener, IpcError> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
-            () = ctx.cancel_token.cancelled() => {
-                info!("IPC listener received shutdown signal");
-                break;
+    if let Some(parent) = socket_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            IpcError::IoError(format!(
+                "Failed to create socket directory {}: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+
+    // Only a refused connection to an existing socket indicates a stale path.
+    // Never unlink an unrelated file or a socket we lack permission to probe.
+    if std::fs::symlink_metadata(socket_path).is_ok_and(|meta| meta.file_type().is_socket()) {
+        match std::os::unix::net::UnixStream::connect(socket_path) {
+            Ok(_) => {
+                return Err(IpcError::ProtocolError(
+                    "Another IPC listener is already running at this socket".to_string(),
+                ))
             }
-
-            accept_result = listener.accept() => {
-                // During draining, still accept connections but they'll get ShuttingDown errors
-                // This allows clients to receive proper error responses instead of connection refused
-
-                match accept_result {
-                    Ok((stream, _addr)) => {
-                        // Read before any permit decision, so a refusal can name
-                        // the process it turned away.
-                        let peer = peer_credentials(&stream);
-
-                        // Try to acquire a connection permit
-                        let Ok(permit) = ctx.connection_semaphore.clone().try_acquire_owned() else {
-                            let limit = ctx.config.limits.max_connections;
-                            warn!(
-                                max_connections = limit,
-                                peer = peer.as_ref().map_or_else(
-                                    || "unknown".to_string(),
-                                    ToString::to_string
-                                ),
-                                "Maximum concurrent connections reached, rejecting connection"
-                            );
-                            ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
-                            // Tell the client why before closing. Without this the
-                            // client's connect() has already succeeded and it learns
-                            // of the refusal only as a broken pipe on first write.
-                            reject_at_connection_limit(stream, limit).await;
-                            continue;
-                        };
-
-                        ctx.stats.connections_accepted.fetch_add(1, Ordering::Relaxed);
-                        ctx.stats.connections_active.fetch_add(1, Ordering::Relaxed);
-
-                        let conn_id = ctx.stats.connections_accepted.load(Ordering::Relaxed);
-                        trace!("Accepted connection #{}", conn_id);
-
-                        // Spawn connection handler with cloned context
-                        let ctx_clone = ctx.clone();
-
-                        tokio::spawn(async move {
-                            let _active = ActiveConnectionGuard(ctx_clone.stats.clone());
-                            handle_connection(stream, conn_id, peer, ctx_clone).await;
-
-                            // Release the permit when done
-                            drop(permit);
-                        });
-                    }
-                    Err(e) => {
-                        error!("Failed to accept connection: {}", e);
-                        ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+                warn!("Removing stale socket: {}", socket_path.display());
+                std::fs::remove_file(socket_path).map_err(|e| {
+                    IpcError::IoError(format!(
+                        "Failed to remove stale socket {}: {e}",
+                        socket_path.display()
+                    ))
+                })?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(IpcError::IoError(format!(
+                    "Failed to probe socket {}: {e}",
+                    socket_path.display()
+                )))
             }
         }
+    }
+
+    let listener = UnixListener::bind(socket_path).map_err(|e| {
+        IpcError::IoError(format!(
+            "Failed to bind socket at {}: {e}",
+            socket_path.display()
+        ))
+    })?;
+    let permissions = std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(socket_path, permissions).map_err(|e| {
+        IpcError::IoError(format!(
+            "Failed to set socket permissions on {}: {e}",
+            socket_path.display()
+        ))
+    })?;
+    Ok(listener)
+}
+
+/// Prioritize shutdown or revocation over work that is ready in the same poll.
+/// In particular, a ready client frame must not bypass revocation.
+async fn until_cancelled<F: Future>(token: &CancellationToken, work: F) -> Option<F::Output> {
+    futures_util::select_biased! {
+        () = token.cancelled().fuse() => None,
+        result = work.fuse() => Some(result),
     }
 }
 
-/// Read the kernel-reported credentials of the process behind a connection.
-///
-/// Uses tokio's safe [`UnixStream::peer_cred`] wrapper rather than a raw
-/// `getsockopt`: this crate is `#![forbid(unsafe_code)]`, so the raw route is
-/// unavailable, and no `libc` dependency is needed to do this properly.
-///
-/// Returns `None` if the platform declines to report credentials. That is not
-/// treated as an error — a peer we cannot name is still a peer we can serve, and
-/// failing the connection over missing diagnostics would be a poor trade.
-fn peer_credentials(stream: &UnixStream) -> Option<PeerCredentials> {
-    match stream.peer_cred() {
-        Ok(cred) => Some(PeerCredentials::from_raw(
-            cred.pid(),
-            cred.uid(),
-            cred.gid(),
-        )),
-        Err(e) => {
-            debug!(error = %e, "Could not read peer credentials for connection");
-            None
-        }
+/// Main accept loop for the listener.
+async fn accept_loop(listener: UnixListener, ctx: ConnectionContext) {
+    // During drain, continue accepting connections so clients receive a
+    // ShuttingDown response instead of a connection refusal.
+    while let Some(accepted) = until_cancelled(&ctx.cancel_token, listener.accept()).await {
+        let (stream, _) = match accepted {
+            Ok(connection) => connection,
+            Err(e) => {
+                error!("Failed to accept connection: {e}");
+                ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        };
+
+        // Read credentials before the limit check so logs identify rejected peers.
+        let peer = transport::peer_credentials(&stream)
+            .inspect_err(|e| debug!(error = %e, "Could not read peer credentials for connection"))
+            .ok();
+
+        let Some(permit) = ctx.stats.connection_semaphore.try_acquire_arc() else {
+            let limit = ctx.config.limits.max_connections;
+            warn!(
+                max_connections = limit,
+                peer = peer
+                    .as_ref()
+                    .map_or_else(|| "unknown".to_string(), ToString::to_string),
+                "Maximum concurrent connections reached, rejecting connection"
+            );
+            ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
+            reject_at_connection_limit(stream, limit).await;
+            continue;
+        };
+
+        let conn_id = ctx
+            .stats
+            .connections_accepted
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        trace!("Accepted connection #{conn_id}");
+
+        // Reserve capacity across admission, registration and teardown.
+        let connection = ctx.clone();
+        spawn(async move {
+            let _permit = permit;
+            handle_connection(stream, conn_id, peer, connection).await;
+        });
     }
+    info!("IPC listener received shutdown signal");
 }
 
 /// How long the accept loop will spend telling a client it has been refused.
@@ -813,7 +770,7 @@ const REJECTION_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 async fn reject_at_connection_limit(mut stream: UnixStream, limit: usize) {
     let response = IpcResponse::connection_rejected(limit);
 
-    match tokio::time::timeout(
+    match time::timeout(
         REJECTION_WRITE_TIMEOUT,
         write_response(&mut stream, &response),
     )
@@ -848,83 +805,61 @@ async fn reject_at_connection_limit(mut stream: UnixStream, limit: usize) {
 /// - A write error occurs
 async fn run_writer_task(
     conn_id: usize,
-    mut writer: tokio::net::unix::OwnedWriteHalf,
+    mut writer: OwnedWriteHalf,
     mut receiver: mpsc::Receiver<WriteCommand>,
     cancel_token: CancellationToken,
 ) {
     trace!(conn_id, "Writer task started");
 
-    loop {
-        tokio::select! {
-            biased;
-
-            () = cancel_token.cancelled() => {
-                trace!(conn_id, "Writer task received shutdown signal");
-                break;
-            }
-
-            command = receiver.recv() => {
-                let Some(cmd) = command else {
-                    trace!(conn_id, "Writer channel closed");
-                    break;
-                };
-
-                let write = async { match cmd {
-                    WriteCommand::Response { response, format } => {
-                        write_response_with_format(&mut writer, &response, format).await
-                    }
-                    WriteCommand::Heartbeat => {
-                        write_heartbeat(&mut writer).await
-                    }
-                    WriteCommand::Push(notification) => {
-                        write_push(&mut writer, &notification).await
-                    }
-                    WriteCommand::SubscriptionResponse { response, format } => {
-                        write_subscription_response_with_format(&mut writer, &response, format).await
-                    }
-                    WriteCommand::PatternSubscriptionResponse { response, format } => {
-                        write_pattern_subscription_response_with_format(&mut writer, &response, format).await
-                    }
-                    WriteCommand::DiscoveryResponse { response, format } => {
-                        write_discovery_response_with_format(&mut writer, &response, format).await
-                    }
-                    WriteCommand::StreamFrame { frame, format } => {
-                        write_stream_frame_with_format(&mut writer, &frame, format).await
-                    }
-                }};
-                let result = tokio::select! {
-                    biased;
-                    () = cancel_token.cancelled() => break,
-                    result = write => result,
-                };
-
-                if let Err(e) = result {
-                    error!(conn_id, error = %e, "Writer task encountered write error");
-                    break;
+    while let Some(Some(command)) = until_cancelled(&cancel_token, receiver.recv()).await {
+        let write = async {
+            match command {
+                WriteCommand::Response { response, format } => {
+                    write_response_with_format(&mut writer, &response, format).await
+                }
+                WriteCommand::Heartbeat => write_heartbeat(&mut writer).await,
+                WriteCommand::Push(notification) => write_push(&mut writer, &notification).await,
+                WriteCommand::SubscriptionResponse { response, format } => {
+                    write_subscription_response_with_format(&mut writer, &response, format).await
+                }
+                WriteCommand::PatternSubscriptionResponse { response, format } => {
+                    write_pattern_subscription_response_with_format(&mut writer, &response, format)
+                        .await
+                }
+                WriteCommand::DiscoveryResponse { response, format } => {
+                    write_discovery_response_with_format(&mut writer, &response, format).await
+                }
+                WriteCommand::StreamFrame { frame, format } => {
+                    write_stream_frame_with_format(&mut writer, &frame, format).await
                 }
             }
+        };
+        let Some(result) = until_cancelled(&cancel_token, write).await else {
+            break;
+        };
+        if let Err(e) = result {
+            error!(conn_id, error = %e, "Writer task encountered write error");
+            break;
         }
     }
 
     trace!(conn_id, "Writer task finished");
 }
 
-struct ActiveConnectionGuard(Arc<IpcListenerStats>);
-impl Drop for ActiveConnectionGuard {
-    fn drop(&mut self) {
-        self.0.connections_active.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-struct RegisteredConnectionGuard {
-    manager: Arc<SubscriptionManager>,
+struct RegisteredConnectionGuard<'a> {
+    context: &'a ConnectionContext,
     connection_id: usize,
-    cancellation: CancellationToken,
 }
-impl Drop for RegisteredConnectionGuard {
+impl Drop for RegisteredConnectionGuard<'_> {
     fn drop(&mut self) {
-        self.cancellation.cancel();
-        self.manager.unregister_connection(self.connection_id);
+        self.context.cancel_token.cancel();
+        self.context
+            .subscription_manager
+            .unregister_connection(self.connection_id);
+        self.context
+            .stats
+            .connections_active
+            .fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -1194,7 +1129,7 @@ async fn handle_connection(
         let info = IpcConnectionInfo::new(conn_id, peer);
         let admission = async {
             match ctx.config.admission_timeout() {
-                Some(timeout) => tokio::time::timeout(timeout, policy.admit(info))
+                Some(timeout) => time::timeout(timeout, policy.admit(info))
                     .await
                     .unwrap_or_else(|_| {
                         Err(IpcAccessDenied::new("Connection admission timed out"))
@@ -1202,11 +1137,9 @@ async fn handle_connection(
                 None => policy.admit(info).await,
             }
         };
-        let admitted = tokio::select! {
-            biased;
-            () = ctx.cancel_token.cancelled() => Err(IpcAccessDenied::new("Listener stopped")),
-            result = admission => result,
-        };
+        let admitted = until_cancelled(&ctx.cancel_token, admission)
+            .await
+            .unwrap_or_else(|| Err(IpcAccessDenied::new("Listener stopped")));
         match admitted {
             Ok(identity) => {
                 ctx.authenticated = Some(IpcConnectionContext::new(
@@ -1223,16 +1156,16 @@ async fn handle_connection(
                     IPC_ACCESS_DENIED_CODE,
                     denied.to_string(),
                 );
-                tokio::select! {
-                    biased;
-                    () = ctx.cancel_token.cancelled() => {},
-                    _ = tokio::time::timeout(REJECTION_WRITE_TIMEOUT, write_response(&mut stream, &response)) => {},
-                }
+                let reply = time::timeout(
+                    REJECTION_WRITE_TIMEOUT,
+                    write_response(&mut stream, &response),
+                );
+                let _ = until_cancelled(&ctx.cancel_token, reply).await;
                 return;
             }
         }
     }
-    let (mut reader, writer) = stream.into_split();
+    let (mut reader, writer) = transport::split(stream);
     let push_buffer_size = ctx.config.limits.push_buffer_size;
     let limits = ConnectionLimits {
         read_timeout: ctx.config.read_timeout(),
@@ -1260,10 +1193,11 @@ async fn handle_connection(
         ),
     }
 
+    // Publish activity only once the manager can answer peer-identity queries.
+    ctx.stats.connections_active.fetch_add(1, Ordering::Release);
     let registration = RegisteredConnectionGuard {
-        manager: ctx.subscription_manager.clone(),
+        context: &ctx,
         connection_id: conn_id,
-        cancellation: ctx.cancel_token.clone(),
     };
 
     // Create writer command channel - eliminates the need for Mutex
@@ -1282,7 +1216,7 @@ async fn handle_connection(
 
     // Spawn the writer task that exclusively owns the socket write half
     let writer_cancel = ctx.cancel_token.clone();
-    let writer_task = tokio::spawn(async move {
+    let writer_task = spawn(async move {
         run_writer_task(conn_id, writer, writer_rx, writer_cancel).await;
     });
 
@@ -1291,8 +1225,8 @@ async fn handle_connection(
     let push_cancel = ctx.cancel_token.clone();
     let push_stats = ctx.stats.clone();
 
-    let push_task = tokio::spawn(async move {
-        run_push_forwarder(conn_id, push_receiver, push_writer, push_cancel, push_stats).await;
+    let push_task = spawn(async move {
+        run_push_forwarder(push_receiver, push_writer, push_cancel, push_stats).await;
     });
 
     run_connection_loop(
@@ -1331,7 +1265,7 @@ async fn handle_connection(
 ///   - `Some(duration)` uses that duration as the timeout
 async fn run_connection_loop(
     conn_id: usize,
-    reader: &mut tokio::net::unix::OwnedReadHalf,
+    reader: &mut OwnedReadHalf,
     limits: ConnectionLimits,
     rate_limiter: &mut RateLimiter,
     ctx: &ConnectionContext,
@@ -1346,65 +1280,52 @@ async fn run_connection_loop(
             limits.read_timeout
         };
 
-        tokio::select! {
-            biased;
-
-            () = ctx.cancel_token.cancelled() => {
-                trace!(conn_id, "Received shutdown signal");
+        let read = async {
+            let frame = read_frame(reader, limits.max_message_size);
+            match effective_timeout {
+                Some(timeout) => time::timeout(timeout, frame).await,
+                None => Ok(frame.await),
+            }
+        };
+        let Some(result) = until_cancelled(&ctx.cancel_token, read).await else {
+            trace!(conn_id, "Received shutdown signal");
+            break;
+        };
+        match result {
+            Ok(Ok((msg_type, format, payload))) => {
+                let process = process_frame(
+                    conn_id,
+                    msg_type,
+                    format,
+                    &payload,
+                    rate_limiter,
+                    ctx,
+                    writer_tx,
+                );
+                if until_cancelled(&ctx.cancel_token, process).await != Some(true) {
+                    break;
+                }
+            }
+            Err(_) => {
+                debug!(
+                    conn_id,
+                    timeout_ms = effective_timeout.map_or(0, |t| t.as_millis()),
+                    "Connection read timeout"
+                );
+                ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
                 break;
             }
-
-            frame_result = async {
-                match effective_timeout {
-                    Some(timeout) => {
-                        tokio::time::timeout(timeout, read_frame(reader, limits.max_message_size))
-                            .await
-                            .map_err(|_| TimeoutOrFrame::Timeout)
-                            .and_then(|r| r.map_err(TimeoutOrFrame::Frame))
-                    }
-                    None => {
-                        // No timeout for this connection (subscriber)
-                        read_frame(reader, limits.max_message_size)
-                            .await
-                            .map_err(TimeoutOrFrame::Frame)
-                    }
-                }
-            } => {
-                match frame_result {
-                    Ok((msg_type, format, payload)) => {
-                        let keep_reading = tokio::select! {
-                            biased;
-                            () = ctx.cancel_token.cancelled() => false,
-                            result = process_frame(conn_id, msg_type, format, &payload, rate_limiter, ctx, writer_tx) => result,
-                        };
-                        if !keep_reading { break; }
-                    }
-                    Err(TimeoutOrFrame::Timeout) => {
-                        // Only timeout non-subscriber connections
-                        // (subscriber connections with Some(timeout) will also reach here)
-                        debug!(conn_id, timeout_ms = effective_timeout.map_or(0, |t| t.as_millis()), "Connection read timeout");
-                        ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
-                        break;
-                    }
-                    Err(TimeoutOrFrame::Frame(IpcError::ConnectionClosed)) => {
-                        debug!(conn_id, "Connection closed by client");
-                        break;
-                    }
-                    Err(TimeoutOrFrame::Frame(e)) => {
-                        error!(conn_id, error = %e, "Connection error");
-                        ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
-                        break;
-                    }
-                }
+            Ok(Err(IpcError::ConnectionClosed)) => {
+                debug!(conn_id, "Connection closed by client");
+                break;
+            }
+            Ok(Err(e)) => {
+                error!(conn_id, error = %e, "Connection error");
+                ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
+                break;
             }
         }
     }
-}
-
-/// Helper enum for distinguishing timeout errors from frame errors.
-enum TimeoutOrFrame {
-    Timeout,
-    Frame(IpcError),
 }
 
 /// Run the push notification forwarder task.
@@ -1413,53 +1334,38 @@ enum TimeoutOrFrame {
 /// forwards them to the writer task via the channel. It runs concurrently
 /// with the main connection loop.
 async fn run_push_forwarder(
-    conn_id: usize,
     mut receiver: PushReceiver,
     writer: WriterHandle,
     cancel_token: CancellationToken,
     stats: Arc<IpcListenerStats>,
 ) {
+    let conn_id = receiver.conn_id;
     trace!(conn_id, "Push forwarder started");
 
-    loop {
-        tokio::select! {
-            biased;
-
-            () = cancel_token.cancelled() => {
-                trace!(conn_id, "Push forwarder received shutdown signal");
-                break;
-            }
-
-            notification = receiver.receiver.recv() => {
-                if let Some(push) = notification {
-                    let message_type = push.message_type.clone();
-                    let notification_id = push.notification_id.clone();
-
-                    let sent = tokio::select! {
-                        biased;
-                        () = cancel_token.cancelled() => break,
-                        result = writer.send(WriteCommand::Push(push)) => result,
-                    };
-                    if sent.is_err() {
-                        error!(conn_id, "Failed to send push notification: writer channel closed");
-                        // Connection is broken, exit the forwarder
-                        break;
-                    }
-
-                    stats.push_notifications_sent.fetch_add(1, Ordering::Relaxed);
-                    trace!(
-                        conn_id,
-                        message_type = %message_type,
-                        notification_id = %notification_id,
-                        "Sent push notification"
-                    );
-                } else {
-                    // Channel closed, connection is shutting down
-                    trace!(conn_id, "Push channel closed");
-                    break;
-                }
-            }
+    while let Some(Some(push)) = until_cancelled(&cancel_token, receiver.receiver.recv()).await {
+        let message_type = push.message_type.clone();
+        let notification_id = push.notification_id.clone();
+        let send = writer.send(WriteCommand::Push(push));
+        let Some(result) = until_cancelled(&cancel_token, send).await else {
+            break;
+        };
+        if result.is_err() {
+            error!(
+                conn_id,
+                "Failed to send push notification: writer channel closed"
+            );
+            break;
         }
+
+        stats
+            .push_notifications_sent
+            .fetch_add(1, Ordering::Relaxed);
+        trace!(
+            conn_id,
+            message_type = %message_type,
+            notification_id = %notification_id,
+            "Sent push notification"
+        );
     }
 
     trace!(conn_id, "Push forwarder finished");
@@ -1947,10 +1853,10 @@ async fn run_stream_loop(
     stats: &IpcListenerStats,
 ) -> RequestResult {
     let mut sequence: u32 = 0;
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = time::Instant::now() + timeout;
 
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
             let frame = IpcStreamFrame::error_with_code(
                 correlation_id,
@@ -1962,7 +1868,7 @@ async fn run_stream_loop(
             return send_stream_error(writer, frame, format).await;
         }
 
-        match tokio::time::timeout(remaining, receiver.recv()).await {
+        match time::timeout(remaining, receiver.recv()).await {
             Ok(Some(response_envelope)) => {
                 let payload = serialize_response(response_envelope.message.as_ref(), type_registry);
                 let frame = IpcStreamFrame::data(correlation_id, sequence, payload);
@@ -2115,7 +2021,7 @@ async fn process_request_response(
     }
 
     // Wait for the response with timeout
-    match tokio::time::timeout(timeout, response_receiver.recv()).await {
+    match time::timeout(timeout, response_receiver.recv()).await {
         Ok(Some(response_envelope)) => {
             // Serialize the response message using the type registry
             let payload = serialize_response(response_envelope.message.as_ref(), type_registry);
@@ -2167,6 +2073,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pending_admission_reserves_capacity_before_publishing_a_session() {
+        let stats = IpcListenerStats::with_max_connections(1);
+        let reservation = stats.connection_semaphore.try_acquire_arc().unwrap();
+        assert_eq!(stats.connections_active(), 0);
+        assert_eq!(stats.connections_available(), 0);
+        drop(reservation);
+        assert_eq!(stats.connections_available(), 1);
+    }
+
+    #[acton_test::prelude::acton_test]
+    async fn cancellation_wins_over_a_ready_frame() {
+        let token = CancellationToken::new();
+        let (sender, mut receiver) = mpsc::channel(1);
+        sender.try_send(42).unwrap();
+        token.cancel();
+        assert_eq!(until_cancelled(&token, receiver.recv()).await, None);
+        assert_eq!(receiver.try_recv(), Ok(42));
+    }
+
+    #[acton_test::prelude::acton_test]
+    async fn final_request_wakes_every_drain_waiter() {
+        let stats = IpcListenerStats::new();
+        stats.increment_in_flight();
+        stats.increment_in_flight();
+        let mut first = std::pin::pin!(stats.wait_for_drain());
+        let mut second = std::pin::pin!(stats.wait_for_drain());
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        stats.decrement_in_flight();
+        assert!(futures_util::poll!(&mut first).is_pending());
+        stats.decrement_in_flight();
+        assert!(futures_util::poll!(&mut first).is_ready());
+        assert!(futures_util::poll!(&mut second).is_ready());
+    }
+
+    #[test]
+    fn binding_only_replaces_a_stale_socket() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let address = dir.path().join("listener.sock");
+        let listener = bind_listener(&address, 0o600).unwrap();
+        assert!(matches!(
+            bind_listener(&address, 0o600),
+            Err(IpcError::ProtocolError(_))
+        ));
+        drop(listener);
+        let _replacement = bind_listener(&address, 0o660).unwrap();
+        let permissions = std::fs::metadata(&address).unwrap().permissions();
+        assert_eq!(permissions.mode() & 0o777, 0o660);
+
+        let file = dir.path().join("ordinary.txt");
+        std::fs::write(&file, "keep").unwrap();
+        assert!(bind_listener(&file, 0o600).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
+    }
+
+    #[test]
     fn test_stats_default() {
         let stats = IpcListenerStats::new();
         assert_eq!(stats.connections_accepted(), 0);
@@ -2213,7 +2177,7 @@ mod tests {
     ///
     /// Issue #14: an embedder had no signal that a 100-connection limit was in
     /// force until connections started failing.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn the_listener_logs_its_connection_limit_at_startup() {
         use std::io::Write as _;
 
@@ -2366,7 +2330,7 @@ mod tests {
         assert_eq!(result.forced_closed, 0);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_graceful_shutdown_no_in_flight() {
         let stats = Arc::new(IpcListenerStats::new());
         let cancel_token = CancellationToken::new();

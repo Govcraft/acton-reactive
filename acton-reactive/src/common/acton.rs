@@ -14,8 +14,8 @@
  * limitations under that License.
  */
 
+use crate::runtime::sync::CancellationToken;
 use dashmap::DashMap;
-use tokio_util::sync::CancellationToken;
 use tracing::trace;
 
 use crate::common::acton_inner::ActonInner;
@@ -36,15 +36,15 @@ impl ActonApp {
     /// Initializes the Acton actor system asynchronously.
     ///
     /// This is the preferred initialization method when called from within
-    /// an async context (e.g., inside a `#[tokio::main]` function, a `#[tokio::test]`,
+    /// an async context (e.g., inside a `#[acton_main]` function, a `#[acton_test]`,
     /// or from an async task).
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```rust
     /// use acton_reactive::prelude::*;
     ///
-    /// #[tokio::main]
+    /// #[acton_main]
     /// async fn main() {
     ///     let mut runtime = ActonApp::launch_async().await;
     ///     // Use runtime...
@@ -62,6 +62,7 @@ impl ActonApp {
         trace!("Configuration loaded: {:?}", config);
 
         let mut runtime = ActorRuntime(ActonInner {
+            executor: Some(crate::runtime::Handle::current()),
             broker: ActorHandle::default(),
             roots: std::sync::Arc::new(DashMap::default()),
             cancellation_token: CancellationToken::new(),
@@ -85,29 +86,23 @@ impl ActonApp {
 
     /// Initializes the Acton actor system synchronously.
     ///
-    /// This method creates a temporary Tokio runtime internally to perform
-    /// initialization. Use this when initializing from a synchronous context
-    /// (e.g., at the start of `main()` before entering async code).
+    /// The shared Acton runtime keeps the broker and actors alive between
+    /// calls to `runtime::block_on`.
     ///
     /// # Panics
     ///
-    /// Panics if called from within an existing Tokio runtime. Use
+    /// Panics if called from within an existing Acton runtime. Use
     /// [`launch_async()`](Self::launch_async) instead when in an async context.
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```rust
     /// use acton_reactive::prelude::*;
     ///
     /// fn main() {
-    ///     let runtime = ActonApp::launch();
+    ///     let mut runtime = ActonApp::launch();
     ///
-    ///     // Enter async context with the runtime
-    ///     tokio::runtime::Runtime::new()
-    ///         .unwrap()
-    ///         .block_on(async {
-    ///             // Use runtime...
-    ///         });
+    ///     runtime::block_on(runtime.shutdown_all()).unwrap();
     /// }
     /// ```
     ///
@@ -118,17 +113,13 @@ impl ActonApp {
     pub fn launch() -> ActorRuntime {
         // Guard: prevent calling from async context
         assert!(
-            tokio::runtime::Handle::try_current().is_err(),
-            "ActonApp::launch() was called from within a Tokio runtime. \
+            crate::runtime::Handle::try_current().is_none(),
+            "ActonApp::launch() was called from within an Acton runtime. \
              Use ActonApp::launch_async().await instead when in an async context."
         );
 
         trace!("Starting Acton system initialization (sync)");
 
-        // Create a runtime specifically for initialization
-        let rt = tokio::runtime::Runtime::new()
-            .expect("Failed to create Tokio runtime for Acton initialization");
-
-        rt.block_on(Self::launch_async())
+        crate::runtime::block_on(Self::launch_async())
     }
 }

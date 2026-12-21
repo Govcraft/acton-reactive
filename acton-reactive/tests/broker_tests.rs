@@ -126,7 +126,7 @@ async fn test_broker() -> anyhow::Result<()> {
         broker_ref.broadcast(Pong).await; // Should be received by Comedian and Counter
     }
 
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    runtime::time::sleep(std::time::Duration::from_millis(500)).await;
 
     // Shut down the runtime, stopping all actors and running `after_stop` handlers.
     runtime.shutdown_all().await?;
@@ -207,7 +207,7 @@ async fn test_broker_from_handler() -> anyhow::Result<()> {
     // This will trigger the Comedian's Ping handler, which will then broadcast Pong.
     broker_handle.broadcast(Ping).await;
 
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    runtime::time::sleep(std::time::Duration::from_millis(100)).await;
 
     // Shut down the runtime.
     runtime.shutdown_all().await?;
@@ -274,7 +274,7 @@ async fn test_unsubscribe_stops_broadcast_delivery() -> anyhow::Result<()> {
     broker_handle.broadcast(Ping).await;
     broker_handle.broadcast(Pong).await;
 
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    runtime::time::sleep(std::time::Duration::from_millis(500)).await;
 
     assert_eq!(
         unsubscriber_pings.load(Ordering::SeqCst),
@@ -327,9 +327,9 @@ async fn test_fire_and_forget_unsubscribe_removes_subscription() -> anyhow::Resu
 
     // The fire-and-forget call queues the removal on a background task; give
     // it time to reach the broker before broadcasting.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    runtime::time::sleep(std::time::Duration::from_millis(500)).await;
     broker_handle.broadcast(Ping).await;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    runtime::time::sleep(std::time::Duration::from_millis(500)).await;
 
     assert_eq!(
         recorder_pings.load(Ordering::SeqCst),
@@ -392,7 +392,7 @@ async fn test_stopped_actor_is_unsubscribed_from_broker() -> anyhow::Result<()> 
     // Broadcast after the first incarnation stopped.
     broker_handle.broadcast(Pong).await;
 
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    runtime::time::sleep(std::time::Duration::from_millis(500)).await;
 
     assert_eq!(
         second_pongs.load(Ordering::SeqCst),

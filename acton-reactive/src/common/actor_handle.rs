@@ -13,6 +13,7 @@
  * See the applicable License for the specific language governing permissions and
  * limitations under that License.
  */
+use futures_util::FutureExt;
 use std::fmt::Debug;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
@@ -23,8 +24,11 @@ use async_trait::async_trait;
 use dashmap::DashMap;
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, watch, SetOnce};
-use tokio_util::task::TaskTracker;
+use crate::runtime::task::TaskTracker;
+use crate::runtime::{
+    mpsc,
+    sync::{watch, SetOnce},
+};
 use tracing::{error, instrument, trace, warn}; // warn seems unused
 
 use crate::actor::{
@@ -91,8 +95,10 @@ pub struct ActorHandle {
     /// framework never sets [`parent`](Self::parent) on the handles it stores,
     /// so this holds today.
     children: Arc<DashMap<String, Self>>,
+    /// Scheduler that owns this actor, including when called from a foreign thread.
+    pub(crate) executor: Option<crate::runtime::Handle>,
     /// The actor's cancellation token (clone).
-    pub(crate) cancellation_token: tokio_util::sync::CancellationToken,
+    pub(crate) cancellation_token: crate::runtime::sync::CancellationToken,
     /// The clock that scheduled sends made through this handle measure their
     /// deadlines against. [`SystemClock`] unless
     /// [`with_clock`](Self::with_clock) says otherwise.
@@ -100,6 +106,12 @@ pub struct ActorHandle {
 }
 
 impl ActorHandle {
+    pub(crate) fn executor(&self) -> crate::runtime::Handle {
+        self.executor
+            .clone()
+            .unwrap_or_else(crate::runtime::Handle::current)
+    }
+
     /// Creates a new `ActorHandle` with the provided components.
     ///
     /// This constructor is more efficient than `Default::default()` as it accepts
@@ -113,7 +125,8 @@ impl ActorHandle {
             parent: None,
             broker: Box::new(None),
             children: Arc::new(DashMap::new()),
-            cancellation_token: tokio_util::sync::CancellationToken::new(),
+            cancellation_token: crate::runtime::sync::CancellationToken::new(),
+            executor: None,
             clock: Arc::new(SystemClock),
         }
     }
@@ -135,7 +148,8 @@ impl ActorHandle {
             parent: None,
             broker: Box::new(None),
             children: Arc::new(DashMap::new()),
-            cancellation_token: tokio_util::sync::CancellationToken::new(),
+            cancellation_token: crate::runtime::sync::CancellationToken::new(),
+            executor: None,
             clock: Arc::new(SystemClock),
         }
     }
@@ -172,7 +186,7 @@ impl ActorHandle {
     /// # }
     /// ```
     ///
-    /// # Why not `tokio::spawn` and `sleep`
+    /// # Why not `crate::runtime::spawn` and `sleep`
     ///
     /// Because that task belongs to nobody: it does not take part in
     /// shutdown, cannot be cancelled, and can only be tested by sleeping. This
@@ -318,13 +332,16 @@ impl ActorHandle {
     /// cannot drift apart: they differ only in the [`Plan`] they build.
     fn schedule(&self, message: impl ActonMessage, plan: Plan) -> ScheduledSend {
         trace!(recipient = %self.id, ?plan, "Arming a scheduled send");
-        arm(Schedule {
-            clock: Arc::clone(&self.clock),
-            envelope: self.create_envelope(Some(self.reply_address())),
-            outbox: self.outbox.clone(),
-            message: Box::new(message),
-            plan,
-        })
+        arm(
+            &self.executor(),
+            Schedule {
+                clock: Arc::clone(&self.clock),
+                envelope: self.create_envelope(Some(self.reply_address())),
+                outbox: self.outbox.clone(),
+                message: Box::new(message),
+                plan,
+            },
+        )
     }
 }
 
@@ -559,12 +576,12 @@ impl ActorHandle {
                 while receiver.changed().await.is_ok() {}
             };
 
-            tokio::select! {
-                answer = outcome.wait() => answer.clone(),
-                () = self.cancellation_token.cancelled() => Err(SupervisionError::SupervisorStopped {
+            futures_util::select_biased! {
+                answer = outcome.wait().fuse() => answer.clone(),
+                () = self.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
                     supervisor: self.id.clone(),
                 }),
-                () = closed => outcome.get().map_or_else(
+                () = closed.fuse() => outcome.get().map_or_else(
                     || Err(SupervisionError::RegistrationLost { child: child_id.clone() }),
                     Clone::clone,
                 ),
@@ -684,12 +701,12 @@ impl ActorHandle {
         })
         .await;
 
-        tokio::select! {
-            answer = outcome.wait() => answer.clone(),
-            () = self.cancellation_token.cancelled() => Err(SupervisionError::SupervisorStopped {
+        futures_util::select_biased! {
+            answer = outcome.wait().fuse() => answer.clone(),
+            () = self.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
                 supervisor: self.id.clone(),
             }),
-            () = async { while alive.changed().await.is_ok() {} } => {
+            () = async { while alive.changed().await.is_ok() {} }.fuse() => {
                 // The message was handled and then dropped, which closes the
                 // channel too. Check the cell before concluding it was lost.
                 outcome.get().map_or_else(

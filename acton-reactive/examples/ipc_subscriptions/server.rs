@@ -49,6 +49,9 @@
 //! cargo run --example ipc_subscriptions_client --features ipc
 //! ```
 
+#[path = "../support/interrupt.rs"]
+mod interrupt;
+
 use std::time::Duration;
 
 use acton_reactive::ipc::{socket_exists, IpcConfig};
@@ -293,7 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("IPC listener started");
 
     // Verify socket is ready
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     if socket_exists(&socket_path) {
         println!("Socket ready: {}", socket_path.display());
     }
@@ -326,8 +329,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Start background tasks for periodic broadcasts
     let price_feed_handle = price_feed.clone();
-    let price_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
+    let price_task = runtime::spawn(async move {
+        let mut interval = runtime::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
             price_feed_handle.send(BroadcastPrices).await;
@@ -335,8 +338,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let price_feed_handle2 = price_feed.clone();
-    let trade_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
+    let trade_task = runtime::spawn(async move {
+        let mut interval = runtime::time::interval(Duration::from_secs(5));
         let symbols = ["AAPL", "GOOGL", "MSFT", "AMZN"];
         let mut idx: u32 = 0;
         loop {
@@ -356,7 +359,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Wait for Ctrl+C
-    tokio::signal::ctrl_c().await?;
+    interrupt::ctrl_c().await?;
 
     println!();
     println!("Shutting down...");
@@ -375,13 +378,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
 
     // Give time for final broadcast to reach clients
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Stop the listener
     listener_handle.stop();
 
     // Brief delay for cleanup
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;

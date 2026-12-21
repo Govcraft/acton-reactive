@@ -67,7 +67,7 @@
 //!
 //! // Subscribe to push notifications
 //! let sub_response = client.subscribe(vec!["PriceUpdate".into()]).await?;
-//! let push_rx = client.take_push_receiver().unwrap();
+//! let mut push_rx = client.take_push_receiver().unwrap();
 //! while let Some(notification) = push_rx.recv().await {
 //!     println!("Got: {:?}", notification);
 //! }
@@ -77,20 +77,20 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use acton_executor::runtime::{mpsc, spawn, sync::SetOnce, task::JoinHandle, time};
 use dashmap::DashMap;
+use futures_channel::oneshot;
 use serde::Deserialize;
-use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 use tracing::{debug, error, trace, warn};
 
 use super::protocol::{
-    read_frame, write_frame, Format, MAX_FRAME_SIZE, MSG_TYPE_DISCOVER, MSG_TYPE_ERROR,
-    MSG_TYPE_HEARTBEAT, MSG_TYPE_PUSH, MSG_TYPE_REQUEST, MSG_TYPE_RESPONSE, MSG_TYPE_STREAM,
-    MSG_TYPE_SUBSCRIBE, MSG_TYPE_SUBSCRIBE_PATTERNS, MSG_TYPE_UNSUBSCRIBE,
-    MSG_TYPE_UNSUBSCRIBE_PATTERNS,
+    read_frame, write_frame, write_unsubscribe_with_format, Format, MAX_FRAME_SIZE,
+    MSG_TYPE_DISCOVER, MSG_TYPE_ERROR, MSG_TYPE_HEARTBEAT, MSG_TYPE_PUSH, MSG_TYPE_REQUEST,
+    MSG_TYPE_RESPONSE, MSG_TYPE_STREAM, MSG_TYPE_SUBSCRIBE, MSG_TYPE_SUBSCRIBE_PATTERNS,
+    MSG_TYPE_UNSUBSCRIBE, MSG_TYPE_UNSUBSCRIBE_PATTERNS,
 };
 use super::remote_ask::RemoteActorRef;
+use super::transport::{self, OwnedReadHalf, OwnedWriteHalf, UnixStream};
 use super::types::{
     IpcDiscoverRequest, IpcDiscoverResponse, IpcEnvelope, IpcError, IpcPatternSubscribeRequest,
     IpcPatternSubscriptionResponse, IpcPatternUnsubscribeRequest, IpcPushNotification, IpcResponse,
@@ -113,6 +113,10 @@ const DEFAULT_STREAM_CHANNEL_CAPACITY: usize = 64;
 
 /// Default timeout for request-response operations.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bound the wait for a final rejection if a peer stops reading but keeps
+/// its write side open. A normal close or rejection wakes the writer directly.
+const REJECTION_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
 // ============================================================================
 // Types
@@ -187,8 +191,8 @@ enum ClientWriteCommand {
         reply_tx: oneshot::Sender<RawResponse>,
     },
 
-    /// Gracefully shut down the writer task.
-    Shutdown,
+    /// Unsubscribe and close the socket after earlier writes have drained.
+    Shutdown { format: Format },
 }
 
 /// Minimal struct for peeking at a response's correlation ID without full deserialization.
@@ -301,17 +305,13 @@ pub struct IpcClient {
 
     /// Why the server refused this connection, if it did.
     ///
-    /// A connection-level rejection is a write-once fact about the connection, so
-    /// this is a `OnceLock` rather than shared mutable state. The reader task
-    /// records the reason before the socket closes; every path that would
-    /// otherwise report a bare [`IpcError::ConnectionClosed`] consults it first,
-    /// so the cause survives to the caller regardless of which task observes the
-    /// shutdown first.
+    /// The reader publishes its result so a failed write cannot hide an
+    /// unread rejection frame behind a broken pipe.
     rejection: std::sync::Arc<ConnectionRejection>,
 }
 
-/// Write-once record of a server-initiated connection-level rejection.
-type ConnectionRejection = std::sync::OnceLock<IpcError>;
+/// The reader publishes `Some(reason)` for a refusal or `None` on ordinary EOF.
+type ConnectionRejection = SetOnce<Option<IpcError>>;
 
 /// Resolve every outstanding request with `failure`.
 ///
@@ -340,6 +340,7 @@ fn fail_pending_requests(pending_requests: &PendingRequests, failure: &IpcError)
 fn connection_error(rejection: &ConnectionRejection) -> IpcError {
     rejection
         .get()
+        .and_then(Option::as_ref)
         .cloned()
         .unwrap_or(IpcError::ConnectionClosed)
 }
@@ -360,7 +361,7 @@ impl IpcClient {
     /// error of a failed request.
     #[must_use]
     pub fn rejection_reason(&self) -> Option<IpcError> {
-        self.rejection.get().cloned()
+        self.rejection.get().and_then(Option::as_ref).cloned()
     }
 
     /// Connect to a Unix domain socket at the given path with default configuration.
@@ -388,7 +389,7 @@ impl IpcClient {
             IpcError::IoError(format!("Failed to connect to {}: {e}", path.display()))
         })?;
 
-        let (reader, writer) = stream.into_split();
+        let (reader, writer) = transport::split(stream);
 
         // Create the writer command channel
         let (writer_tx, writer_rx) =
@@ -407,13 +408,12 @@ impl IpcClient {
         let streams_for_reader = std::sync::Arc::clone(&active_streams);
 
         // Records a server-side refusal so it survives the connection closing.
-        let rejection: std::sync::Arc<ConnectionRejection> =
-            std::sync::Arc::new(std::sync::OnceLock::new());
+        let rejection = std::sync::Arc::new(ConnectionRejection::new());
         let rejection_for_writer = std::sync::Arc::clone(&rejection);
         let rejection_for_reader = std::sync::Arc::clone(&rejection);
 
         // Spawn the writer task (exclusively owns the write half)
-        let writer_handle = tokio::spawn(async move {
+        let writer_handle = spawn(async move {
             run_client_writer_task(
                 writer,
                 writer_rx,
@@ -426,7 +426,7 @@ impl IpcClient {
 
         // Spawn the reader task (exclusively owns the read half)
         let max_frame_size = config.max_frame_size;
-        let reader_handle = tokio::spawn(async move {
+        let reader_handle = spawn(async move {
             run_client_reader_task(
                 reader,
                 pending_requests,
@@ -526,7 +526,7 @@ impl IpcClient {
             .await
             .map_err(|_| self.connection_error())?;
 
-        let (format, bytes) = tokio::time::timeout(timeout_duration, reply_rx)
+        let (format, bytes) = time::timeout(timeout_duration, reply_rx)
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| self.connection_error())??;
@@ -622,7 +622,7 @@ impl IpcClient {
 
         // The forwarder applies the inter-frame timeout and completes the
         // stream on the final frame or on abnormal termination.
-        tokio::spawn(run_stream_forwarder(
+        spawn(run_stream_forwarder(
             correlation_id,
             frame_rx,
             out_tx,
@@ -657,7 +657,7 @@ impl IpcClient {
             .await
             .map_err(|_| self.connection_error())?;
 
-        let (format, bytes) = tokio::time::timeout(self.default_timeout, reply_rx)
+        let (format, bytes) = time::timeout(self.default_timeout, reply_rx)
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| self.connection_error())??;
@@ -692,7 +692,7 @@ impl IpcClient {
             .await
             .map_err(|_| self.connection_error())?;
 
-        let (format, bytes) = tokio::time::timeout(self.default_timeout, reply_rx)
+        let (format, bytes) = time::timeout(self.default_timeout, reply_rx)
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| self.connection_error())??;
@@ -723,7 +723,7 @@ impl IpcClient {
             })
             .await
             .map_err(|_| self.connection_error())?;
-        let (format, bytes) = tokio::time::timeout(self.default_timeout, reply_rx)
+        let (format, bytes) = time::timeout(self.default_timeout, reply_rx)
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| self.connection_error())??;
@@ -754,7 +754,7 @@ impl IpcClient {
             })
             .await
             .map_err(|_| self.connection_error())?;
-        let (format, bytes) = tokio::time::timeout(self.default_timeout, reply_rx)
+        let (format, bytes) = time::timeout(self.default_timeout, reply_rx)
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| self.connection_error())??;
@@ -779,7 +779,7 @@ impl IpcClient {
             .await
             .map_err(|_| self.connection_error())?;
 
-        let (format, bytes) = tokio::time::timeout(self.default_timeout, reply_rx)
+        let (format, bytes) = time::timeout(self.default_timeout, reply_rx)
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| self.connection_error())??;
@@ -832,29 +832,13 @@ impl IpcClient {
             return Ok(()); // Already shut down
         }
 
-        // Best-effort unsubscribe-all
-        let request = IpcUnsubscribeRequest::unsubscribe_all();
-        let payload = self.format.serialize(&request)?;
+        // The writer sends the final unsubscribe frame after all queued writes.
         let _ = self
             .writer_tx
-            .send(ClientWriteCommand::Envelope {
-                envelope: IpcEnvelope::new(
-                    "__unsubscribe__",
-                    "IpcUnsubscribeRequest",
-                    serde_json::Value::Null,
-                ),
+            .send(ClientWriteCommand::Shutdown {
                 format: self.format,
             })
             .await;
-
-        // Send raw unsubscribe frame via a special envelope that the writer
-        // won't try to correlate. Actually, let's just send the shutdown command
-        // to cleanly exit the writer. The server will clean up subscriptions
-        // when the connection drops.
-        drop(payload); // Not needed — server cleans up on disconnect
-
-        // Signal the writer task to exit and wait for it to drain pending writes
-        let _ = self.writer_tx.send(ClientWriteCommand::Shutdown).await;
 
         // Await the writer task so all pending frames (including large ones)
         // are flushed to the socket before we close the connection. Take the
@@ -909,13 +893,13 @@ impl Drop for IpcClient {
 ///
 /// Registers the `reply_tx` in `pending_requests` keyed by `correlation_id`
 /// **before** writing the frame, preventing races with the reader task.
-/// On serialization or write failure, the pending entry is cleaned up and
-/// the error is sent through the oneshot channel.
+/// Serialization failures resolve the request here. On write failure it stays
+/// pending until the reader can report any rejection already on the wire.
 ///
 /// Returns `None` on serialization failure (caller should `continue`),
 /// or `Some(result)` with the write result.
 async fn write_correlated_frame<T: serde::Serialize + Sync>(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut OwnedWriteHalf,
     pending_requests: &PendingRequests,
     correlation_id: String,
     reply_tx: oneshot::Sender<RawResponse>,
@@ -936,13 +920,7 @@ async fn write_correlated_frame<T: serde::Serialize + Sync>(
         }
     };
 
-    let result = write_frame(writer, msg_type, format, &payload).await;
-    if let Err(ref e) = result {
-        if let Some((_, tx)) = pending_requests.remove(&correlation_id) {
-            let _ = tx.send(Err(e.clone()));
-        }
-    }
-    Some(result)
+    Some(write_frame(writer, msg_type, format, &payload).await)
 }
 
 /// Dedicated writer task that exclusively owns the socket write half.
@@ -954,7 +932,7 @@ async fn write_correlated_frame<T: serde::Serialize + Sync>(
 /// For request-response commands, the pending request is registered in the
 /// `DashMap` **before** writing the frame to prevent races with the reader task.
 async fn run_client_writer_task(
-    mut writer: tokio::net::unix::OwnedWriteHalf,
+    mut writer: OwnedWriteHalf,
     mut receiver: mpsc::Receiver<ClientWriteCommand>,
     pending_requests: std::sync::Arc<PendingRequests>,
     active_streams: std::sync::Arc<ActiveStreams>,
@@ -962,7 +940,13 @@ async fn run_client_writer_task(
 ) {
     trace!("IPC client writer task started");
 
+    let mut write_failure = None;
     while let Some(cmd) = receiver.recv().await {
+        if rejection.get().is_some() {
+            // The reader has already observed a refusal or EOF. Dropping the
+            // command tells its caller to use the published connection error.
+            break;
+        }
         let result = match cmd {
             ClientWriteCommand::Envelope { envelope, format } => {
                 let payload = match format.serialize(&envelope) {
@@ -1099,22 +1083,38 @@ async fn run_client_writer_task(
                 .await
             }
 
-            ClientWriteCommand::Shutdown => {
-                trace!("IPC client writer received shutdown command");
+            ClientWriteCommand::Shutdown { format } => {
+                // This is best effort. A disconnected peer also releases all
+                // subscriptions, and no response is needed before half-close.
+                let request = IpcUnsubscribeRequest::unsubscribe_all();
+                if let Err(e) = write_unsubscribe_with_format(&mut writer, &request, format).await {
+                    debug!(error = %e, "IPC peer closed before final unsubscribe");
+                }
                 break;
             }
         };
 
         if let Some(Err(e)) = result {
-            error!(error = %e, "IPC client writer error, closing connection");
+            // A refused connection can already have a complete error frame
+            // queued on the read side when the first write fails. Let the
+            // reader consume it before resolving requests or dropping queued
+            // reply senders. A half-open peer cannot keep this task forever.
+            if !matches!(
+                time::timeout(REJECTION_READ_TIMEOUT, rejection.wait()).await,
+                Ok(Some(_))
+            ) {
+                error!(error = %e, "IPC client writer error, closing connection");
+                write_failure = Some(e);
+            }
             break;
         }
     }
 
     // On exit, fail all pending requests. Sending the reason explicitly (rather
-    // than dropping the senders and relying on `RecvError`) preserves a server
-    // refusal, which a bare `RecvError` would flatten into `ConnectionClosed`.
-    fail_pending_requests(&pending_requests, &connection_error(&rejection));
+    // than dropping the senders) preserves a server refusal, which a cancelled
+    // oneshot would flatten into `ConnectionClosed`.
+    let failure = write_failure.unwrap_or_else(|| connection_error(&rejection));
+    fail_pending_requests(&pending_requests, &failure);
 
     // Terminate all active streams. Dropping the frame senders closes the
     // per-stream channels so consumers observe end-of-stream instead of hanging.
@@ -1137,7 +1137,7 @@ async fn run_client_writer_task(
 /// - `MSG_TYPE_HEARTBEAT`: Ignored.
 /// - Other: Logged as warning.
 async fn run_client_reader_task(
-    mut reader: tokio::net::unix::OwnedReadHalf,
+    mut reader: OwnedReadHalf,
     pending_requests: std::sync::Arc<PendingRequests>,
     active_streams: std::sync::Arc<ActiveStreams>,
     push_tx: mpsc::Sender<IpcPushNotification>,
@@ -1158,6 +1158,9 @@ async fn run_client_reader_task(
                         &rejection,
                     )
                     .await;
+                    if rejection.get().is_some() {
+                        break;
+                    }
                 }
                 MSG_TYPE_STREAM => {
                     handle_stream_frame(&active_streams, format, &payload).await;
@@ -1183,6 +1186,8 @@ async fn run_client_reader_task(
         }
     }
 
+    // Wake the writer even if the server closed without a refusal.
+    let _ = rejection.set(None);
     // Fail any remaining pending requests, reporting the server's refusal reason
     // when it gave one rather than a bare "connection closed".
     fail_pending_requests(&pending_requests, &connection_error(&rejection));
@@ -1278,7 +1283,7 @@ fn record_connection_rejection(format: Format, payload: &[u8], rejection: &Conne
     };
 
     warn!(error = %error, "Server refused the IPC connection");
-    let _ = rejection.set(error);
+    let _ = rejection.set(Some(error));
 }
 
 /// Build the final [`IpcStreamFrame`] that terminates a stream whose request
@@ -1394,7 +1399,7 @@ async fn run_stream_forwarder(
     trace!(correlation_id, "Stream forwarder started");
 
     loop {
-        match tokio::time::timeout(frame_timeout, frame_rx.recv()).await {
+        match time::timeout(frame_timeout, frame_rx.recv()).await {
             Ok(Some(frame)) => {
                 let is_final = frame.is_final;
                 if out_tx.send(frame).await.is_err() {
@@ -1455,6 +1460,52 @@ fn handle_push_frame(push_tx: &mpsc::Sender<IpcPushNotification>, format: Format
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server can write a refusal and close before either client task runs.
+    /// Poll the writer first to reproduce that ordering without a timing race.
+    #[acton_test::prelude::acton_test]
+    async fn failed_write_waits_for_the_queued_connection_rejection() {
+        use super::super::protocol::write_response;
+        use std::sync::Arc;
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        write_response(&mut peer, &IpcResponse::connection_rejected(7))
+            .await
+            .unwrap();
+        drop(peer);
+
+        let (reader, writer) = transport::split(socket);
+        let (commands, receiver) = mpsc::channel(1);
+        let (reply_tx, mut reply_rx) = oneshot::channel();
+        commands
+            .try_send(ClientWriteCommand::Discover {
+                request: IpcDiscoverRequest::new(),
+                format: Format::Json,
+                reply_tx,
+            })
+            .unwrap();
+        drop(commands);
+        let pending = Arc::new(PendingRequests::new());
+        let streams = Arc::new(ActiveStreams::new());
+        let rejection = Arc::new(ConnectionRejection::new());
+        let mut writing = std::pin::pin!(run_client_writer_task(
+            writer,
+            receiver,
+            pending.clone(),
+            streams.clone(),
+            rejection.clone(),
+        ));
+        assert!(futures_util::poll!(&mut writing).is_pending());
+        assert!(reply_rx.try_recv().unwrap().is_none());
+        let (push, _notifications) = mpsc::channel(1);
+        run_client_reader_task(reader, pending, streams, push, MAX_FRAME_SIZE, rejection).await;
+        writing.await;
+        assert!(matches!(
+            reply_rx.await.unwrap(),
+            Err(IpcError::ConnectionLimitReached { limit: 7 })
+        ));
+    }
+
     /// Test that `IpcClientConfig` has sensible defaults.
     #[test]
     fn config_defaults() {
@@ -1466,15 +1517,15 @@ mod tests {
     }
 
     /// Test that the client can connect to a Unix socket.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn connect_to_socket() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
         // Start a listener that accepts one connection
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
             stream
         });
@@ -1492,23 +1543,23 @@ mod tests {
     }
 
     /// Test that connect fails for a non-existent socket.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn connect_fails_for_missing_socket() {
         let result = IpcClient::connect("/tmp/nonexistent_test_socket_12345.sock").await;
         assert!(result.is_err());
     }
 
     /// Test fire-and-forget send enqueues without blocking.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn send_fire_and_forget() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             // Read the frame the client sends
             let result = read_frame(&mut reader, MAX_FRAME_SIZE).await;
@@ -1529,7 +1580,7 @@ mod tests {
                 .expect("should write response");
 
             // Keep connection alive briefly
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1548,16 +1599,16 @@ mod tests {
     }
 
     /// Test request-response with correlation matching.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_response_correlation() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             // Read the request
             let (msg_type, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
@@ -1579,7 +1630,7 @@ mod tests {
                 .expect("should write response");
 
             // Keep connection alive
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1602,16 +1653,16 @@ mod tests {
     }
 
     /// Test subscribe and receive push notifications.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn subscribe_and_receive_push() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             // Read subscribe request
             let (msg_type, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
@@ -1644,7 +1695,7 @@ mod tests {
                 .expect("should write push");
 
             // Keep connection alive
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            time::sleep(Duration::from_millis(200)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1663,7 +1714,7 @@ mod tests {
             .take_push_receiver()
             .expect("should take push receiver");
 
-        let notification = tokio::time::timeout(Duration::from_secs(2), push_rx.recv())
+        let notification = time::timeout(Duration::from_secs(2), push_rx.recv())
             .await
             .expect("should not timeout")
             .expect("should receive notification");
@@ -1676,16 +1727,16 @@ mod tests {
 
     /// Test that stream frames are routed to the `request_stream` receiver and
     /// the channel closes cleanly after the final frame.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_stream_receives_frames_until_final() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             // Read the stream request
             let (msg_type, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
@@ -1718,7 +1769,7 @@ mod tests {
                 .expect("should write final frame");
 
             // Keep connection alive
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            time::sleep(Duration::from_millis(200)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1733,7 +1784,7 @@ mod tests {
             .expect("should start stream");
 
         let mut frames = Vec::new();
-        while let Some(frame) = tokio::time::timeout(Duration::from_secs(2), stream_rx.recv())
+        while let Some(frame) = time::timeout(Duration::from_secs(2), stream_rx.recv())
             .await
             .expect("should not timeout")
         {
@@ -1748,27 +1799,27 @@ mod tests {
         assert!(frames[..3].iter().all(|f| !f.is_final));
 
         // The routing entry is released after the final frame
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        time::sleep(Duration::from_millis(50)).await;
         assert!(client.active_streams.is_empty());
 
         accept_handle.await.expect("server task failed");
     }
 
     /// Test that the stream terminates when no frame arrives within the timeout.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_stream_times_out_without_frames() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, _writer) = stream.into_split();
+            let (mut reader, _writer) = transport::split(stream);
 
             // Read the request but never respond
             let _ = read_frame(&mut reader, MAX_FRAME_SIZE).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            time::sleep(Duration::from_millis(500)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1783,7 +1834,7 @@ mod tests {
             .expect("should start stream");
 
         // The channel closes without an `is_final` frame once the timeout elapses
-        let result = tokio::time::timeout(Duration::from_secs(2), stream_rx.recv())
+        let result = time::timeout(Duration::from_secs(2), stream_rx.recv())
             .await
             .expect("stream should terminate before the outer timeout");
         assert!(result.is_none());
@@ -1796,16 +1847,16 @@ mod tests {
 
     /// Test that a stream terminates (rather than hanging) when the connection
     /// closes mid-stream.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_stream_terminates_on_connection_close() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             let (_, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
                 .await
@@ -1839,7 +1890,7 @@ mod tests {
             .expect("should start stream");
 
         let mut frames = Vec::new();
-        while let Some(frame) = tokio::time::timeout(Duration::from_secs(2), stream_rx.recv())
+        while let Some(frame) = time::timeout(Duration::from_secs(2), stream_rx.recv())
             .await
             .expect("stream should terminate, not hang")
         {
@@ -1854,16 +1905,16 @@ mod tests {
     }
 
     /// Test that dropping the stream receiver cleans up the routing entry.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_stream_receiver_drop_cleans_up() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             let (_, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
                 .await
@@ -1872,7 +1923,7 @@ mod tests {
                 serde_json::from_slice(&payload).expect("should deserialize");
 
             // Send a frame after the client has dropped its receiver
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             let frame =
                 IpcStreamFrame::data(&envelope.correlation_id, 0, serde_json::json!({ "n": 0 }));
             let frame_payload = serde_json::to_vec(&frame).expect("should serialize frame");
@@ -1880,7 +1931,7 @@ mod tests {
                 .await
                 .expect("should write frame");
 
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            time::sleep(Duration::from_millis(200)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1899,23 +1950,23 @@ mod tests {
         drop(stream_rx);
 
         // Once the forwarder notices the dropped receiver, the entry is removed
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        time::sleep(Duration::from_millis(300)).await;
         assert!(client.active_streams.is_empty());
 
         accept_handle.await.expect("server task failed");
     }
 
     /// Test that `take_push_receiver` returns `None` on second call.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn take_push_receiver_once() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            time::sleep(Duration::from_millis(200)).await;
             drop(stream);
         });
 
@@ -1931,7 +1982,7 @@ mod tests {
 
     /// Test that a slow consumer receives every frame, in order and without
     /// gaps, via reader backpressure rather than frame drops.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_stream_slow_consumer_receives_all_frames() {
         // Well beyond the combined per-stream channel capacities, so the
         // reader task must block on the full channel while the consumer lags.
@@ -1940,11 +1991,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             let (_, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
                 .await
@@ -1974,7 +2025,7 @@ mod tests {
                 .expect("should write final frame");
 
             // Keep connection alive until the consumer has drained everything
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            time::sleep(Duration::from_secs(2)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -1989,10 +2040,10 @@ mod tests {
             .expect("should start stream");
 
         // Lag behind the server long enough for every buffer to fill
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        time::sleep(Duration::from_millis(300)).await;
 
         let mut frames = Vec::new();
-        while let Some(frame) = tokio::time::timeout(Duration::from_secs(5), stream_rx.recv())
+        while let Some(frame) = time::timeout(Duration::from_secs(5), stream_rx.recv())
             .await
             .expect("stream should terminate, not hang")
         {
@@ -2012,16 +2063,16 @@ mod tests {
     /// Test that a pre-dispatch server rejection (e.g. rate limiting) reaches
     /// the stream consumer as a final error frame instead of stalling the
     /// stream until the inter-frame timeout.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn request_stream_terminated_by_rate_limit_rejection() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, mut writer) = stream.into_split();
+            let (mut reader, mut writer) = transport::split(stream);
 
             let (_, _, payload) = read_frame(&mut reader, MAX_FRAME_SIZE)
                 .await
@@ -2043,7 +2094,7 @@ mod tests {
                 .expect("should write response");
 
             // Keep connection alive
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            time::sleep(Duration::from_millis(200)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -2058,7 +2109,7 @@ mod tests {
             .expect("should start stream");
 
         // The rejection arrives as a synthesized final error frame
-        let frame = tokio::time::timeout(Duration::from_secs(2), stream_rx.recv())
+        let frame = time::timeout(Duration::from_secs(2), stream_rx.recv())
             .await
             .expect("stream should terminate, not hang")
             .expect("should receive the rejection frame");
@@ -2067,7 +2118,7 @@ mod tests {
         assert!(frame.error.is_some());
 
         // The channel closes and the routing entry is released
-        let next = tokio::time::timeout(Duration::from_secs(2), stream_rx.recv())
+        let next = time::timeout(Duration::from_secs(2), stream_rx.recv())
             .await
             .expect("stream should terminate, not hang");
         assert!(next.is_none());
@@ -2078,20 +2129,20 @@ mod tests {
 
     /// Test that dropping the client terminates in-flight streams promptly
     /// instead of leaving consumers to wait out the inter-frame timeout.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn drop_client_closes_stream_channel() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
+        let accept_handle = spawn(async move {
             let (stream, _) = listener.accept().await.expect("failed to accept");
-            let (mut reader, _writer) = stream.into_split();
+            let (mut reader, _writer) = transport::split(stream);
 
             // Read the request but never send any frames
             let _ = read_frame(&mut reader, MAX_FRAME_SIZE).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            time::sleep(Duration::from_millis(500)).await;
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -2110,7 +2161,7 @@ mod tests {
         // cleanup (not the timeout) terminated the stream.
         drop(client);
 
-        let result = tokio::time::timeout(Duration::from_secs(2), stream_rx.recv())
+        let result = time::timeout(Duration::from_secs(2), stream_rx.recv())
             .await
             .expect("stream should close promptly after drop, not hang");
         assert!(result.is_none());
@@ -2119,17 +2170,25 @@ mod tests {
     }
 
     /// Test graceful disconnect.
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn graceful_disconnect() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let socket_path = dir.path().join("test.sock");
 
-        let listener = tokio::net::UnixListener::bind(&socket_path).expect("failed to bind socket");
+        let listener = transport::UnixListener::bind(&socket_path).expect("failed to bind socket");
 
-        let accept_handle = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("failed to accept");
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            drop(stream);
+        let accept_handle = spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("failed to accept");
+            let (kind, format, payload) = read_frame(&mut stream, MAX_FRAME_SIZE).await.unwrap();
+            assert_eq!(kind, MSG_TYPE_UNSUBSCRIBE);
+            let request = format
+                .deserialize::<IpcUnsubscribeRequest>(&payload)
+                .unwrap();
+            assert_eq!(request.message_types, Vec::<String>::new());
+            assert!(matches!(
+                read_frame(&mut stream, MAX_FRAME_SIZE).await,
+                Err(IpcError::ConnectionClosed)
+            ));
         });
 
         let client = IpcClient::connect(&socket_path)
@@ -2141,9 +2200,6 @@ mod tests {
         let result = client.disconnect().await;
         assert!(result.is_ok());
 
-        // After disconnect, is_connected should return false
-        // (may take a moment for the writer task to exit)
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!client.is_connected());
 
         // Second disconnect should be a no-op

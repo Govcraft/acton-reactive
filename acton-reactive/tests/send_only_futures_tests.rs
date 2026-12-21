@@ -2,7 +2,7 @@
 use std::{cell::Cell, future::Future, pin::Pin};
 
 use acton_reactive::prelude::*;
-use tokio::sync::mpsc;
+use runtime::mpsc;
 
 #[derive(Debug, Default)]
 struct State {
@@ -21,7 +21,7 @@ struct FallibleReadOnly;
 // Cell is Send but not Sync. It remains live across the suspension point.
 async fn send_only(value: usize) -> usize {
     let cell = Cell::new(value);
-    tokio::task::yield_now().await;
+    runtime::task::yield_now().await;
     cell.get()
 }
 
@@ -35,7 +35,7 @@ fn named_handler<T>(actor: &ManagedActor<Started, State>, _: &mut T) -> SendRepl
     })
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn mutable_send_only_futures_complete_in_mailbox_order() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -53,14 +53,14 @@ async fn mutable_send_only_futures_complete_in_mailbox_order() -> anyhow::Result
         handle.send(Mutable(value)).await;
     }
     for expected in 0..32 {
-        let actual = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await?;
+        let actual = runtime::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await?;
         assert_eq!(actual, Some(expected));
     }
     runtime.shutdown_all().await?;
     Ok(())
 }
 
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn readonly_fallible_and_lifecycle_futures_accept_send_only_work() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -112,11 +112,11 @@ async fn readonly_fallible_and_lifecycle_futures_accept_send_only_work() -> anyh
     handle.send(FallibleReadOnly).await;
     let mut seen = Vec::new();
     for _ in 0..5 {
-        seen.push(tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await?);
+        seen.push(runtime::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await?);
     }
     runtime.shutdown_all().await?;
     for _ in 0..2 {
-        seen.push(tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await?);
+        seen.push(runtime::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await?);
     }
     seen.sort_unstable();
     assert_eq!(seen, (0..7).map(Some).collect::<Vec<_>>());

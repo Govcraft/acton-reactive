@@ -19,10 +19,10 @@ use std::fmt::Debug;
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
-use futures::future::join_all;
-use futures::stream::{FuturesUnordered, StreamExt};
-use futures::FutureExt;
-use tokio_util::task::TaskTracker;
+use crate::runtime::task::TaskTracker;
+use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use futures_util::FutureExt;
 use tracing::{error, instrument, trace};
 
 use crate::actor::{ManagedActor, TerminationReason};
@@ -794,7 +794,7 @@ async fn await_start_tasks(start_tasks: &TaskTracker, actor: &acton_ern::Ern) {
         start_tasks.len()
     );
 
-    if tokio::time::timeout(deadline, start_tasks.wait())
+    if crate::runtime::time::timeout(deadline, start_tasks.wait())
         .await
         .is_err()
     {
@@ -853,8 +853,8 @@ enum ChildStopResult {
 /// fail simultaneously.
 #[instrument(skip(children))]
 async fn terminate_children(children: Vec<crate::common::ActorHandle>, actor_id: &acton_ern::Ern) {
+    use crate::runtime::time::timeout;
     use std::time::Duration;
-    use tokio::time::timeout as tokio_timeout;
 
     trace!("Terminating children for actor: {}", actor_id);
 
@@ -869,7 +869,7 @@ async fn terminate_children(children: Vec<crate::common::ActorHandle>, actor_id:
                 // `ParentShutdown` rather than `Normal`. Otherwise a `Permanent`
                 // child reads as a normal termination worth restarting, and a
                 // supervisor shutting down restarts the children it is stopping.
-                let stop_res = tokio_timeout(
+                let stop_res = timeout(
                     Duration::from_millis(timeout_ms),
                     child_handle.stop_for_parent_shutdown(),
                 )

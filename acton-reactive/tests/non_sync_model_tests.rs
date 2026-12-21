@@ -103,7 +103,7 @@ static_assertions::assert_not_impl_any!(AlsoNotSync: Sync);
 
 #[acton_test]
 async fn an_actor_with_a_non_sync_model_starts_and_handles_messages() -> anyhow::Result<()> {
-    // Starting an actor spawns its message loop with `tokio::spawn`, which
+    // Starting an actor spawns its message loop with `runtime::spawn`, which
     // requires the whole loop future to be `Send`. With a non-`Sync` model that
     // holds only while nothing in the loop takes `&self` across an `await`.
     let mut runtime = ActonApp::launch_async().await;
@@ -122,7 +122,7 @@ async fn an_actor_with_a_non_sync_model_starts_and_handles_messages() -> anyhow:
     actor.after_stop(|_actor| async move {});
 
     let handle = actor.start().await;
-    tokio::time::timeout(PATIENCE, handle.send(Bump))
+    runtime::time::timeout(PATIENCE, handle.send(Bump))
         .await
         .expect("a non-Sync actor takes messages");
 
@@ -140,7 +140,7 @@ async fn a_non_sync_supervisor_can_supervise_and_restart_a_non_sync_child() -> a
     // Supervisor and child are both non-`Sync`, so the bound cannot be
     // satisfied incidentally by either half.
     let mut runtime = ActonApp::launch_async().await;
-    let (registered, mut registrations) = tokio::sync::mpsc::unbounded_channel();
+    let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
 
     let mut parent = runtime.new_actor::<NotSync>();
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
@@ -165,20 +165,20 @@ async fn a_non_sync_supervisor_can_supervise_and_restart_a_non_sync_child() -> a
     let parent = parent.start().await;
     parent.send(HireWorker).await;
 
-    let mut child = tokio::time::timeout(PATIENCE, registrations.recv())
+    let mut child = runtime::time::timeout(PATIENCE, registrations.recv())
         .await
         .expect("the supervisor must answer")
         .expect("the channel is open")
         .expect("the first child of a name is accepted");
 
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
 
     // And drive a full restart, so the engine's own paths are exercised under a
     // non-Sync model rather than merely compiled.
     first.stop().await?;
-    let second = tokio::time::timeout(
+    let second = runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )

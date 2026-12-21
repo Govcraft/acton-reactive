@@ -23,20 +23,18 @@
 //! Run with: `cargo nextest run -p acton-reactive --no-default-features`
 #![cfg(not(feature = "catch-handler-panics"))]
 //!
-//! Note: These tests use `#[tokio::test]` instead of `#[acton_test]` because
-//! the `acton_test` macro's panic detection would fail the test when we
-//! intentionally trigger panics to verify the termination contract.
+//! Each test intentionally triggers a panic to verify the handler contract.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use acton_reactive::prelude::*;
-use tokio::time::Duration;
+use runtime::time::Duration;
 
 /// Polls the captured notification slot until it is set, failing after a
 /// generous deadline so the tests stay deterministic on loaded runners.
 async fn await_notification(captured: &Arc<Mutex<Option<ChildTerminated>>>) -> ChildTerminated {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = runtime::time::Instant::now() + Duration::from_secs(10);
     loop {
         let current = captured
             .lock()
@@ -46,10 +44,10 @@ async fn await_notification(captured: &Arc<Mutex<Option<ChildTerminated>>>) -> C
             return notification;
         }
         assert!(
-            tokio::time::Instant::now() < deadline,
+            runtime::time::Instant::now() < deadline,
             "Timed out waiting for the ChildTerminated notification"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -98,7 +96,7 @@ async fn start_supervisor(
 
 /// Tests that a panicking handler terminates the child and the parent receives
 /// `ChildTerminated` with a `Panic` reason carrying the panic message.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_parent_notified_of_panic_termination() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -138,7 +136,7 @@ async fn test_parent_notified_of_panic_termination() -> anyhow::Result<()> {
 
 /// Tests that a formatted (`String`) panic payload is preserved in the reason
 /// and that a Transient restart policy treats the panic as restart-worthy.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_panic_reason_preserves_string_payload_and_policy() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -196,7 +194,7 @@ async fn test_panic_reason_preserves_string_payload_and_policy() -> anyhow::Resu
 /// cleanup: when the `after_stop` hook panics after the handler already
 /// panicked, `ChildTerminated` still arrives and preserves the FIRST panic's
 /// message.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_notification_survives_after_stop_panic() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -235,7 +233,7 @@ async fn test_notification_survives_after_stop_panic() -> anyhow::Result<()> {
 
 /// Tests that a panic in `after_stop` during an otherwise clean termination is
 /// itself reported as `Panic`, rather than being swallowed.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_after_stop_panic_reported_on_clean_termination() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -294,7 +292,7 @@ struct Pong;
 /// exits, and `stop().await` on the dead handle returns only after the task
 /// has exited (it waits on the task tracker), so a subscribe issued afterwards
 /// is ordered behind the removal in the broker's FIFO inbox.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_panicked_actor_is_unsubscribed_from_broker() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let broker_handle = app.broker();
@@ -341,14 +339,14 @@ async fn test_panicked_actor_is_unsubscribed_from_broker() -> anyhow::Result<()>
 
     broker_handle.broadcast(Pong).await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = runtime::time::Instant::now() + Duration::from_secs(10);
     while second_pongs.load(Ordering::SeqCst) == 0 {
         assert!(
-            tokio::time::Instant::now() < deadline,
+            runtime::time::Instant::now() < deadline,
             "the replacement actor should receive broadcasts, proving the panicked \
              actor's subscription entry was removed"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
 
     assert_eq!(

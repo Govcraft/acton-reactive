@@ -43,8 +43,8 @@
 //! ```
 
 use super::types::{IpcEnvelope, IpcError, IpcResponse};
+use futures_util::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 // ============================================================================
 // Protocol Versioning
@@ -788,7 +788,6 @@ where
 /// Read a push notification from the stream.
 ///
 /// This is used by IPC clients to receive push notifications from the server.
-#[allow(dead_code)]
 pub async fn read_push<R>(
     reader: &mut R,
     max_size: usize,
@@ -894,7 +893,6 @@ pub async fn write_pattern_subscription_response_with_format<W: AsyncWrite + Unp
 /// Write a subscribe request to the stream using JSON format.
 ///
 /// This is used by IPC clients to send subscription requests to the server.
-#[allow(dead_code)]
 pub async fn write_subscribe<W>(
     writer: &mut W,
     request: &super::types::IpcSubscribeRequest,
@@ -906,7 +904,6 @@ where
 }
 
 /// Write a subscribe request to the stream using the specified format.
-#[allow(dead_code)]
 pub async fn write_subscribe_with_format<W>(
     writer: &mut W,
     request: &super::types::IpcSubscribeRequest,
@@ -922,7 +919,6 @@ where
 /// Write an unsubscribe request to the stream using JSON format.
 ///
 /// This is used by IPC clients to send unsubscription requests to the server.
-#[allow(dead_code)]
 pub async fn write_unsubscribe<W>(
     writer: &mut W,
     request: &super::types::IpcUnsubscribeRequest,
@@ -934,7 +930,6 @@ where
 }
 
 /// Write an unsubscribe request to the stream using the specified format.
-#[allow(dead_code)]
 pub async fn write_unsubscribe_with_format<W>(
     writer: &mut W,
     request: &super::types::IpcUnsubscribeRequest,
@@ -989,7 +984,6 @@ pub const fn is_discover(msg_type: u8) -> bool {
 /// Write a discovery request to the stream using JSON format.
 ///
 /// This is used by IPC clients to discover available actors and message types.
-#[allow(dead_code)]
 pub async fn write_discover<W>(
     writer: &mut W,
     request: &super::types::IpcDiscoverRequest,
@@ -1001,7 +995,6 @@ where
 }
 
 /// Write a discovery request to the stream using the specified format.
-#[allow(dead_code)]
 pub async fn write_discover_with_format<W>(
     writer: &mut W,
     request: &super::types::IpcDiscoverRequest,
@@ -1087,9 +1080,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use futures_util::io::Cursor;
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_write_read_frame() {
         let mut buffer = Vec::new();
         let payload = b"test payload";
@@ -1108,7 +1101,7 @@ mod tests {
         assert_eq!(read_payload, payload);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_write_read_envelope() {
         let mut buffer = Vec::new();
         let envelope = IpcEnvelope::with_correlation_id(
@@ -1131,7 +1124,7 @@ mod tests {
         assert_eq!(read_envelope.message_type, "TestMessage");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_write_read_response() {
         let mut buffer = Vec::new();
         let response =
@@ -1148,7 +1141,7 @@ mod tests {
         assert_eq!(read_response.correlation_id, "test_123");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_unsupported_protocol_version() {
         // Craft a frame with unsupported protocol version
         let mut buffer = Vec::new();
@@ -1261,7 +1254,7 @@ mod tests {
         assert!(v2.to_string().contains("v2"));
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_invalid_message_type() {
         // Craft a frame with invalid message type
         let mut buffer = Vec::new();
@@ -1277,7 +1270,7 @@ mod tests {
         assert!(matches!(result, Err(IpcError::ProtocolError(_))));
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_invalid_format() {
         // Craft a frame with invalid format
         let mut buffer = Vec::new();
@@ -1293,7 +1286,7 @@ mod tests {
         assert!(matches!(result, Err(IpcError::ProtocolError(_))));
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_frame_too_large() {
         // Craft a frame that exceeds max size
         let mut buffer = Vec::new();
@@ -1309,7 +1302,7 @@ mod tests {
         assert!(matches!(result, Err(IpcError::ProtocolError(_))));
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_heartbeat() {
         let mut buffer = Vec::new();
 
@@ -1324,7 +1317,7 @@ mod tests {
         assert_eq!(payload.len(), 0);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_connection_closed_on_partial_read() {
         // Empty buffer simulates connection closed
         let mut reader = Cursor::new(Vec::<u8>::new());
@@ -1368,7 +1361,7 @@ mod tests {
         assert!(!is_unsubscribe(MSG_TYPE_SUBSCRIBE));
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_write_read_push_notification() {
         use super::super::types::IpcPushNotification;
 
@@ -1394,7 +1387,7 @@ mod tests {
         assert_eq!(read_notification.payload["price"], 100.50);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_write_subscribe_request() {
         use super::super::types::IpcSubscribeRequest;
 
@@ -1416,7 +1409,7 @@ mod tests {
         assert!(parsed.message_types.contains(&"PriceUpdate".to_string()));
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_write_unsubscribe_request() {
         use super::super::types::IpcUnsubscribeRequest;
 
@@ -1437,7 +1430,7 @@ mod tests {
         assert_eq!(parsed.message_types[0], "PriceUpdate");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn test_unsubscribe_all() {
         use super::super::types::IpcUnsubscribeRequest;
 

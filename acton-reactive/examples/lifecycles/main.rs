@@ -14,7 +14,7 @@
  * limitations under that License.
  */
 use acton_reactive::prelude::*;
-use tokio::time::{sleep, Duration};
+use runtime::time::{sleep, Duration};
 
 /// Represents the state (model) for an actor that tracks a list of items.
 // The `#[acton_actor]` macro derives `Default`, `Clone`, and implements `Debug`.

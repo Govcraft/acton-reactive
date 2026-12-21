@@ -125,7 +125,7 @@ impl ActorConfig {
         self
     }
 
-    /// Limits how many ready turns this actor can run before yielding to Tokio.
+    /// Limits how many ready turns this actor can run before yielding to the scheduler.
     ///
     /// Every envelope counts, including internal messages. A handler that
     /// suspends gives the actor a fresh budget. A yield neither interrupts a
@@ -506,7 +506,7 @@ mod supervised_child_identity_tests {
 
     /// A handle whose `Ern` already carries `depth` parts.
     fn handle_at_depth(depth: usize) -> ActorHandle {
-        ActorHandle::new(ern_at_depth(depth), tokio::sync::mpsc::channel(8).0)
+        ActorHandle::new(ern_at_depth(depth), crate::runtime::mpsc::channel(8).0)
     }
 
     /// An `Ern` rooted at "pool" carrying `depth` parts.
@@ -526,7 +526,7 @@ mod supervised_child_identity_tests {
 
         let error = ActorConfig::for_supervised_child(
             "one_too_many",
-            ActorHandle::new(deep.clone(), tokio::sync::mpsc::channel(8).0),
+            ActorHandle::new(deep.clone(), crate::runtime::mpsc::channel(8).0),
             None,
         )
         .expect_err("the parent is already at the depth limit");

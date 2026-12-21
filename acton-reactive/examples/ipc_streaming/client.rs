@@ -42,10 +42,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use acton_reactive::ipc::protocol::{is_stream, read_frame, write_envelope, MAX_FRAME_SIZE};
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{socket_exists, socket_is_alive, IpcConfig, IpcEnvelope, IpcStreamFrame};
 use acton_reactive::prelude::acton_main;
-use tokio::net::UnixStream;
-use tokio::time::timeout;
+use acton_reactive::runtime::time::timeout;
 
 /// Default server name to connect to.
 const DEFAULT_SERVER: &str = "ipc_streaming_server";
@@ -78,8 +78,8 @@ fn resolve_socket_path() -> PathBuf {
 
 /// Sends a stream request and processes all response frames.
 async fn send_stream_request(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     target: &str,
     message_type: &str,
     payload: serde_json::Value,
@@ -174,8 +174,8 @@ fn display_stream_frame(frame: &IpcStreamFrame) {
 
 /// Demonstrates countdown streaming.
 async fn demo_countdown(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("╔══════════════════════════════════════════════════════════════╗");
     println!("║                   Countdown Stream Demo                      ║");
@@ -213,8 +213,8 @@ async fn demo_countdown(
 
 /// Demonstrates paginated list streaming.
 async fn demo_paginated_list(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n╔══════════════════════════════════════════════════════════════╗");
     println!("║                   Paginated List Stream Demo                 ║");
@@ -252,8 +252,8 @@ async fn demo_paginated_list(
 
 /// Demonstrates error handling in streaming.
 async fn demo_error_handling(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n╔══════════════════════════════════════════════════════════════╗");
     println!("║                  Error Handling Demo                          ║");
@@ -322,7 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("✅ Connected successfully!");
     println!();
 
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Run demonstrations
     demo_countdown(&mut reader, &mut writer).await?;

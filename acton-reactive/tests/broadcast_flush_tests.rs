@@ -85,7 +85,7 @@ async fn the_broker_answers_a_flush() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let broker = runtime.broker();
 
-    let answered = tokio::time::timeout(PATIENCE, broker.ask(FlushBroadcasts))
+    let answered = runtime::time::timeout(PATIENCE, broker.ask(FlushBroadcasts))
         .await
         .expect("flushing an idle broker should not hang")?;
 
@@ -104,7 +104,7 @@ async fn a_flush_with_no_subscribers_still_answers() -> anyhow::Result<()> {
 
     broker.broadcast(Event).await;
 
-    tokio::time::timeout(PATIENCE, broker.ask(FlushBroadcasts))
+    runtime::time::timeout(PATIENCE, broker.ask(FlushBroadcasts))
         .await
         .expect("a broadcast nobody subscribed to should not stall the flush")?;
 
@@ -132,7 +132,7 @@ async fn a_flush_puts_every_earlier_broadcast_ahead_of_a_later_question() -> any
     }
     broker.ask(FlushBroadcasts).await?;
 
-    let seen: Seen = tokio::time::timeout(PATIENCE, listener.ask(HowMany))
+    let seen: Seen = runtime::time::timeout(PATIENCE, listener.ask(HowMany))
         .await
         .expect("the listener should answer")?;
 

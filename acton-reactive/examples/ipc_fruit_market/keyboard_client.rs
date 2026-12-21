@@ -40,13 +40,13 @@ use std::io::{stdout, Write};
 use std::path::PathBuf;
 
 use acton_reactive::ipc::protocol::write_envelope;
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{socket_exists, socket_is_alive, IpcConfig, IpcEnvelope};
 use acton_reactive::prelude::acton_main;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use rand::prelude::*;
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
 
 /// Default server name to connect to.
 const DEFAULT_SERVER: &str = "ipc_fruit_market_server";
@@ -111,7 +111,7 @@ fn resolve_socket_path() -> PathBuf {
 
 /// Sends a scan item command to the server (fire-and-forget).
 async fn send_scan_item(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     fruit_name: &str,
     quantity: i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -130,7 +130,7 @@ async fn send_scan_item(
 
 /// Sends a toggle help command to the server (fire-and-forget).
 async fn send_toggle_help(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let command = ToggleHelp;
 
@@ -190,7 +190,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(&socket_path).await?;
     println!("Connected successfully!");
 
-    let (_reader, mut writer) = stream.into_split();
+    let (_reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     println!();
     println!("====================================================================");

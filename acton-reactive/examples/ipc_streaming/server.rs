@@ -47,6 +47,9 @@
 //! cargo run --example ipc_streaming_client --features ipc
 //! ```
 
+#[path = "../support/interrupt.rs"]
+mod interrupt;
+
 use std::time::Duration;
 
 use acton_reactive::ipc::{socket_exists, IpcConfig};
@@ -161,7 +164,7 @@ async fn create_countdown_actor(runtime: &mut ActorRuntime) -> ActorHandle {
                 reply_envelope.send(tick).await;
 
                 if i > 0 {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    runtime::time::sleep(Duration::from_millis(delay_ms)).await;
                 }
             }
             println!("  [Countdown] Stream complete");
@@ -214,7 +217,7 @@ async fn create_list_actor(runtime: &mut ActorRuntime) -> ActorHandle {
 
                 // Small delay between pages to demonstrate streaming
                 if page_num < total_pages {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    runtime::time::sleep(Duration::from_millis(100)).await;
                 }
             }
             println!("  [ListService] Stream complete");
@@ -279,7 +282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("🚀 IPC listener started");
 
     // Verify socket is ready
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     if socket_exists(&socket_path) {
         println!("📡 Socket ready: {}", socket_path.display());
     }
@@ -295,7 +298,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     // Wait for Ctrl+C
-    tokio::signal::ctrl_c().await?;
+    interrupt::ctrl_c().await?;
 
     println!();
     println!("Shutting down...");
@@ -304,7 +307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener_handle.stop();
 
     // Brief delay for cleanup
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;

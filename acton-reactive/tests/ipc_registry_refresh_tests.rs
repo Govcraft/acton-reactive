@@ -136,16 +136,16 @@ async fn answers(handle: &ActorHandle) -> bool {
     let delivery = handle.send(Probe {
         hits: Arc::clone(&hits),
     });
-    if tokio::time::timeout(PATIENCE, delivery).await.is_err() {
+    if runtime::time::timeout(PATIENCE, delivery).await.is_err() {
         return false;
     }
 
-    let deadline = tokio::time::Instant::now() + PATIENCE;
-    while tokio::time::Instant::now() < deadline {
+    let deadline = runtime::time::Instant::now() + PATIENCE;
+    while runtime::time::Instant::now() < deadline {
         if hits.load(Ordering::SeqCst) > 0 {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     false
 }
@@ -155,12 +155,12 @@ async fn answers(handle: &ActorHandle) -> bool {
 /// The removal happens on the supervisor's task in response to a termination it
 /// has not necessarily processed yet when the stop call returns.
 async fn awaits_removal(runtime: &ActorRuntime, name: &str) -> bool {
-    let deadline = tokio::time::Instant::now() + PATIENCE;
-    while tokio::time::Instant::now() < deadline {
+    let deadline = runtime::time::Instant::now() + PATIENCE;
+    while runtime::time::Instant::now() < deadline {
         if runtime.ipc_lookup(name).is_none() {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     false
 }
@@ -197,7 +197,7 @@ async fn untouched(runtime: &ActorRuntime, name: &str, expected: &ActorHandle) {
 ///
 /// Note that the registered handle compares **equal** before and after the
 /// repoint, so the probe is not a nicety here; it is the entire assertion.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_restarted_child_still_answers_to_its_ipc_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -212,7 +212,7 @@ async fn a_restarted_child_still_answers_to_its_ipc_name() {
         .await
         .expect("the first child of a name is accepted");
 
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")
         .expect("the first incarnation is running");
@@ -225,7 +225,7 @@ async fn a_restarted_child_still_answers_to_its_ipc_name() {
     );
 
     first.stop().await.expect("stop the first incarnation");
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -254,7 +254,7 @@ async fn a_restarted_child_still_answers_to_its_ipc_name() {
 /// This is the identity filter. Without `entry.value().id() == *child`,
 /// `ipc_rebind` repoints the whole namespace at whichever child happened to
 /// restart, and every unrelated name starts delivering to the wrong actor.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -277,11 +277,11 @@ async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
         .await
         .expect("beta is accepted");
 
-    let alpha = tokio::time::timeout(PATIENCE, restarting.wait_running())
+    let alpha = runtime::time::timeout(PATIENCE, restarting.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");
-    let beta = tokio::time::timeout(PATIENCE, bystander.wait_running())
+    let beta = runtime::time::timeout(PATIENCE, bystander.wait_running())
         .await
         .expect("beta starts")
         .expect("beta is running");
@@ -291,7 +291,7 @@ async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
     runtime.ipc_expose("beta", beta.clone()).expect("beta name");
 
     alpha.stop().await.expect("stop alpha");
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         restarting.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -318,7 +318,7 @@ async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
 /// The filter matches every entry naming the child, so there is no first match to
 /// stop at. An implementation that repointed only one would leave the rest
 /// pointing at a mailbox with no reader.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_restart_repoints_every_name_the_child_answers_to() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -332,7 +332,7 @@ async fn a_restart_repoints_every_name_the_child_answers_to() {
         )
         .await
         .expect("alpha is accepted");
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");
@@ -345,7 +345,7 @@ async fn a_restart_repoints_every_name_the_child_answers_to() {
     }
 
     first.stop().await.expect("stop alpha");
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -374,7 +374,7 @@ async fn a_restart_repoints_every_name_the_child_answers_to() {
 ///
 /// Callers otherwise send into a mailbox nobody reads and are told nothing; with
 /// the name gone they are told there is no such actor, which is true.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -398,11 +398,11 @@ async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
         .await
         .expect("beta is accepted");
 
-    let alpha = tokio::time::timeout(PATIENCE, doomed.wait_running())
+    let alpha = runtime::time::timeout(PATIENCE, doomed.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");
-    let beta = tokio::time::timeout(PATIENCE, bystander.wait_running())
+    let beta = runtime::time::timeout(PATIENCE, bystander.wait_running())
         .await
         .expect("beta starts")
         .expect("beta is running");
@@ -412,7 +412,7 @@ async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
     runtime.ipc_expose("beta", beta.clone()).expect("beta name");
 
     alpha.stop().await.expect("stop alpha");
-    let status = tokio::time::timeout(PATIENCE, doomed.wait_for(|s| s.state().is_terminal()))
+    let status = runtime::time::timeout(PATIENCE, doomed.wait_for(|s| s.state().is_terminal()))
         .await
         .expect("a Temporary child must reach a terminal state")
         .expect("alpha settled");
@@ -435,7 +435,7 @@ async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
 ///
 /// The other terminal road into `forget_ipc_names`, and a separate call site from
 /// the one above: giving up is not the same code path as never trying.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn an_escalated_child_stops_answering_to_its_ipc_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -461,11 +461,11 @@ async fn an_escalated_child_stops_answering_to_its_ipc_name() {
         .await
         .expect("beta is accepted");
 
-    let mut alpha = tokio::time::timeout(PATIENCE, doomed.wait_running())
+    let mut alpha = runtime::time::timeout(PATIENCE, doomed.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");
-    let beta = tokio::time::timeout(PATIENCE, bystander.wait_running())
+    let beta = runtime::time::timeout(PATIENCE, bystander.wait_running())
         .await
         .expect("beta starts")
         .expect("beta is running");
@@ -476,7 +476,7 @@ async fn an_escalated_child_stops_answering_to_its_ipc_name() {
 
     // One restart is the whole allowance; the second failure has nothing left.
     alpha.stop().await.expect("first stop");
-    alpha = tokio::time::timeout(
+    alpha = runtime::time::timeout(
         PATIENCE,
         doomed.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -485,7 +485,7 @@ async fn an_escalated_child_stops_answering_to_its_ipc_name() {
     .expect("alpha's replacement is running");
     alpha.stop().await.expect("second stop");
 
-    let status = tokio::time::timeout(PATIENCE, doomed.wait_for(|s| s.state().is_terminal()))
+    let status = runtime::time::timeout(PATIENCE, doomed.wait_for(|s| s.state().is_terminal()))
         .await
         .expect("an exhausted child must reach a terminal state")
         .expect("alpha settled");
@@ -518,7 +518,7 @@ async fn an_escalated_child_stops_answering_to_its_ipc_name() {
 /// nothing. The engine-managed sibling is the control: it dies the same way in the
 /// same runtime, so its name disappearing proves the sweep genuinely ran, which is
 /// what makes the legacy child's name surviving attributable to the guard.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -533,7 +533,7 @@ async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
         )
         .await
         .expect("the managed child is accepted");
-    let managed_handle = tokio::time::timeout(PATIENCE, managed.wait_running())
+    let managed_handle = runtime::time::timeout(PATIENCE, managed.wait_running())
         .await
         .expect("the managed child starts")
         .expect("the managed child is running");
@@ -569,7 +569,7 @@ async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
     // order, and both terminations are addressed to the same supervisor.
     legacy_handle.stop().await.expect("stop the legacy child");
     managed_handle.stop().await.expect("stop the managed child");
-    tokio::time::timeout(PATIENCE, managed.wait_for(|s| s.state().is_terminal()))
+    runtime::time::timeout(PATIENCE, managed.wait_for(|s| s.state().is_terminal()))
         .await
         .expect("the managed child must reach a terminal state")
         .expect("the managed child settled");
@@ -596,7 +596,7 @@ async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
 // ============================================================================
 
 /// Unsupervising a child takes its names with it, because it is being stopped.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn unsupervising_a_child_removes_its_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -619,11 +619,11 @@ async fn unsupervising_a_child_removes_its_ipc_names() {
         .await
         .expect("beta is accepted");
 
-    let alpha = tokio::time::timeout(PATIENCE, going.wait_running())
+    let alpha = runtime::time::timeout(PATIENCE, going.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");
-    let beta = tokio::time::timeout(PATIENCE, staying.wait_running())
+    let beta = runtime::time::timeout(PATIENCE, staying.wait_running())
         .await
         .expect("beta starts")
         .expect("beta is running");
@@ -652,7 +652,7 @@ async fn unsupervising_a_child_removes_its_ipc_names() {
 /// consults `message.stopping` at all: `release` retires the slot but leaves the
 /// actor running, so removing its names would strand a healthy actor that is
 /// still perfectly able to answer them.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_released_child_keeps_serving_under_its_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -666,7 +666,7 @@ async fn a_released_child_keeps_serving_under_its_ipc_names() {
         )
         .await
         .expect("alpha is accepted");
-    let alpha = tokio::time::timeout(PATIENCE, released.wait_running())
+    let alpha = runtime::time::timeout(PATIENCE, released.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");
@@ -708,7 +708,7 @@ async fn a_released_child_keeps_serving_under_its_ipc_names() {
 /// which means no slot ever reaches `Down` and `forget_ipc_names` is never
 /// called — so without this sweep the children would be stopped with their names
 /// still pointing at dead mailboxes.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_stopping_supervisor_drops_its_childrens_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
     let parent = runtime.new_actor::<Parent>().start().await;
@@ -722,7 +722,7 @@ async fn a_stopping_supervisor_drops_its_childrens_ipc_names() {
         )
         .await
         .expect("alpha is accepted");
-    let alpha = tokio::time::timeout(PATIENCE, child.wait_running())
+    let alpha = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("alpha starts")
         .expect("alpha is running");

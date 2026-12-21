@@ -19,7 +19,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use acton_ern::Ern;
-use futures::future::join_all;
+use futures_util::future::join_all;
 use tracing::{error, trace};
 
 use crate::actor::{ActorConfig, Idle, ManagedActor};
@@ -654,8 +654,8 @@ impl ActorRuntime {
     /// An `anyhow::Result<()>` indicating whether the shutdown process completed successfully.
     /// Errors during the stopping of individual actors or the broker will be propagated.
     pub async fn shutdown_all(&mut self) -> anyhow::Result<()> {
+        use crate::runtime::time::timeout;
         use std::time::Duration;
-        use tokio::time::timeout as tokio_timeout;
 
         // Phase 0: Drain the broker before anything is told to stop.
         //
@@ -702,7 +702,7 @@ impl ActorRuntime {
             .unwrap_or(u64::MAX);
 
         trace!("Waiting for all actors to finish gracefully...");
-        if tokio_timeout(Duration::from_millis(timeout_ms), join_all(stop_futures))
+        if timeout(Duration::from_millis(timeout_ms), join_all(stop_futures))
             .await
             .is_err()
         {
@@ -714,9 +714,7 @@ impl ActorRuntime {
 
         trace!("Stopping the system broker...");
         // Stop the broker actor, using same system shutdown timeout.
-        if let Ok(res) =
-            tokio_timeout(Duration::from_millis(timeout_ms), self.0.broker.stop()).await
-        {
+        if let Ok(res) = timeout(Duration::from_millis(timeout_ms), self.0.broker.stop()).await {
             res?;
         } else {
             error!(

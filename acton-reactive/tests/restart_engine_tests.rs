@@ -45,8 +45,8 @@ struct HireWorker;
 struct Ping;
 
 type Registrations = (
-    tokio::sync::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
-    tokio::sync::mpsc::UnboundedReceiver<Result<SupervisedChild, SupervisionError>>,
+    runtime::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
+    runtime::mpsc::UnboundedReceiver<Result<SupervisedChild, SupervisionError>>,
 );
 
 /// Restart settings that make a test quick and its arithmetic obvious.
@@ -86,7 +86,7 @@ fn counting_blueprint(
 /// queues its start, and the message loop launches it on its next turn.
 fn supervising_parent(
     runtime: &mut ActorRuntime,
-    registered: tokio::sync::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
+    registered: runtime::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
     blueprint: impl Fn(&mut ManagedActor<Idle, Worker>) + Clone + Send + Sync + 'static,
     limiter: Option<RestartLimiterConfig>,
 ) -> ManagedActor<Idle, Parent> {
@@ -108,12 +108,10 @@ fn supervising_parent(
 /// Hires the one child and hands back the caller's view of it.
 async fn hire(
     parent: &ActorHandle,
-    registrations: &mut tokio::sync::mpsc::UnboundedReceiver<
-        Result<SupervisedChild, SupervisionError>,
-    >,
+    registrations: &mut runtime::mpsc::UnboundedReceiver<Result<SupervisedChild, SupervisionError>>,
 ) -> SupervisedChild {
     parent.send(HireWorker).await;
-    tokio::time::timeout(PATIENCE, registrations.recv())
+    runtime::time::timeout(PATIENCE, registrations.recv())
         .await
         .expect("the supervisor must answer a hire")
         .expect("the channel is open")
@@ -121,7 +119,7 @@ async fn hire(
 }
 
 fn channel() -> Registrations {
-    tokio::sync::mpsc::unbounded_channel()
+    runtime::mpsc::unbounded_channel()
 }
 
 #[acton_test]
@@ -142,7 +140,7 @@ async fn a_permanent_child_that_dies_is_brought_back_by_the_framework() -> anyho
     .await;
 
     let mut child = hire(&parent, &mut registrations).await;
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
     assert_eq!(builds.load(Ordering::SeqCst), 1);
@@ -152,7 +150,7 @@ async fn a_permanent_child_that_dies_is_brought_back_by_the_framework() -> anyho
     // stop a usable stand-in for a crash here.
     first.stop().await?;
 
-    let second = tokio::time::timeout(
+    let second = runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -173,7 +171,7 @@ async fn a_permanent_child_that_dies_is_brought_back_by_the_framework() -> anyho
     assert_eq!(child.status().state(), SupervisionState::Running);
 
     // And the replacement is a real, reachable actor rather than a record.
-    tokio::time::timeout(PATIENCE, second.send(Ping))
+    runtime::time::timeout(PATIENCE, second.send(Ping))
         .await
         .expect("the new incarnation takes messages");
 
@@ -204,7 +202,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_is_backing_off() -> an
     .await;
 
     let mut child = hire(&parent, &mut registrations).await;
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
     first.stop().await?;
@@ -214,7 +212,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_is_backing_off() -> an
     // when the child's task ends, which is before its `ChildTerminated` has
     // been taken off the supervisor's inbox, and `send` only queues. Asserting
     // the state directly here therefore raced the decision and read `Running`.
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         child.wait_for(|s| s.state() == SupervisionState::RestartPending),
     )
@@ -225,7 +223,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_is_backing_off() -> an
     // moment ago, so an answer that arrives inside 500ms is unambiguously
     // during it — which is what makes the assertion below safe rather than
     // lucky.
-    tokio::time::timeout(Duration::from_millis(500), parent.send(Ping))
+    runtime::time::timeout(Duration::from_millis(500), parent.send(Ping))
         .await
         .expect("a supervisor waiting out a backoff must still take messages");
     assert_eq!(
@@ -235,7 +233,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_is_backing_off() -> an
     );
 
     // Then the restart still happens.
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -266,7 +264,7 @@ async fn a_child_that_exhausts_its_allowance_is_escalated_rather_than_left_pendi
 
     let mut child = hire(&parent, &mut registrations).await;
     let mut generation = RestartGeneration::FIRST;
-    let mut handle = tokio::time::timeout(PATIENCE, child.wait_running())
+    let mut handle = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
 
@@ -274,13 +272,13 @@ async fn a_child_that_exhausts_its_allowance_is_escalated_rather_than_left_pendi
     for _ in 0..2 {
         handle.stop().await?;
         generation = generation.next();
-        handle = tokio::time::timeout(PATIENCE, child.wait_generation(generation))
+        handle = runtime::time::timeout(PATIENCE, child.wait_generation(generation))
             .await
             .expect("a restart within the allowance must happen")?;
     }
     handle.stop().await?;
 
-    let status = tokio::time::timeout(PATIENCE, child.wait_for(|s| s.state().is_terminal()))
+    let status = runtime::time::timeout(PATIENCE, child.wait_for(|s| s.state().is_terminal()))
         .await
         .expect("an exhausted child must reach a terminal state, not sit pending")?;
 
@@ -300,7 +298,7 @@ async fn a_child_that_exhausts_its_allowance_is_escalated_rather_than_left_pendi
     );
 
     // And a `wait_running` from here returns rather than waiting forever.
-    let error = tokio::time::timeout(PATIENCE, child.wait_running())
+    let error = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("a terminal state must end the wait")
         .expect_err("the child is not coming back");
@@ -334,12 +332,12 @@ async fn a_child_whose_policy_forbids_a_restart_is_recorded_down() -> anyhow::Re
     let parent = parent.start().await;
 
     let mut child = hire(&parent, &mut registrations).await;
-    let handle = tokio::time::timeout(PATIENCE, child.wait_running())
+    let handle = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
     handle.stop().await?;
 
-    let status = tokio::time::timeout(PATIENCE, child.wait_for(|s| s.state().is_terminal()))
+    let status = runtime::time::timeout(PATIENCE, child.wait_for(|s| s.state().is_terminal()))
         .await
         .expect("a child that will not be restarted must say so")?;
 
@@ -384,13 +382,13 @@ async fn a_user_handler_for_child_terminated_still_runs() -> anyhow::Result<()> 
     let parent = parent.start().await;
 
     let mut child = hire(&parent, &mut registrations).await;
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
     first.stop().await?;
 
     // The engine restarted it...
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         child.wait_generation(RestartGeneration::FIRST.next()),
     )
@@ -438,12 +436,12 @@ async fn a_supervisor_stopping_mid_backoff_settles_the_child_it_will_not_restart
     .await;
 
     let mut child = hire(&parent, &mut registrations).await;
-    let first = tokio::time::timeout(PATIENCE, child.wait_running())
+    let first = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("the first start must land")?;
     first.stop().await?;
 
-    tokio::time::timeout(
+    runtime::time::timeout(
         PATIENCE,
         child.wait_for(|s| s.state() == SupervisionState::RestartPending),
     )
@@ -452,7 +450,7 @@ async fn a_supervisor_stopping_mid_backoff_settles_the_child_it_will_not_restart
 
     parent.stop().await?;
 
-    let error = tokio::time::timeout(PATIENCE, child.wait_running())
+    let error = runtime::time::timeout(PATIENCE, child.wait_running())
         .await
         .expect("a supervisor stopping mid-backoff must end the wait")
         .expect_err("the restart it was waiting for cannot happen now");
@@ -529,7 +527,7 @@ async fn a_child_adopted_through_the_legacy_path_is_never_restarted() -> anyhow:
     // Give the engine every opportunity to do the thing it must not do. The
     // default backoff is 100ms, so this is comfortably longer than a restart
     // would have taken.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    runtime::time::sleep(Duration::from_millis(400)).await;
 
     assert_eq!(
         builds.load(Ordering::SeqCst),
@@ -539,7 +537,7 @@ async fn a_child_adopted_through_the_legacy_path_is_never_restarted() -> anyhow:
 
     // And the supervisor is still healthy rather than stuck on a decision it
     // could not carry out.
-    tokio::time::timeout(PATIENCE, parent.send(Ping))
+    runtime::time::timeout(PATIENCE, parent.send(Ping))
         .await
         .expect("the supervisor is still taking messages");
 

@@ -17,10 +17,10 @@
 use std::fmt::Debug; // Import Debug
 use std::future::Future;
 
+use crate::runtime::task::TaskTracker;
 use acton_ern::Ern;
 use async_trait::async_trait;
 use dashmap::DashMap;
-use tokio_util::task::TaskTracker;
 use tracing::{instrument, trace}; // Removed error, warn as they weren't used in defaults
 
 use crate::common::{ActorHandle, OutboundEnvelope}; // Keep wildcard import if necessary, or specify types
@@ -249,11 +249,9 @@ pub trait ActorHandleInterface: Send + Sync + Debug + Clone + 'static {
 
     /// Sends a message synchronously to a specified recipient actor.
     ///
-    /// **Warning:** This default implementation uses [`OutboundEnvelope::reply`], which internally
-    /// spawns a blocking task and creates a new Tokio runtime. This is generally **discouraged**
-    /// and can lead to performance issues or deadlocks, especially if called from within an
-    /// existing asynchronous context. Prefer using asynchronous methods like [`ActorHandleInterface::send`]
-    /// or [`OutboundEnvelope::send`] where possible.
+    /// [`OutboundEnvelope::reply`] schedules the delivery on Acton. To wait for
+    /// the recipient's inbox to accept it, use [`ActorHandleInterface::send`]
+    /// or [`OutboundEnvelope::send`].
     ///
     /// # Arguments
     ///

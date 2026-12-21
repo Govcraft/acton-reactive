@@ -429,7 +429,7 @@ async fn test_lightweight_handlers() -> anyhow::Result<()> {
             // Good: offload heavy work to async
             Reply::pending(async move {
                 // Simulate heavy computation in a blocking task
-                let _result = tokio::task::spawn_blocking(move || {
+                let _result = runtime::task::spawn_blocking(move || {
                     // Expensive computation would happen here
                     data.len()
                 })

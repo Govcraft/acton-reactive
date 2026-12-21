@@ -264,13 +264,13 @@ mod tests {
 
     impl Error for TestError {}
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_ready() {
         let fut = Reply::ready();
         fut.await; // Should complete immediately
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_pending() {
         let fut = Reply::pending(async {
             // Some async work
@@ -278,7 +278,7 @@ mod tests {
         fut.await;
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_try_ok() {
         let fut: Pin<Box<dyn Future<Output = Result<TestSuccess, TestError>> + Send + Sync>> =
             Reply::try_ok(TestSuccess { value: 42 });
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(result.unwrap().value, 42);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_try_err() {
         let fut: Pin<Box<dyn Future<Output = Result<TestSuccess, TestError>> + Send + Sync>> =
             Reply::try_err(TestError("test error".to_string()));
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(result.unwrap_err().0, "test error");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_try_pending_ok() {
         let fut =
             Reply::try_pending(async { Ok::<TestSuccess, TestError>(TestSuccess { value: 100 }) });
@@ -304,7 +304,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_try_pending_err() {
         let fut = Reply::try_pending(async { Err::<TestSuccess, _>(TestError("failed".into())) });
         let result = fut.await;

@@ -19,7 +19,7 @@
 use acton_reactive::prelude::*;
 
 /// Tests that the default supervision strategy is `OneForOne`.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_default_supervision_strategy() {
     assert_eq!(
         SupervisionStrategy::default(),
@@ -28,7 +28,7 @@ async fn test_default_supervision_strategy() {
 }
 
 /// Tests supervision strategy decision logic for `OneForOne`.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_one_for_one_restarts_single_child() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -41,7 +41,7 @@ async fn test_one_for_one_restarts_single_child() {
 }
 
 /// Tests supervision strategy decision logic for `OneForAll`.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_one_for_all_restarts_all_children() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -54,7 +54,7 @@ async fn test_one_for_all_restarts_all_children() {
 }
 
 /// Tests supervision strategy decision logic for `RestForOne`.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_rest_for_one_restarts_from_index() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -67,7 +67,7 @@ async fn test_rest_for_one_restarts_from_index() {
 }
 
 /// Tests that temporary policy prevents restart regardless of strategy.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_temporary_policy_prevents_restart_for_all_strategies() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -90,7 +90,7 @@ async fn test_temporary_policy_prevents_restart_for_all_strategies() {
 }
 
 /// Tests that transient policy respects normal termination.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_transient_policy_no_restart_on_normal() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -103,7 +103,7 @@ async fn test_transient_policy_no_restart_on_normal() {
 }
 
 /// Tests that transient policy restarts on panic.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_transient_policy_restarts_on_panic() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -116,7 +116,7 @@ async fn test_transient_policy_restarts_on_panic() {
 }
 
 /// Tests that parent shutdown never triggers restart.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_parent_shutdown_never_restarts() {
     let notification = ChildTerminated::new(
         Ern::with_root("child").unwrap(),
@@ -139,7 +139,7 @@ async fn test_parent_shutdown_never_restarts() {
 }
 
 /// Tests `requires_group_restart` for different strategies.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_requires_group_restart() {
     assert!(
         !SupervisionStrategy::OneForOne.requires_group_restart(),
@@ -160,7 +160,7 @@ async fn test_requires_group_restart() {
 /// `with_supervision_strategy` is deprecated (it records intent only and has no
 /// runtime effect; see <https://github.com/govcraft/acton-reactive/issues/7>),
 /// but it must keep compiling and running for existing callers.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 #[allow(deprecated)] // Intentionally exercises the deprecated builder method
 async fn test_actor_config_with_supervision_strategy() -> anyhow::Result<()> {
     // Test that the builder method works (we can't check the value since it's pub(crate),

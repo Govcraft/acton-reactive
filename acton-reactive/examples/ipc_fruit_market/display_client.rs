@@ -39,11 +39,13 @@ use acton_reactive::ipc::protocol::{
     read_frame, write_frame, Format, MAX_FRAME_SIZE, MSG_TYPE_PUSH, MSG_TYPE_RESPONSE,
     MSG_TYPE_SUBSCRIBE,
 };
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{
     socket_exists, socket_is_alive, IpcConfig, IpcPushNotification, IpcSubscribeRequest,
     IpcSubscriptionResponse,
 };
 use acton_reactive::prelude::acton_main;
+use acton_reactive::runtime::time::timeout;
 use ansi_term::Color::RGB;
 use crossterm::{
     cursor, execute, queue,
@@ -51,8 +53,6 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
 };
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
-use tokio::time::timeout;
 
 /// Default server name to connect to.
 const DEFAULT_SERVER: &str = "ipc_fruit_market_server";
@@ -208,7 +208,7 @@ fn resolve_socket_path() -> PathBuf {
 
 /// Sends a subscribe request.
 async fn send_subscribe(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     message_types: Vec<String>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request = IpcSubscribeRequest::new(message_types);
@@ -508,7 +508,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Connect to the socket
     let stream = UnixStream::connect(&socket_path).await?;
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Subscribe to all relevant message types
     let message_types = vec![

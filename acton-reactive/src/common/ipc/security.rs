@@ -10,7 +10,7 @@ use std::panic::RefUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tokio_util::sync::CancellationToken;
+use acton_executor::runtime::sync::CancellationToken;
 
 use super::subscription_manager::{ConnectionId, PeerCredentials};
 use super::types::{IpcEnvelope, IpcPushNotification};
@@ -278,8 +278,8 @@ mod tests {
     use super::*;
     use crate::message::MessageContext;
     use crate::prelude::*;
+    use acton_executor::runtime::{mpsc, time};
     use std::time::Duration;
-    use tokio::sync::mpsc;
 
     #[derive(Clone, Debug)]
     struct Probe<const KIND: usize>(mpsc::UnboundedSender<(usize, Option<String>)>);
@@ -328,7 +328,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn admission_can_reject_missing_kernel_credentials() {
         let denied = CredentialsRequired
             .admit(IpcConnectionInfo::new(1, None))
@@ -360,7 +360,7 @@ mod tests {
         assert!(cloned.is_revoked());
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn every_handler_family_and_error_handler_receive_only_the_bound_identity() {
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = runtime.new_actor::<Recorder>();
@@ -398,7 +398,7 @@ mod tests {
         let mut observations = Vec::new();
         for _ in 0..24 {
             observations.push(
-                tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                time::timeout(Duration::from_secs(5), receiver.recv())
                     .await
                     .unwrap()
                     .unwrap(),
@@ -441,7 +441,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn wrapped_terminate_preserves_framework_lifecycle_behavior() {
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = runtime.new_actor::<Recorder>();
@@ -458,7 +458,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            time::timeout(Duration::from_secs(5), receiver.recv())
                 .await
                 .unwrap(),
             Some(())
@@ -468,29 +468,29 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct Hold {
-        entered: Arc<tokio::sync::Notify>,
-        release: Arc<tokio::sync::Notify>,
+        entered: CancellationToken,
+        release: CancellationToken,
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test]
     async fn queued_revoked_messages_are_skipped_before_handler_dispatch() {
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = runtime.new_actor::<Recorder>();
         actor.mutate_on::<Hold>(|_, context| {
             let hold = context.message().clone();
             Reply::pending(async move {
-                hold.entered.notify_one();
-                hold.release.notified().await;
+                hold.entered.cancel();
+                hold.release.cancelled().await;
             })
         });
         actor.mutate_on_sync::<Probe<0>>(|_, context| record(context, false));
         let handle = actor.start().await;
         let hold = Hold {
-            entered: Arc::default(),
-            release: Arc::default(),
+            entered: CancellationToken::new(),
+            release: CancellationToken::new(),
         };
         handle.send(hold.clone()).await;
-        tokio::time::timeout(Duration::from_secs(5), hold.entered.notified())
+        time::timeout(Duration::from_secs(5), hold.entered.cancelled())
             .await
             .unwrap();
         let context = session(1, "revoked");
@@ -503,9 +503,9 @@ mod tests {
             .unwrap();
         context.cancellation_token().cancel();
         handle.send(Probe::<0>(sender)).await;
-        hold.release.notify_one();
+        hold.release.cancel();
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            time::timeout(Duration::from_secs(5), receiver.recv())
                 .await
                 .unwrap(),
             Some((0, None))

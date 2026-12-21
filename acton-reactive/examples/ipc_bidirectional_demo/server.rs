@@ -50,6 +50,9 @@
 //!
 //! See the README.md in this directory for more details.
 
+#[path = "../support/interrupt.rs"]
+mod interrupt;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -297,7 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("🚀 IPC listener started");
 
     // Verify socket is ready
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     if socket_exists(&socket_path) {
         println!("📡 Socket ready: {}", socket_path.display());
     }
@@ -313,7 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     // Wait for Ctrl+C
-    tokio::signal::ctrl_c().await?;
+    interrupt::ctrl_c().await?;
 
     println!();
     println!("Shutting down...");
@@ -322,7 +325,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener_handle.stop();
 
     // Brief delay for cleanup
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;

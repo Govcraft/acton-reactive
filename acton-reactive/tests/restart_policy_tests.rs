@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use acton_reactive::prelude::*;
-use tokio::time::Duration;
+use runtime::time::Duration;
 
 /// A message for normal operations.
 #[acton_message]
@@ -40,7 +40,7 @@ struct SupervisorActor {
 }
 
 /// Tests that the restart policy unit logic works correctly.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_restart_policy_decision_logic() {
     // Permanent restarts on everything except parent shutdown
     assert!(RestartPolicy::Permanent.should_restart(&TerminationReason::Normal));
@@ -62,7 +62,7 @@ async fn test_restart_policy_decision_logic() {
 }
 
 /// Tests that a parent receives `ChildTerminated` message when a child stops.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_parent_receives_child_terminated_notification() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -106,13 +106,13 @@ async fn test_parent_receives_child_terminated_notification() -> anyhow::Result<
 
     // Send a message to ensure child is running
     child_handle.send(Ping).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // Stop the child gracefully
     child_handle.stop().await?;
 
     // Wait for the notification to be processed
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Parent should have received the ChildTerminated notification
     assert_eq!(
@@ -134,7 +134,7 @@ async fn test_parent_receives_child_terminated_notification() -> anyhow::Result<
 }
 
 /// Tests that a child with Transient policy and normal shutdown does NOT trigger restart.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_transient_policy_normal_shutdown_no_restart() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -171,7 +171,7 @@ async fn test_transient_policy_normal_shutdown_no_restart() -> anyhow::Result<()
     child_handle.stop().await?;
 
     // Wait for notification
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Transient policy should NOT restart on Normal termination
     assert!(
@@ -185,7 +185,7 @@ async fn test_transient_policy_normal_shutdown_no_restart() -> anyhow::Result<()
 }
 
 /// Tests that a child with Temporary policy never triggers restart.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_temporary_policy_never_restarts() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
 
@@ -222,7 +222,7 @@ async fn test_temporary_policy_never_restarts() -> anyhow::Result<()> {
     child_handle.stop().await?;
 
     // Wait for notification
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Temporary policy should NEVER restart
     assert!(

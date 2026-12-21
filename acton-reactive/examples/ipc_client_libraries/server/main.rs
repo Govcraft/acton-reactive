@@ -44,6 +44,9 @@
 //! pnpm install && pnpm run example
 //! ```
 
+#[path = "../../support/interrupt.rs"]
+mod interrupt;
+
 use std::time::Duration;
 
 use acton_macro::{acton_actor, acton_message};
@@ -259,7 +262,7 @@ async fn create_search_actor(runtime: &mut ActorRuntime) -> ActorHandle {
                 reply_envelope.send(result).await;
 
                 // Small delay to demonstrate streaming
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                runtime::time::sleep(Duration::from_millis(100)).await;
             }
 
             println!("  [Search] Stream complete");
@@ -352,8 +355,8 @@ async fn create_price_publisher(runtime: &mut ActorRuntime) -> ActorHandle {
 
 /// Spawns a task that periodically triggers price publication.
 fn spawn_price_ticker(publisher: ActorHandle) {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
+    runtime::spawn(async move {
+        let mut interval = runtime::time::interval(Duration::from_secs(5));
 
         loop {
             interval.tick().await;
@@ -448,7 +451,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("🚀 IPC listener started");
 
     // Verify socket is ready
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     if socket_exists(&socket_path) {
         println!("📡 Socket ready: {}", socket_path.display());
     }
@@ -476,7 +479,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     // Wait for Ctrl+C
-    tokio::signal::ctrl_c().await?;
+    interrupt::ctrl_c().await?;
 
     println!();
     println!("Shutting down...");
@@ -485,7 +488,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener_handle.stop();
 
     // Brief delay for cleanup
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;

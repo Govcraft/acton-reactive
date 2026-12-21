@@ -44,10 +44,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use acton_reactive::ipc::protocol::{read_response, write_envelope, MAX_FRAME_SIZE};
+use acton_reactive::ipc::transport::UnixStream;
 use acton_reactive::ipc::{socket_exists, socket_is_alive, IpcConfig, IpcEnvelope, IpcResponse};
 use acton_reactive::prelude::acton_main;
-use tokio::net::UnixStream;
-use tokio::time::timeout;
+use acton_reactive::runtime::time::timeout;
 
 /// Default server name to connect to.
 const DEFAULT_SERVER: &str = "ipc_bidirectional_server";
@@ -80,8 +80,8 @@ fn resolve_socket_path() -> PathBuf {
 
 /// Sends a request and waits for a response.
 async fn send_request(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
     target: &str,
     message_type: &str,
     payload: serde_json::Value,
@@ -132,8 +132,8 @@ fn display_response(response: &IpcResponse) {
 
 /// Demonstrates calculator operations with request-response.
 async fn demo_calculator(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n╔══════════════════════════════════════════════════════════════╗");
     println!("║                    Calculator Service Demo                    ║");
@@ -187,8 +187,8 @@ async fn demo_calculator(
 
 /// Demonstrates key-value store operations with request-response.
 async fn demo_kv_store(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n╔══════════════════════════════════════════════════════════════╗");
     println!("║                   Key-Value Store Demo                        ║");
@@ -272,8 +272,8 @@ async fn demo_kv_store(
 
 /// Demonstrates error handling scenarios.
 async fn demo_error_handling(
-    reader: &mut tokio::net::unix::OwnedReadHalf,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut acton_reactive::ipc::transport::OwnedReadHalf,
+    writer: &mut acton_reactive::ipc::transport::OwnedWriteHalf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n╔══════════════════════════════════════════════════════════════╗");
     println!("║                  Error Handling Demo                          ║");
@@ -328,7 +328,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(&socket_path).await?;
     println!("✅ Connected successfully!");
 
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = acton_reactive::ipc::transport::split(stream);
 
     // Run demonstrations
     demo_calculator(&mut reader, &mut writer).await?;

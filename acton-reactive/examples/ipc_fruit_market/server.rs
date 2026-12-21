@@ -48,6 +48,9 @@
 //! cargo run --example ipc_fruit_market_server --features ipc
 //! ```
 
+#[path = "../support/interrupt.rs"]
+mod interrupt;
+
 use std::time::Duration;
 
 use acton_reactive::ipc::{socket_exists, IpcConfig};
@@ -167,7 +170,7 @@ async fn create_price_service(runtime: &mut ActorRuntime) -> ActorHandle {
                 .await;
 
             // Simulate price lookup delay
-            tokio::time::sleep(Duration::from_millis(PRICE_LOOKUP_DELAY_MS)).await;
+            runtime::time::sleep(Duration::from_millis(PRICE_LOOKUP_DELAY_MS)).await;
 
             // Generate random price
             let unit_price = rand::rng().random_range(PRICE_MIN..=PRICE_MAX);
@@ -259,7 +262,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("IPC listener started");
 
     // Verify socket is ready
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
     if socket_exists(&socket_path) {
         println!("Socket ready: {}", socket_path.display());
     }
@@ -280,7 +283,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     // Wait for Ctrl+C
-    tokio::signal::ctrl_c().await?;
+    interrupt::ctrl_c().await?;
 
     println!();
     println!("Shutting down...");
@@ -289,7 +292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener_handle.stop();
 
     // Brief delay for cleanup
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;

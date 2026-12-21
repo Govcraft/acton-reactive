@@ -211,7 +211,7 @@ impl RestartLimiter {
     /// Record a restart attempt and return the backoff duration to wait.
     ///
     /// This should be called after `can_restart()` returns `Ok(())`.
-    /// The caller should `tokio::time::sleep(backoff).await` before
+    /// The caller should `crate::runtime::time::sleep(backoff).await` before
     /// spawning the new actor.
     ///
     /// # Returns

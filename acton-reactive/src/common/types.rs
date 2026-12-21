@@ -28,7 +28,7 @@ use std::sync::atomic::AtomicBool;
 
 use std::collections::HashMap;
 
-use tokio::sync::mpsc::Sender;
+use crate::runtime::mpsc::Sender;
 
 use crate::actor::{ManagedActor, Started};
 use crate::common::ActorHandle;

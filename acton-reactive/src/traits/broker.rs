@@ -48,12 +48,9 @@ pub trait Broadcaster: Clone + Debug + Default + Send + Sync + 'static {
 
     /// Synchronously sends a message to the broker for broadcasting.
     ///
-    /// **Warning:** This default implementation relies on
-    /// [`OutboundEnvelope::reply`](crate::message::OutboundEnvelope::reply),
-    /// which internally spawns a blocking task and creates a new Tokio runtime.
-    /// This is generally **discouraged** and can lead to performance issues or deadlocks,
-    /// especially if called from within an existing asynchronous context. Prefer using
-    /// the asynchronous [`Broadcaster::broadcast`](Self::broadcast) method where possible.
+    /// [`OutboundEnvelope::reply`](crate::message::OutboundEnvelope::reply)
+    /// schedules the delivery on Acton. To wait until the broker accepts the
+    /// request, use [`Self::broadcast`].
     ///
     /// This method requires the implementing type (`Self`) to also implement
     /// [`ActorHandleInterface`] to use its `create_envelope` method.

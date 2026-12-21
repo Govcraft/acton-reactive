@@ -206,7 +206,7 @@ async fn test_try_act_on_handlers_remain_concurrent() -> anyhow::Result<()> {
         .try_act_on::<SlowQuery, (), TestErr>(|_actor, msg_ctx| {
             let should_fail = msg_ctx.message().should_fail;
             Box::pin(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                runtime::time::sleep(std::time::Duration::from_millis(300)).await;
                 if should_fail {
                     Err(TestErr)
                 } else {

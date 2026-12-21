@@ -19,7 +19,7 @@
 //! [`send_at`](crate::common::ActorHandle::send_at), and
 //! [`send_every`](crate::common::ActorHandle::send_every).
 //!
-//! # Why this is not `tokio::spawn` plus `sleep`
+//! # Why this is not `crate::runtime::spawn` plus `sleep`
 //!
 //! Because that is a task nobody owns. It does not take part in shutdown, it
 //! cannot be cancelled, a panic inside it is invisible, and the only way to
@@ -46,7 +46,7 @@
 //! timer parked on it would keep it non-empty and `stop()` would block for the
 //! whole delay — forever, for a repeating schedule. The supervision engine
 //! learned this with restart backoffs and its timer uses a bare
-//! `tokio::spawn` for the same reason.
+//! `crate::runtime::spawn` for the same reason.
 //!
 //! **Not `ActorHandle`'s cancellation token.** That field is an independent
 //! token created per handle, parented to nothing, and cancelled nowhere in the
@@ -64,12 +64,13 @@
 //!
 //! [`ActorHandle::stop`]: crate::traits::ActorHandleInterface::stop
 
+use futures_util::FutureExt;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
+use crate::runtime::sync::watch;
+use crate::runtime::sync::CancellationToken;
 use tracing::trace;
 
 use crate::common::clock::{Clock, Timer};
@@ -534,10 +535,10 @@ pub struct Schedule {
 
 /// Arms `schedule` and returns the handle that observes and cancels it.
 ///
-/// The timer runs on a bare `tokio::spawn`, deliberately; see the module
+/// The timer runs on the owning scheduler independently of the actor, see the module
 /// documentation for why neither the actor's task tracker nor its cancellation
 /// token is the right thing to hang it on.
-pub fn arm(schedule: Schedule) -> ScheduledSend {
+pub fn arm(executor: &crate::runtime::Handle, schedule: Schedule) -> ScheduledSend {
     let cancel = CancellationToken::new();
     let first = schedule.plan.first_deadline();
 
@@ -560,7 +561,7 @@ pub fn arm(schedule: Schedule) -> ScheduledSend {
         progress: observer,
     };
 
-    tokio::spawn(run(schedule, armed, cancel, progress));
+    executor.spawn(run(schedule, armed, cancel, progress));
 
     handle
 }
@@ -590,10 +591,10 @@ async fn run(
     let mut timer = armed;
 
     loop {
-        let outcome = tokio::select! {
-            () = cancel.cancelled() => Some(ScheduledSendOutcome::Cancelled),
-            () = outbox.closed() => Some(ScheduledSendOutcome::Abandoned),
-            () = &mut timer => {
+        let outcome = futures_util::select_biased! {
+            () = cancel.cancelled().fuse() => Some(ScheduledSendOutcome::Cancelled),
+            () = outbox.closed().fuse() => Some(ScheduledSendOutcome::Abandoned),
+            () = (&mut timer).fuse() => {
                 match deliver(&envelope, message.as_ref()).await {
                     Ok(()) => None,
                     Err(detail) => Some(ScheduledSendOutcome::Undeliverable { detail }),

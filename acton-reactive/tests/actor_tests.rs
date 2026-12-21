@@ -127,7 +127,7 @@ async fn test_async_reactor() -> anyhow::Result<()> {
     // then execute its `after_stop` handler before fully terminating.
     // The `.await` ensures we wait for the shutdown to complete.
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    runtime::time::sleep(Duration::from_secs(1)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -201,7 +201,7 @@ async fn test_lifecycle_handlers() -> anyhow::Result<()> {
     // Start the messenger actor.
     let _messenger_handle = messenger_actor_builder.start().await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
     // Stop both actors.
     runtime.shutdown_all().await?;
 
@@ -305,7 +305,7 @@ async fn test_child_actor() -> anyhow::Result<()> {
     // The parent waits for the child to stop before it fully stops itself.
     trace!("Stopping parent actor (which should stop the child)");
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
     runtime.shutdown_all().await?;
 
     Ok(())
@@ -360,7 +360,7 @@ async fn test_find_child_actor() -> anyhow::Result<()> {
         "Couldn't find child with id {child_id}"
     );
     let _child_handle = found_child_handle.unwrap(); // We just need to confirm it was found.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Stop the parent actor (and implicitly the child).
     runtime.shutdown_all().await?;
@@ -452,7 +452,7 @@ async fn test_actor_mutation() -> anyhow::Result<()> {
     // Send the initial jokes to trigger the handlers.
     comedian_handle.send(FunnyJoke::ChickenCrossesRoad).await;
     comedian_handle.send(FunnyJoke::Pun).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Stop the actor and wait for shutdown completion.
     runtime.shutdown_all().await?;
@@ -577,7 +577,7 @@ async fn test_child_count_in_reactor() -> anyhow::Result<()> {
     parent_handle
         .send(FunnyJokeFor::ChickenCrossesRoad(child_id))
         .await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     // Stop the parent actor (which will also stop the supervised child).
     runtime.shutdown_all().await?;

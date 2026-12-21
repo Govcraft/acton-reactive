@@ -16,9 +16,9 @@
 
 use std::sync::Arc;
 
+use crate::runtime::sync::CancellationToken;
 use acton_ern::Ern;
 use dashmap::DashMap;
-use tokio_util::sync::CancellationToken;
 
 use crate::common::{ActonConfig, ActorHandle, BrokerRef};
 
@@ -33,6 +33,9 @@ use parking_lot::RwLock;
 /// including the message broker, actor registry, and configuration.
 #[derive(Debug, Clone)]
 pub struct ActonInner {
+    /// Scheduler selected when the app launched. Placeholders have no owner.
+    pub(crate) executor: Option<crate::runtime::Handle>,
+
     /// Handle to the central message broker actor.
     pub(crate) broker: BrokerRef,
 
@@ -75,6 +78,7 @@ pub struct ActonInner {
 impl Default for ActonInner {
     fn default() -> Self {
         Self {
+            executor: None,
             broker: ActorHandle::default(),
             roots: Arc::new(DashMap::default()),
             cancellation_token: CancellationToken::new(),

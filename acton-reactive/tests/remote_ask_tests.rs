@@ -32,7 +32,7 @@ use std::time::Duration;
 use acton_reactive::ipc::{IpcClient, IpcConfig, IpcListenerHandle};
 use acton_reactive::prelude::*;
 use acton_test::prelude::*;
-use tokio_util::sync::CancellationToken;
+use runtime::sync::CancellationToken;
 
 /// A deadline short enough to keep the timeout test quick, long enough that a machine
 /// under load does not trip it by accident.
@@ -320,10 +320,10 @@ async fn an_unregistered_reply_type_surfaces_as_an_unexpected_reply() -> anyhow:
 async fn a_peer_that_never_answers_is_ended_by_the_callers_own_deadline() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let socket_path = dir.path().join("silent.sock");
-    let listener = tokio::net::UnixListener::bind(&socket_path)?;
+    let listener = acton_reactive::ipc::transport::UnixListener::bind(&socket_path)?;
 
     // Accepts and then holds the connection open, reading nothing and writing nothing.
-    let accepted = tokio::spawn(async move {
+    let accepted = runtime::spawn(async move {
         let (stream, _addr) = listener.accept().await.expect("peer should accept");
         std::future::pending::<()>().await;
         drop(stream);

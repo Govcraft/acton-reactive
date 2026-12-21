@@ -25,7 +25,7 @@ use std::fmt;
 
 use acton_ern::Ern;
 
-use tokio::sync::watch;
+use crate::runtime::sync::watch;
 
 use super::{RestartGeneration, SupervisionError};
 use crate::common::ActorHandle;
@@ -449,7 +449,7 @@ mod tests {
     }
 
     fn running(child: &Ern, generation: RestartGeneration) -> SupervisionStatus {
-        let (outbox, _inbox) = tokio::sync::mpsc::channel(8);
+        let (outbox, _inbox) = crate::runtime::mpsc::channel(8);
         SupervisionStatus::new(
             child.clone(),
             Some(ActorHandle::new(child.clone(), outbox)),
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(reference.status().state(), SupervisionState::Running);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn waiting_for_a_state_already_reached_resolves_immediately() {
         // wait_for checks the current value before waiting, so a caller that
         // asks after the fact does not hang for a change that never comes.
@@ -500,18 +500,18 @@ mod tests {
         assert_eq!(handle.id(), child);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn waiting_resolves_when_the_supervisor_publishes() {
         let child = child();
         let (mut reference, sender) = supervised(&child);
 
         let publisher = {
             let child = child.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            crate::runtime::spawn(async move {
+                crate::runtime::time::sleep(std::time::Duration::from_millis(10)).await;
                 sender.send_replace(running(&child, RestartGeneration::FIRST));
                 // Hold the sender until the waiter has seen the value.
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                crate::runtime::time::sleep(std::time::Duration::from_millis(50)).await;
             })
         };
 
@@ -523,7 +523,7 @@ mod tests {
         publisher.await.expect("publisher task completes");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn waiting_for_a_later_generation_ignores_earlier_ones() {
         let child = child();
         let (mut reference, sender) = supervised(&child);
@@ -532,14 +532,14 @@ mod tests {
         let target = RestartGeneration::FIRST.next();
         let publisher = {
             let child = child.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            crate::runtime::spawn(async move {
+                crate::runtime::time::sleep(std::time::Duration::from_millis(10)).await;
                 sender.send_replace(running(&child, target));
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                crate::runtime::time::sleep(std::time::Duration::from_millis(50)).await;
             })
         };
 
-        let handle = tokio::time::timeout(
+        let handle = crate::runtime::time::timeout(
             std::time::Duration::from_secs(5),
             reference.wait_generation(target),
         )
@@ -551,7 +551,7 @@ mod tests {
         publisher.await.expect("publisher task completes");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_start_that_failed_ends_the_wait_with_the_reason_it_failed() {
         // **Fails by hanging** if the wait only looks for Running. A child whose
         // start failed never reaches it, and the supervisor is still alive, so
@@ -573,16 +573,18 @@ mod tests {
             .with_failure(reason.clone()),
         );
 
-        let error =
-            tokio::time::timeout(std::time::Duration::from_secs(5), reference.wait_running())
-                .await
-                .expect("a terminal state must end the wait")
-                .expect_err("the child never came up");
+        let error = crate::runtime::time::timeout(
+            std::time::Duration::from_secs(5),
+            reference.wait_running(),
+        )
+        .await
+        .expect("a terminal state must end the wait")
+        .expect_err("the child never came up");
 
         assert_eq!(error, reason);
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_terminal_state_with_no_reason_still_ends_the_wait() {
         let child = child();
         let (mut reference, sender) = supervised(&child);
@@ -594,7 +596,7 @@ mod tests {
             0,
         ));
 
-        let error = tokio::time::timeout(
+        let error = crate::runtime::time::timeout(
             std::time::Duration::from_secs(5),
             reference.wait_generation(RestartGeneration::FIRST),
         )
@@ -611,7 +613,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_restart_in_progress_is_not_a_reason_to_stop_waiting() {
         // Only terminal states end the wait. RestartPending and Restarting both
         // lead back to Running, so a caller must wait through them.
@@ -627,24 +629,26 @@ mod tests {
 
         let publisher = {
             let child = child.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            crate::runtime::spawn(async move {
+                crate::runtime::time::sleep(std::time::Duration::from_millis(10)).await;
                 sender.send_replace(running(&child, RestartGeneration::FIRST));
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                crate::runtime::time::sleep(std::time::Duration::from_millis(50)).await;
             })
         };
 
-        let handle =
-            tokio::time::timeout(std::time::Duration::from_secs(5), reference.wait_running())
-                .await
-                .expect("the wait must not hang")
-                .expect("the child came back");
+        let handle = crate::runtime::time::timeout(
+            std::time::Duration::from_secs(5),
+            reference.wait_running(),
+        )
+        .await
+        .expect("the wait must not hang")
+        .expect("the child came back");
 
         assert_eq!(handle.id(), child);
         publisher.await.expect("publisher task completes");
     }
 
-    #[tokio::test]
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_supervisor_that_goes_away_stops_the_wait() {
         // Dropping every sender is how a caller learns the supervisor's task
         // ended, rather than waiting forever for a status that cannot come.
@@ -652,11 +656,13 @@ mod tests {
         let (mut reference, sender) = supervised(&child);
         drop(sender);
 
-        let error =
-            tokio::time::timeout(std::time::Duration::from_secs(5), reference.wait_running())
-                .await
-                .expect("the wait must not hang once the channel closes")
-                .expect_err("the supervisor is gone");
+        let error = crate::runtime::time::timeout(
+            std::time::Duration::from_secs(5),
+            reference.wait_running(),
+        )
+        .await
+        .expect("the wait must not hang once the channel closes")
+        .expect_err("the supervisor is gone");
 
         assert!(matches!(error, SupervisionError::SupervisorStopped { .. }));
     }

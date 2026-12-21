@@ -99,7 +99,7 @@ async fn await_reason(seen: &Captured, child: &Ern) -> TerminationReason {
         if let Some(reason) = found {
             return reason;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        runtime::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("no ChildTerminated notification ever arrived for {child}");
 }
@@ -118,7 +118,7 @@ async fn a_child_stopped_by_its_parents_shutdown_reports_parent_shutdown() -> an
     let worker_handle = supervisor.supervise(worker).await?;
 
     // Let the registration reach the supervisor's task.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     supervisor.stop().await?;
 
@@ -149,7 +149,7 @@ async fn a_child_stopped_directly_still_reports_normal() -> anyhow::Result<()> {
     let worker = worker_reporting_to(&mut runtime, &observer, "directly-stopped-worker")?;
     let worker_handle = supervisor.supervise(worker).await?;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     // The supervisor stays up: this is a user stopping one child, which a
     // `Permanent` policy legitimately restarts from.
@@ -186,7 +186,7 @@ async fn a_cascade_marks_every_generation_as_parent_shutdown() -> anyhow::Result
     let leaf_handle = middle_handle.supervise(leaf).await?;
 
     // Let both registrations reach their supervisors' tasks.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    runtime::time::sleep(Duration::from_millis(100)).await;
 
     supervisor.stop().await?;
 
@@ -222,7 +222,7 @@ async fn a_permanent_child_is_not_restarted_after_a_parent_shutdown() -> anyhow:
     let worker = worker_reporting_to(&mut runtime, &observer, "permanent-worker")?;
     let worker_handle = supervisor.supervise(worker).await?;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    runtime::time::sleep(Duration::from_millis(50)).await;
 
     supervisor.stop().await?;
 

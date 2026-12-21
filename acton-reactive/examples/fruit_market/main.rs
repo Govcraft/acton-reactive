@@ -23,8 +23,8 @@ use crossterm::{
     execute, queue,
     terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType},
 };
-use futures::StreamExt; // Required for reader.next().await
-use tokio::sync::oneshot;
+use futures_channel::oneshot;
+use futures_util::StreamExt; // Required for reader.next().await
 use tracing::{error, info, Level};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{fmt::format::FmtSpan, EnvFilter, FmtSubscriber};
@@ -115,9 +115,9 @@ async fn main() -> Result<()> {
     //    The input handling task will send a signal on this channel when 'q' or Ctrl+C is pressed.
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
-    // 4. Spawn a separate Tokio task to handle user input events asynchronously.
+    // 4. Spawn a separate Acton task to handle user input events asynchronously.
     //    This prevents blocking the main thread while waiting for input.
-    tokio::spawn(async move {
+    runtime::spawn(async move {
         // Create a stream for reading terminal events.
         let mut reader = event::EventStream::new();
         // Loop reading terminal events.

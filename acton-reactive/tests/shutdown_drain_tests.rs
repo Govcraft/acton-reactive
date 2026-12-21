@@ -70,7 +70,7 @@ struct ChainLink;
 /// `run_message_loop` (`started.rs`), which is what v7.0.0 through v8.2.0 did.
 /// `handled` is then 0, because the actor stops at the signal and never reaches
 /// the message behind it.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_message_enqueued_behind_the_stop_signal_is_still_drained() {
     let mut runtime = ActonApp::launch_async().await;
     let mut builder = runtime.new_actor::<Counter>();
@@ -86,7 +86,7 @@ async fn a_message_enqueued_behind_the_stop_signal_is_still_drained() {
                 // loop. `shutdown_all` is concurrently enqueuing the stop
                 // signal, which therefore lands first, and the `ChainLink`
                 // below lands behind it.
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                runtime::time::sleep(Duration::from_millis(250)).await;
                 self_handle.send(ChainLink).await;
             })
         })
@@ -99,7 +99,7 @@ async fn a_message_enqueued_behind_the_stop_signal_is_still_drained() {
     let handle = builder.start().await;
     handle.send(StartChain).await;
 
-    tokio::time::timeout(PATIENCE, runtime.shutdown_all())
+    runtime::time::timeout(PATIENCE, runtime.shutdown_all())
         .await
         .expect("shutdown_all must terminate, not drain forever")
         .expect("shutdown_all should succeed");
@@ -123,7 +123,7 @@ async fn a_message_enqueued_behind_the_stop_signal_is_still_drained() {
 /// stop-signal arm of `run_message_loop`. The late message is then accepted and
 /// `handled` becomes 4 - and the drain simultaneously loses its termination
 /// guarantee, which is the trade this assertion documents.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn sends_after_an_actor_has_stopped_are_not_delivered() {
     let mut runtime = ActonApp::launch_async().await;
     let mut builder = runtime.new_actor::<Counter>();
@@ -146,7 +146,7 @@ async fn sends_after_an_actor_has_stopped_are_not_delivered() {
 
     // Returns only once the actor's task has finished, so the inbox is closed
     // and the drain is complete. Nothing after this point is racing anything.
-    tokio::time::timeout(PATIENCE, handle.stop())
+    runtime::time::timeout(PATIENCE, handle.stop())
         .await
         .expect("stop must terminate")
         .expect("stop should succeed");
@@ -160,7 +160,7 @@ async fn sends_after_an_actor_has_stopped_are_not_delivered() {
     // The actor is gone; this send has nowhere to land.
     handle.send(Tick).await;
 
-    tokio::time::timeout(PATIENCE, runtime.shutdown_all())
+    runtime::time::timeout(PATIENCE, runtime.shutdown_all())
         .await
         .expect("shutdown_all must terminate")
         .expect("shutdown_all should succeed");
@@ -177,7 +177,7 @@ async fn sends_after_an_actor_has_stopped_are_not_delivered() {
 /// The bound is not a deadline: it is that a closed inbox rejects the sends,
 /// so the backlog can only shrink. Without that, this test hangs and the
 /// `PATIENCE` timeout fails it rather than letting it run forever.
-#[tokio::test]
+#[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn draining_terminates_when_handlers_keep_sending() {
     let mut runtime = ActonApp::launch_async().await;
     let mut builder = runtime.new_actor::<Counter>();
@@ -196,7 +196,7 @@ async fn draining_terminates_when_handlers_keep_sending() {
         handle.send(Tick).await;
     }
 
-    tokio::time::timeout(PATIENCE, runtime.shutdown_all())
+    runtime::time::timeout(PATIENCE, runtime.shutdown_all())
         .await
         .expect("a drain whose handlers keep sending must still terminate")
         .expect("shutdown_all should succeed");
