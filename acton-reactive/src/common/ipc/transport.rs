@@ -1,7 +1,8 @@
 //! Runtime-independent Unix sockets for the IPC protocol.
 //!
-//! A stream implements the futures I/O traits directly. Use [`split`] when
-//! separate tasks need to read and write the same connection.
+//! A stream implements the futures I/O traits directly. Use
+//! [`split`](crate::ipc::transport::split) when separate tasks need to
+//! read and write the same connection.
 
 use std::io;
 use std::net::Shutdown;
