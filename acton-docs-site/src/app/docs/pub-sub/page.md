@@ -2,7 +2,7 @@
 title: Pub/Sub Broadcasting
 nextjs:
   metadata:
-    title: Pub/Sub Broadcasting - acton-reactive
+    title: Pub/Sub Broadcasting
     description: Broadcasting messages to multiple actors using the Broker.
 ---
 
@@ -385,8 +385,8 @@ struct HealthResponse {
 }
 
 // Health monitor broadcasts checks
-tokio::spawn(async move {
-    let mut interval = tokio::time::interval(Duration::from_secs(30));
+runtime::spawn(async move {
+    let mut interval = runtime::time::interval(Duration::from_secs(30));
     loop {
         interval.tick().await;
         broker.broadcast(HealthCheck {

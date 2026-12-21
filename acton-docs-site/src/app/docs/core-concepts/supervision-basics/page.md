@@ -1,6 +1,9 @@
 ---
 title: Supervision Basics
-description: How Acton keeps your application running when actors fail.
+nextjs:
+  metadata:
+    title: Supervision Basics
+    description: How Acton keeps your application running when actors fail.
 ---
 
 When actors fail, supervision ensures your system keeps running. Instead of letting one error crash everything, Acton contains the failure and brings the actor back.
@@ -72,8 +75,9 @@ A `SupervisedChild` reads a status channel its supervisor publishes to, so it al
 
 ```rust
 // The handle for the incarnation running right now.
-let handle = worker.current()?;
-handle.send(Task).await;
+if let Some(handle) = worker.current() {
+    handle.send(Task).await;
+}
 
 // Block until a child is up, e.g. after registering it.
 let handle = worker.wait_running().await?;

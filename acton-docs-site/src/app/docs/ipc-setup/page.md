@@ -2,7 +2,7 @@
 title: IPC Setup
 nextjs:
   metadata:
-    title: IPC Setup - acton-reactive
+    title: IPC Setup
     description: Enable and configure Inter-Process Communication in acton-reactive.
 ---
 
@@ -91,8 +91,23 @@ As of 8.1, MessagePack payloads are encoded as **maps with named keys**, not pos
 
 ## Basic Setup
 
+Acton schedules the listener, reader and writer tasks. The `ipc` feature
+adds socket readiness through `async-io`. For a service that runs without
+a terminal, use a [shutdown signal](/docs/core-concepts/the-actor-system)
+in place of the keyboard input below. This example also uses `cargo add anyhow`
+and `cargo add serde --features derive`.
+
 ```rust
 use acton_reactive::prelude::*;
+
+#[acton_actor]
+struct MyState { count: u32 }
+
+#[acton_message(ipc)]
+struct MyRequest;
+
+#[acton_message(ipc)]
+struct MyResponse(u32);
 
 #[acton_main]
 async fn main() -> anyhow::Result<()> {
@@ -107,17 +122,23 @@ async fn main() -> anyhow::Result<()> {
     registry.register::<MyResponse>("MyResponse");
 
     // 4. Create, configure, and expose actors
-    let mut actor = runtime.new_actor_with_name::<MyState>("my_service".to_string());
+    let mut actor = runtime.new_actor_with_name::<MyState>("service".to_string());
     actor
-        .act_on::<MyRequest>(|actor, ctx| { /* ... */ })
+        .mutate_on::<MyRequest>(|actor, ctx| {
+            actor.model.count += 1;
+            let count = actor.model.count;
+            let reply = ctx.reply_envelope();
+            Reply::pending(async move { reply.send(MyResponse(count)).await })
+        })
         .expose_for_ipc();  // Expose using the actor's name
     actor.start().await;
 
     // 5. Start IPC listener
     let listener = runtime.start_ipc_listener().await?;
 
-    // Wait for shutdown signal
-    tokio::signal::ctrl_c().await?;
+    // Press Enter to stop this interactive example.
+    runtime::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()))
+        .await??;
 
     // 6. Clean shutdown
     listener.shutdown_gracefully().await;

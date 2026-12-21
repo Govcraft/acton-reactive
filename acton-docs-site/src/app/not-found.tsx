@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import { siteConfig } from '@/lib/config'
 
 export default function NotFound() {
   return (
@@ -13,12 +13,12 @@ export default function NotFound() {
         <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
           Sorry, we couldn’t find the page you’re looking for.
         </p>
-        <Link
-          href="/"
+        <a
+          href={siteConfig.homeUrl}
           className="mt-8 text-sm font-medium text-zinc-900 dark:text-white"
         >
           Go back home
-        </Link>
+        </a>
       </div>
     </div>
   )

@@ -2,7 +2,7 @@
 title: Configuration
 nextjs:
   metadata:
-    title: Configuration - acton-reactive
+    title: Configuration
     description: All configuration options available in acton-reactive, including file locations, TOML format, and runtime customization.
 ---
 
@@ -82,7 +82,7 @@ dummy_channel_size = 1
 
 #### Set the scheduling budget for an actor
 
-A busy actor yields to Tokio after 64 consecutive ready turns by default.
+A busy actor yields to the Acton scheduler after 64 consecutive ready turns by default.
 To change the limit, pass a `TurnBudget` to `ActorConfig` when creating the
 actor. This example lets the inbox hold 256 messages and yields after eight
 ready turns.
@@ -104,7 +104,7 @@ fn worker(runtime: &mut ActorRuntime) -> ManagedActor<Idle, Worker> {
 ```
 
 Every envelope counts, including internal and unhandled messages. Waiting for
-mail or suspending inside a handler refreshes the budget. Yielding lets Tokio
+mail or suspending inside a handler refreshes the budget. Yielding lets Acton
 schedule other work without forcing an early flush of concurrent reads.
 A long synchronous handler still runs to completion. `TurnBudget::new(0)`
 returns `None`.
@@ -125,9 +125,16 @@ accepted messages. Old handles remain closed when the mailbox is reused.
 
 On a desktop, enable the `portable` feature of `acton-reactive` to access
 the same types under `acton_reactive::portable`. This feature enables
-owned channels and Tokio scheduling. The full runtime still requires
+owned handles and reply slots. Managed actors always require
 `std`. The [temperature example](https://github.com/Govcraft/acton-reactive/tree/main/acton-core/examples/temperature)
 shows both actors and the host startup code.
+
+The [addressing example](https://github.com/Govcraft/acton-reactive/tree/main/acton-core/examples/addressed)
+uses `InlineAgentUri` from `agent-uri` 0.7 and `ErnRef` from `acton-ern` 4
+to resolve a public address to an open mailbox without a heap. A gateway can
+instead send a short alias and generation to a memory-constrained device.
+Reopening a mailbox requires a new binding. The scheduler only needs a task
+slot. Applications choose which actors to export and authorize access.
 
 #### Run portable actors without a host runtime
 

@@ -1,26 +1,49 @@
 ---
 title: The Actor System
-description: How the runtime manages your actors — spawning, handles, and the broker.
+nextjs:
+  metadata:
+    title: The Actor System
+    description: How the runtime manages your actors — spawning, handles, and the broker.
 ---
 
-The actor runtime brings your actors to life. It spawns actors, manages their lifecycles, provides handles for communication, and coordinates shutdown.
+The **scheduler** polls futures and decides when each task gets a turn.
+The **actor system** owns its broker, actor registry and shutdown policy.
+Several actor systems can share the same scheduler.
 
 ## Creating the Runtime
-
-Every Acton application starts by launching the runtime:
 
 ```rust
 use acton_reactive::prelude::*;
 
 #[acton_main]
 async fn main() {
-    let mut runtime = ActonApp::launch_async().await;
-
-    // Create actors, send messages...
-
-    runtime.shutdown_all().await.ok();
+    let mut app = ActonApp::launch_async().await;
+    let calculation = runtime::spawn(async { 21 * 2 });
+    assert_eq!(calculation.await.unwrap(), 42);
+    app.shutdown_all().await.unwrap();
 }
 ```
+
+The attribute starts an Acton worker pool. `launch_async` creates an
+`ActorRuntime` on the current Acton scheduler. Actors you build through
+it stay on that scheduler even when another thread starts the builder.
+
+| Choice | When work runs |
+| --- | --- |
+| `#[acton_main]` | In a pool sized to available parallelism |
+| `#[acton_main(worker_threads = 4)]` | In a pool with a specific worker count |
+| `#[acton_main(flavor = "current_thread")]` | On the thread driving the root future |
+| `ActonApp::launch()` from synchronous code | On the shared worker pool, including between calls to `runtime::block_on` |
+| `ActonApp::launch_async()` on a foreign executor | On Acton's shared pool unless an Acton scheduler is already active |
+
+A pool can make progress while the caller does other work. A current-thread
+runtime only drives tasks inside `block_on`. Await task handles you depend
+on. Dropping a handle detaches the task. Dropping its runtime cancels
+unfinished work, so shut the actor system down first.
+
+Managed actors use `std`. See [portable actors](/docs/configuration)
+for heap-free scheduling and [integration](/docs/advanced/integration)
+for applications with existing I/O drivers.
 
 ---
 
@@ -133,14 +156,19 @@ Proper shutdown ensures messages aren't lost:
 runtime.shutdown_all().await.ok();
 ```
 
-For signal handling:
+For Ctrl+C in a command-line application, add `ctrlc` and install a
+single process-wide signal handler. `SetOnce` keeps the signal even if
+it arrives before the application starts waiting.
 
 ```rust
-use tokio::signal;
+use acton_reactive::runtime::sync::SetOnce;
+use std::sync::Arc;
 
-// Wait for Ctrl+C
-signal::ctrl_c().await.expect("Failed to listen");
-runtime.shutdown_all().await.ok();
+let interrupted = Arc::new(SetOnce::new());
+let signal = Arc::clone(&interrupted);
+ctrlc::set_handler(move || { let _ = signal.set(()); })?;
+interrupted.wait().await;
+runtime.shutdown_all().await?;
 ```
 
 ---

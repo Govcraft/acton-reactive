@@ -45,6 +45,17 @@ const nodes = {
     ...defaultNodes.link,
     render: DocLink,
   },
+  table: {
+    ...defaultNodes.table,
+    transform(node, config) {
+      const table = new Tag(
+        this.render,
+        node.transformAttributes(config),
+        node.transformChildren(config),
+      )
+      return new Tag('div', { className: 'overflow-x-auto' }, [table])
+    },
+  },
   th: {
     ...defaultNodes.th,
     attributes: {

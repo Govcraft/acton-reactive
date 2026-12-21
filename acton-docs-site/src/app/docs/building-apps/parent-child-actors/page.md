@@ -1,6 +1,9 @@
 ---
 title: Parent-Child Actors
-description: Practical patterns for building hierarchical actor systems.
+nextjs:
+  metadata:
+    title: Parent-Child Actors
+    description: Practical patterns for building hierarchical actor systems.
 ---
 
 This page covers practical patterns for working with parent-child actors. For foundational concepts, see [Supervision Basics](/docs/core-concepts/supervision-basics).
@@ -53,9 +56,7 @@ A supervisor managing multiple workers is one of the most common patterns:
 use acton_reactive::prelude::*;
 
 #[acton_actor]
-struct Supervisor {
-    workers: Vec<SupervisedChild>,
-}
+struct Supervisor;
 
 #[acton_actor]
 struct Worker {
@@ -115,16 +116,15 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    // Distribute work round-robin. `current()` names the incarnation running
-    // right now, which is the point of holding a SupervisedChild.
+    // Wait for a running incarnation before each dispatch.
     for i in 0..9u32 {
-        workers[i as usize % 3].current()?.send(Task { id: i }).await;
+        workers[i as usize % 3].wait_running().await?.send(Task { id: i }).await;
     }
 
     // No sleep: a reply proves that worker has worked through its queue,
     // because inboxes are FIFO.
-    for worker in &workers {
-        let count = worker.current()?.ask(GetTaskCount).await?;
+    for worker in &mut workers {
+        let count = worker.wait_running().await?.ask(GetTaskCount).await?;
         println!("Worker handled {} tasks", count.0);
     }
 
@@ -161,13 +161,13 @@ for i in 0..3 {
 }
 
 // Send work to children
-for worker in &workers {
-    worker.current()?.send(Task { id: 1 }).await;
+for worker in &mut workers {
+    worker.wait_running().await?.send(Task { id: 1 }).await;
 }
 ```
 
 {% callout type="warning" title="Don't store an ActorHandle for a supervised child" %}
-An `ActorHandle` names **one incarnation**. When the child restarts, that handle goes stale and sends land in a mailbox nobody is reading, with no error. `SupervisedChild::current()` always resolves to the incarnation running now.
+An `ActorHandle` names **one incarnation**. When the child restarts, that handle goes stale and sends land in a mailbox nobody is reading, with no error. `SupervisedChild::current()` returns `Some(handle)` for the running incarnation and `None` during downtime.
 
 If the child might still be starting or backing off, `wait_running().await` blocks until it is up.
 {% /callout %}
@@ -344,9 +344,7 @@ If you need to communicate with children later, store their handles:
 
 ```rust
 #[acton_actor]
-struct Supervisor {
-    workers: Vec<SupervisedChild>,
-}
+struct Supervisor;
 ```
 
 If you only need parent-to-child communication at creation time, you can discard them.

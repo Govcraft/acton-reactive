@@ -2,7 +2,7 @@
 title: IPC Patterns
 nextjs:
   metadata:
-    title: IPC Patterns - acton-reactive
+    title: IPC Patterns
     description: Communication patterns for IPC - request-response, streaming, and subscriptions.
 ---
 
@@ -222,7 +222,7 @@ actor.mutate_on::<CountdownRequest>(|_actor, ctx| {
     Reply::pending(async move {
         for i in (1..=start).rev() {
             reply.send(CountdownTick { value: i }).await;
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            runtime::time::sleep(Duration::from_millis(delay)).await;
         }
     })
 });
@@ -247,9 +247,9 @@ registry.register::<PriceUpdate>("PriceUpdate");
 
 // Background task broadcasts updates
 let broker = runtime.broker();
-tokio::spawn(async move {
+runtime::spawn(async move {
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        runtime::time::sleep(Duration::from_secs(1)).await;
         broker.broadcast(PriceUpdate {
             symbol: "ACME".to_string(),
             price: get_current_price(),
@@ -523,7 +523,7 @@ let listener = runtime.start_ipc_listener().await?;
 
 // Periodic monitoring
 let stats = listener.stats.clone();
-tokio::spawn(async move {
+runtime::spawn(async move {
     loop {
         println!(
             "Connections: {}, Routed: {}, Errors: {}, Rate limited: {}",
@@ -532,7 +532,7 @@ tokio::spawn(async move {
             stats.errors(),
             stats.rate_limited(),
         );
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        runtime::time::sleep(Duration::from_secs(60)).await;
     }
 });
 ```

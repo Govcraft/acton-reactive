@@ -1,6 +1,9 @@
 ---
 title: API Overview
-description: Quick reference for core types, traits, and macros.
+nextjs:
+  metadata:
+    title: API Overview
+    description: Quick reference for core types, traits, and macros.
 ---
 
 All the key types, traits, and macros in one place. For complete API documentation, see [docs.rs/acton-reactive](https://docs.rs/acton-reactive).
@@ -18,7 +21,23 @@ let mut runtime = ActonApp::launch_async().await;
 | Method | Description |
 |--------|-------------|
 | `launch_async().await` | Start a new actor system (use this in async contexts) |
-| `launch()` | Start from a **sync** context. Panics if called inside a Tokio runtime. |
+| `launch()` | Start from a **sync** context. Panics if called inside an Acton runtime. Use `launch_async().await` there. |
+
+### The runtime module
+
+The prelude exports `acton_reactive::runtime`. The scheduler owns tasks.
+`ActorRuntime` owns the actor system running on that scheduler.
+
+| API | Purpose |
+| --- | --- |
+| `#[acton_main]` | Run an async entry point on a pool sized to the available parallelism |
+| `#[acton_main(worker_threads = 2)]` | Run a pool of two workers |
+| `#[acton_main(flavor = "current_thread")]` | Drive tasks on the calling thread |
+| `runtime::Builder` | Configure the scheduler, thread names and an optional I/O context |
+| `runtime::spawn(future)` | Start an owned task and return a join handle |
+| `runtime::task::spawn_blocking(f)` | Move blocking work off the scheduler |
+| `runtime::time` | Sleep, set a timeout or tick an interval |
+| `runtime::mpsc` and `runtime::sync` | Channels, watches, cancellation and single-assignment values |
 
 ### ActorRuntime
 
@@ -172,7 +191,7 @@ Builds the future a handler must return.
 | `Reply::try_err(error)` | `try_mutate_on`, `try_act_on` | Immediate failure |
 
 {% callout type="note" title="Handler futures require Send" %}
-As of v10, handler and lifecycle futures require `Send + 'static`, without `Sync`. Await third-party I/O directly inside `Reply::pending` or `Reply::try_pending`. Reusable handler closures, actor state, and messages retain their `Sync` requirements. Explicitly typed named handlers must remove `Sync` from their boxed future return signature. See [Integration](/docs/advanced/integration).
+As of v10, handler and lifecycle futures require `Send + 'static`, without `Sync`. Await I/O inside `Reply::pending` or `Reply::try_pending` with the drivers your client requires. Reusable handler closures, actor state, and messages retain their `Sync` requirements. Explicitly typed named handlers must remove `Sync` from their boxed future return signature. See [Integration](/docs/advanced/integration).
 {% /callout %}
 
 ### MessageContext
@@ -260,7 +279,7 @@ use acton_reactive::prelude::*;
 | Supervision | `SupervisedChild`, `SupervisionStatus`, `SupervisionState`, `SupervisionError`, `Escalation`, `RestartPolicy`, `TerminationReason`, `SupervisionStrategy`, `SupervisionDecision`, `RestartLimiter`, `RestartLimiterConfig`, `RestartLimitExceeded`, `RestartStats`, `RestartGeneration`, `ChildIndex`, `BackoffDelay`, `MAX_SUPERVISION_DEPTH` |
 | Supervision events | `ChildSupervised`, `ChildRestarted`, `SupervisionEscalated` |
 | Traits | `ActonMessage`, `ActorHandleInterface`, `Broadcaster`, `Request`, `Subscribable`, `Subscriber` |
-| Re-exports | everything from `acton_ern`, plus `async_trait` and `tokio` |
+| Re-exports | everything from `acton_ern`, plus `async_trait` and `runtime` |
 | IPC (`ipc` feature) | `IpcClient`, `IpcClientConfig`, `IpcConfig`, `IpcEnvelope`, `IpcError`, `IpcResponse`, `IpcListenerHandle`, `IpcListenerStats`, `IpcTypeRegistry`, `RemoteActorRef`, `ShutdownResult`, and the `RemoteRequest` trait |
 
 Note that `MessageContext` is deliberately **not** in the prelude; handlers receive it as an inferred closure parameter.

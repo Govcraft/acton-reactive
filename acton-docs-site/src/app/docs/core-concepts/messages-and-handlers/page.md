@@ -1,6 +1,9 @@
 ---
 title: Messages and Handlers
-description: How actors communicate through typed messages, and the difference between mutate_on and act_on.
+nextjs:
+  metadata:
+    title: Messages and Handlers
+    description: How actors communicate through typed messages, and the difference between mutate_on and act_on.
 ---
 
 Messages are the only way actors interact. This constraint is what makes the actor model powerful: actors exchange data through explicit, typed messages. Rust's type system ensures you can only send messages an actor knows how to handle.

@@ -1,6 +1,9 @@
 ---
 title: Request-Response
-description: Waiting for an answer with ask, and replying from a handler with the reply envelope.
+nextjs:
+  metadata:
+    title: Request-Response
+    description: Waiting for an answer with ask, and replying from a handler with the reply envelope.
 ---
 
 `send` is fire-and-forget: it returns as soon as the message is in the actor's inbox, and tells you nothing about what happened next. When you need the answer, use **`ask`**.

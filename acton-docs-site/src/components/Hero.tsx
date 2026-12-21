@@ -1,15 +1,17 @@
-import { Fragment } from 'react'
+'use client'
+
+import { Fragment, useState } from 'react'
 import Image from 'next/image'
 import clsx from 'clsx'
 import { Highlight } from 'prism-react-renderer'
 
+import { VERSION } from '@/lib/version'
 import { Button } from '@/components/Button'
 import { HeroBackground } from '@/components/HeroBackground'
 import blurPinkImage from '@/images/blur-cyan.png'
 import blurPurpleImage from '@/images/blur-indigo.png'
 
-const codeLanguage = 'rust'
-const code = `use acton_reactive::prelude::*;
+const example = `use acton_reactive::prelude::*;
 
 #[acton_actor]
 struct Counter { count: u32 }
@@ -21,17 +23,23 @@ struct Increment(u32);
 async fn main() {
     let mut app = ActonApp::launch_async().await;
     let mut actor = app.new_actor::<Counter>();
-    actor.mutate_on::<Increment>(|actor, ctx| {
+    actor.mutate_on_sync::<Increment>(|actor, ctx| {
         actor.model.count += ctx.message().0;
-        Reply::ready()
+        println!("{}", actor.model.count);
     });
     let handle = actor.start().await;
     handle.send(Increment(1)).await;
+    app.shutdown_all().await.unwrap();
 }`
 
-const tabs = [
-  { name: 'main.rs', isActive: true },
-  { name: 'Cargo.toml', isActive: false },
+const files = [
+  { name: 'main.rs', language: 'rust', code: example },
+  {
+    name: 'Cargo.toml',
+    language: 'toml',
+    code: `[dependencies]
+acton-reactive = "${VERSION}"`,
+  },
 ]
 
 function TrafficLightsIcon(props: React.ComponentPropsWithoutRef<'svg'>) {
@@ -45,6 +53,9 @@ function TrafficLightsIcon(props: React.ComponentPropsWithoutRef<'svg'>) {
 }
 
 export function Hero() {
+  const [selected, setSelected] = useState(0)
+  const { language, code } = files[selected]
+
   return (
     <div className="overflow-hidden bg-zinc-900 dark:-mt-19 dark:-mb-32 dark:pt-19 dark:pb-32">
       <div className="py-16 sm:px-2 lg:relative lg:px-0 lg:py-20">
@@ -64,8 +75,8 @@ export function Hero() {
                 Reactive actors for Rust.
               </p>
               <p className="mt-3 text-2xl tracking-tight text-zinc-400">
-                Build type-safe, async-first reactive systems using an
-                actor-based architecture with message passing and pub/sub.
+                Run typed actors and Rust futures on Acton’s scheduler.
+                Start on one machine, connect nodes, or use fixed storage on a device.
               </p>
               <div className="mt-8 flex gap-4 md:justify-center lg:justify-start">
                 <Button href="/docs/quick-start/installation">Get started</Button>
@@ -109,28 +120,31 @@ export function Hero() {
                 <div className="pt-4 pl-4">
                   <TrafficLightsIcon className="h-2.5 w-auto stroke-zinc-500/30" />
                   <div className="mt-4 flex space-x-2 text-xs">
-                    {tabs.map((tab) => (
-                      <div
-                        key={tab.name}
+                    {files.map((file, index) => (
+                      <button
+                        key={file.name}
+                        type="button"
+                        aria-pressed={selected === index}
+                        onClick={() => setSelected(index)}
                         className={clsx(
-                          'flex h-6 rounded-full',
-                          tab.isActive
+                          'flex h-7 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300',
+                          selected === index
                             ? 'bg-linear-to-r from-amber-400/30 via-amber-400 to-amber-400/30 p-px font-medium text-amber-300'
-                            : 'text-zinc-500',
+                            : 'text-zinc-400 hover:text-white',
                         )}
                       >
-                        <div
+                        <span
                           className={clsx(
                             'flex items-center rounded-full px-2.5',
-                            tab.isActive && 'bg-zinc-800',
+                            selected === index && 'bg-zinc-800',
                           )}
                         >
-                          {tab.name}
-                        </div>
-                      </div>
+                          {file.name}
+                        </span>
+                      </button>
                     ))}
                   </div>
-                  <div className="mt-6 flex items-start px-1 text-sm">
+                  <div className="mt-6 flex min-h-[27rem] items-start px-1 text-sm">
                     <div
                       aria-hidden="true"
                       className="border-r border-zinc-300/5 pr-4 font-mono text-zinc-600 select-none"
@@ -146,7 +160,7 @@ export function Hero() {
                     </div>
                     <Highlight
                       code={code}
-                      language={codeLanguage}
+                      language={language}
                       theme={{ plain: {}, styles: [] }}
                     >
                       {({

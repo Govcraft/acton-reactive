@@ -1,9 +1,15 @@
 ---
 title: Installation
-description: Add Acton Reactive to your project in under 30 seconds.
+nextjs:
+  metadata:
+    title: Installation
+    description: Add Acton Reactive to your project in under 30 seconds.
 ---
 
-Getting started with Acton Reactive takes about 30 seconds.
+This guide covers Acton 11. For the development checkout, run
+`cargo add --path /path/to/acton-reactive/acton-reactive` from your application.
+The registry commands below apply once v11 has been published. For an
+existing v10 app, see the [migration guide](/docs/reference/migration-guide).
 
 ## Prerequisites
 
@@ -25,19 +31,21 @@ Starting a new project:
 ```shell
 cargo new my-first-actor
 cd my-first-actor
-cargo add acton-reactive
+cargo add acton-reactive@11
 ```
 
 Adding to an existing project:
 
 ```shell
-cargo add acton-reactive
+cargo add acton-reactive@11
 ```
 
-That's it. Cargo handles everything else.
+The managed runtime is part of this dependency. `#[acton_main]` starts it
+and the prelude exposes `runtime`. For `no_std` firmware, start with
+[portable actors](/docs/configuration) and depend on `acton-core` directly.
 
 {% callout type="note" title="Optional Features" %}
-Planning to talk to your actors from other processes? Enable the IPC feature with `cargo add acton-reactive --features ipc` (add `ipc-messagepack` for a compact binary wire format). See [IPC Setup](/docs/ipc-setup) for details.
+Planning to talk to your actors from other processes? Enable the IPC feature with `cargo add acton-reactive@11 --features ipc` (add `ipc-messagepack` for a compact binary wire format). See [IPC Setup](/docs/ipc-setup) for details.
 {% /callout %}
 
 ## Verify It Works

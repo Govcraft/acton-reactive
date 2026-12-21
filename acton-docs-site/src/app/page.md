@@ -2,13 +2,19 @@
 title: Getting started
 nextjs:
   metadata:
-    title: acton-reactive - Build concurrent Rust apps without the headaches
-    description: Build fast, concurrent Rust applications without threading headaches. No locks. No race conditions. Just simple message-passing between independent workers.
+    title: Acton Reactive | Actors and futures in Rust
+    description: Run typed actors on Acton's scheduler, connect trusted peers, and replicate state or work offline.
 ---
 
-Build concurrent Rust apps without locks, race conditions, or shared state nightmares. {% .lead %}
+Acton 11 runs actors and ordinary Rust futures on its own scheduler. {% .lead %}
 
-Acton gives you independent workers that own their state privately and communicate through messages. If you can write async Rust, you can write actors—and your concurrent code will be correct by construction.
+Each actor owns its state and communicates through messages. Run managed
+actors on a worker pool or a single thread. Use `acton-core` and the
+fixed-capacity scheduler on devices without a heap.
+
+Start with the [execution model](/docs/core-concepts/the-actor-system),
+[portable configuration](/docs/configuration) or
+[v10 migration guide](/docs/reference/migration-guide).
 
 {% quick-links %}
 
@@ -36,48 +42,14 @@ Jump straight to [Installation](/docs/quick-start/installation) and [Your First 
 
 ---
 
-## Actors eliminate data races by making isolation the default
+## Let one actor own each piece of state
 
-Traditional concurrent Rust requires careful lock management:
+A handler gets access to the actor’s model for one turn. Other actors send
+messages through a handle. Serializing mutations keeps two requests from
+updating the same counter at once. Read-only handlers can overlap when
+their work is independent.
 
-```rust
-// Shared state protected by locks...
-let counter = Arc::new(Mutex::new(0));
-let counter_clone = counter.clone();
-
-// Spawn threads...
-let handle = thread::spawn(move || {
-    let mut num = counter_clone.lock().unwrap(); // Hope this doesn't deadlock!
-    *num += 1;
-});
-
-// Hope you got all the Arc<Mutex<...>> right...
-```
-
-**The problems:** Lock contention, deadlocks, shared state bugs, and subtle race conditions that only appear in production.
-
-**Acton's solution:** Each actor owns its data privately. No locks needed.
-
-```rust
-#[acton_actor]
-struct Counter { count: i32 }
-
-#[acton_message]
-struct Increment;
-
-builder.mutate_on::<Increment>(|actor, _msg| {
-    actor.model.count += 1;
-    Reply::ready()
-});
-
-handle.send(Increment).await;
-```
-
-**What you get:** No locks, isolated failures, guaranteed message ordering, and compile-time safety. Data races become impossible because actors never share mutable state.
-
----
-
-## A complete example in 25 lines
+## Run a counter
 
 ```rust
 use acton_reactive::prelude::*;
@@ -104,7 +76,7 @@ async fn main() {
     handle.send(Increment).await;
     handle.send(Increment).await;
 
-    app.shutdown_all().await.ok();
+    app.shutdown_all().await.unwrap();
 }
 ```
 
@@ -119,14 +91,14 @@ Each message is processed in order. The actor's state is never accessed concurre
 
 ---
 
-## Two handler types cover every use case
+## Choose a handler
 
 | If you need to... | Use this | Why |
 |-------------------|----------|-----|
 | **Modify** the actor's data | `mutate_on` / `mutate_on_sync` | Exclusive access, one message at a time |
 | **Read** the actor's data | `act_on` / `act_on_sync` | Multiple reads can run concurrently |
 
-Use the `_sync` variants when your handler doesn't need async — they avoid a heap allocation per invocation.
+Choose a `_sync` variant when a handler finishes immediately. It avoids boxing a future for each call.
 
 ```rust
 // For mutations - one at a time, exclusive access
@@ -150,13 +122,12 @@ See [Messages & Handlers](/docs/core-concepts/messages-and-handlers) for the com
 
 ---
 
-## Current status
+## Moving to Acton 11
 
-{% callout type="note" title="Production Ready" %}
-`acton-reactive` is stable and actively maintained. Releases follow semantic versioning: breaking changes bump the major version (e.g., 7.x → 8.0).
-{% /callout %}
-
----
+Start a managed program with `#[acton_main]`. The runtime drives actor
+turns, timers and ordinary futures. For an existing service, follow the
+[migration guide](/docs/reference/migration-guide) and check your
+[client libraries](/docs/advanced/integration) for runtime requirements.
 
 ## Start building now
 

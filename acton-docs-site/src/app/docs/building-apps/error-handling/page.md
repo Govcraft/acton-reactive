@@ -1,6 +1,9 @@
 ---
 title: Error Handling
-description: Building resilient actor systems that handle failures gracefully.
+nextjs:
+  metadata:
+    title: Error Handling
+    description: Building resilient actor systems that handle failures gracefully.
 ---
 
 Errors happen. Actor systems are designed to handle them gracefully through isolation, supervision, and explicit error handling in handlers.

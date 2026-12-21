@@ -1,6 +1,9 @@
 ---
 title: Cheatsheet
-description: Copy-paste patterns for common actor tasks.
+nextjs:
+  metadata:
+    title: Cheatsheet
+    description: Copy-paste patterns for common actor tasks.
 ---
 
 Quick reference for common patterns. Copy, paste, and adapt.
@@ -23,7 +26,7 @@ async fn main() {
     let mut runtime = ActonApp::launch_async().await;
 
     let mut builder = runtime.new_actor::<MyActor>();
-    builder.mutate_on::<MyMessage>(|actor, _envelope| {
+    builder.mutate_on::<MyMessage>(|_actor, _envelope| {
         // handle message
         Reply::ready()
     });
@@ -165,7 +168,7 @@ builder.act_on::<Compute>(|actor, envelope| {
 ```
 
 {% callout type="note" title="Handler futures require Send" %}
-The async block passed to `Reply::pending` must be `Send + 'static`. Since v10, `Sync` is not required, so HTTP and database futures can be awaited directly.
+The async block passed to `Reply::pending` must be `Send + 'static`. A future can be `Send` without being `Sync`. Check which [I/O drivers](/docs/advanced/integration) your client needs.
 {% /callout %}
 
 ### Async HTTP Handler
@@ -246,14 +249,14 @@ let parent_handle = parent.start().await;
 let config = ActorConfig::for_supervised_child("worker", parent_handle.clone(), None)?
     .with_restart_policy(RestartPolicy::Permanent);
 
-let child = parent_handle
+let mut child = parent_handle
     .supervise_with::<WorkerState>(&runtime, config, |actor| {
         actor.mutate_on::<Task>(handle_task);
     })
     .await?;
 
-// SupervisedChild, not ActorHandle: current() names the live incarnation.
-child.current()?.send(Task).await;
+// Wait for a running incarnation.
+child.wait_running().await?.send(Task).await;
 ```
 
 From inside a handler use `supervise_deferred(config, blueprint)`, which queues the start instead of awaiting it.
@@ -383,7 +386,9 @@ builder.mutate_on::<Query>(|actor, envelope| {
 ### Basic Test
 
 ```rust
-#[tokio::test]
+use acton_test::prelude::acton_test;
+
+#[acton_test]
 async fn test_actor() {
     let mut runtime = ActonApp::launch_async().await;
 
@@ -415,14 +420,21 @@ let mut runtime = ActonApp::launch_async().await;
 
 // Register the message type so it can be deserialized from the wire
 runtime.ipc_registry().register::<GetPrice>("GetPrice");
+runtime.ipc_registry().register::<Price>("Price");
 
 let mut service = runtime.new_actor_with_name::<PriceService>("prices".to_string());
 service
-    .act_on::<GetPrice>(|actor, ctx| { /* ... */ })
+    .act_on::<GetPrice>(|actor, ctx| {
+        let price = actor.model.lookup(&ctx.message().symbol);
+        let reply = ctx.reply_envelope();
+        Reply::pending(async move { reply.send(price).await })
+    })
     .expose_for_ipc();          // reachable as "prices"
 let handle = service.start().await;
 
-let listener = runtime.start_ipc_listener().await?;
+let mut config = IpcConfig::default();
+config.socket.app_name = Some("prices".into());
+let listener = runtime.start_ipc_listener_with_config(config).await?;
 ```
 
 ### Connect and Send (Client)
@@ -432,7 +444,9 @@ let listener = runtime.start_ipc_listener().await?;
 ```rust
 use acton_reactive::ipc::{IpcClient, IpcConfig, IpcEnvelope};
 
-let client = IpcClient::connect(IpcConfig::load().socket_path()).await?;
+let mut config = IpcConfig::default();
+config.socket.app_name = Some("prices".into());
+let client = IpcClient::connect(config.socket_path()).await?;
 
 // Request-response — new_request() sets expects_reply and generates a correlation ID
 let response = client.request(IpcEnvelope::new_request(
@@ -502,7 +516,7 @@ use acton_reactive::ipc::protocol::{write_envelope, read_response};
 | Restarting a child from your own `ChildTerminated` handler | The framework restarts children with blueprints. Yours would restart it twice |
 | `unsupervise` to stop supervising but keep the child running | `unsupervise` **stops** the child; use `release` to keep it running |
 | `runtime.ipc_expose(name, handle);` | It returns `Result<(), IpcNameInUse>` — handle it |
-| `tokio::time::sleep` to wait for a message | `handle.ask(..)`, or `broker.ask(FlushBroadcasts)` for a broadcast |
+| `runtime::time::sleep` to wait for a message | `handle.ask(..)`, or `broker.ask(FlushBroadcasts)` for a broadcast |
 | `Reply::with(value)` | Use `Reply::pending` + reply envelope |
 | Forgetting `.await` on `start()` | `builder.start().await` |
 | Mutating in `act_on` | Use `mutate_on` for state changes |

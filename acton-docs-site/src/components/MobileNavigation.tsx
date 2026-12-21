@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, useCallback, useEffect, useState } from 'react'
-import Link from 'next/link'
+import { siteConfig } from '@/lib/config'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { Dialog, DialogPanel } from '@headlessui/react'
 
@@ -91,9 +91,9 @@ export function MobileNavigation() {
             >
               <CloseIcon className="h-6 w-6 stroke-zinc-500" />
             </button>
-            <Link href="/" className="ml-6" aria-label="Home page">
+            <a href={siteConfig.homeUrl} className="ml-6" aria-label="Home page">
               <Logomark className="h-9 w-9" />
-            </Link>
+            </a>
           </div>
           <Navigation className="mt-5 px-1" onLinkClick={onLinkClick} />
         </DialogPanel>

@@ -1,13 +1,19 @@
 ---
 title: Inter-Process Communication
-description: Sending messages to actors from external processes via Unix sockets.
+nextjs:
+  metadata:
+    title: Inter-Process Communication
+    description: Sending messages to actors from external processes via Unix sockets.
 ---
 
 Actors can communicate across process boundaries using Acton's IPC system. This enables multi-process architectures, external tooling, and polyglot systems.
 
 ## When You Need IPC
 
-A second process is Acton's unit of **isolation, not parallelism**. Parallelism is already free: every actor is a task on Tokio's multi-threaded work-stealing runtime, so putting work on more cores never requires another process. (Coming from Actix, this is the arbiter model inverted — an arbiter adds a thread to buy parallelism; an Acton peer process adds a bulkhead to buy isolation.) Merely long-running or blocking work doesn't need a process either: `spawn_blocking` inside a handler, or a dedicated actor that owns the blocking resource, solves scheduler starvation without leaving the process.
+Use a separate process when a component needs its own failure boundary.
+Acton's worker pool can already run multiple actors in parallel. For
+blocking operations, use `runtime::task::spawn_blocking` so other tasks
+can keep making progress.
 
 Reach for IPC when the work needs a separate failure or resource domain — or was never in your process to begin with:
 
@@ -29,7 +35,7 @@ A peer that is itself an Acton runtime is fully supervised from the inside — i
 
 Acton's IPC uses Unix domain sockets for fast, local communication. Messages are length-prefixed frames whose payload is serialized as **JSON** (always available) or **MessagePack** (with the `ipc-messagepack` feature). Each frame declares its own format, so both kinds of client can share one listener.
 
-The socket lives at `$XDG_RUNTIME_DIR/acton/<app_name>/ipc.sock`, where `app_name` defaults to the binary name (falling back to `/tmp/acton/<app_name>/ipc.sock` when `XDG_RUNTIME_DIR` is unset). Resolve it with `IpcConfig::load().socket_path()` rather than hardcoding it.
+The socket lives at `$XDG_RUNTIME_DIR/acton/<app_name>/ipc.sock`, where `app_name` defaults to the binary name (falling back to `/tmp/acton/<app_name>/ipc.sock` when `XDG_RUNTIME_DIR` is unset). The two examples below use the same explicit `socket.app_name` because client and server binaries have different names by default. When using `IpcConfig::load()`, configure both binaries to resolve the same path.
 
 {% callout type="note" title="Local Only" %}
 IPC is designed for same-machine communication. For network distribution, build on top with your preferred transport.
@@ -54,7 +60,7 @@ struct SetValue { value: i32 }
 struct ValueResponse { value: i32 }
 ```
 
-The `ipc` option adds `Serialize` and `Deserialize` derives. You must still register types with the runtime.
+The `ipc` option adds `Serialize` and `Deserialize` derives. Add `serde` to the application with `cargo add serde --features derive`. Put these message definitions in the same module as the server below. The client also uses `anyhow` and `serde_json`.
 
 ### Step 2: Register Types and Expose Actors
 
@@ -91,26 +97,29 @@ async fn main() {
         .mutate_on::<SetValue>(|actor, envelope| {
             actor.model.value = envelope.message().value;
             Reply::ready()
-        })
-        .expose_for_ipc();  // Expose using the actor's name ("my-service")
+        });
 
-    service.start().await;
+    let handle = service.start().await;
+    runtime.ipc_expose("my-service", handle).expect("IPC name already in use");
 
-    // Start the IPC listener
-    let listener = runtime.start_ipc_listener().await
+    // Share the endpoint name with the client, even across different binaries.
+    let mut config = IpcConfig::default();
+    config.socket.app_name = Some("acton-service-demo".into());
+    let listener = runtime.start_ipc_listener_with_config(config).await
         .expect("Failed to start IPC listener");
 
-    // Keep running until Ctrl+C
-    tokio::signal::ctrl_c().await.ok();
+    // In this interactive server, press Enter to stop.
+    runtime::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()))
+        .await.expect("input task failed").expect("input failed");
 
     // Graceful shutdown
     listener.shutdown_gracefully().await;
-    runtime.shutdown_all().await.ok();
+    runtime.shutdown_all().await.unwrap();
 }
 ```
 
 {% callout type="tip" title="Custom IPC Names" %}
-The `expose_for_ipc()` method uses the actor's ERN name automatically. If you need a different IPC name, use `runtime.ipc_expose("custom-name", handle)` after starting the actor.
+`expose_for_ipc()` derives a name from the actor’s ERN. Generating an ERN can normalize punctuation. Use `runtime.ipc_expose("my-service", handle)?` to choose the exact name that clients send and handle registration failures.
 {% /callout %}
 
 ---
@@ -123,10 +132,11 @@ Rust clients use `IpcClient`, which owns the socket, runs dedicated reader and w
 use acton_reactive::prelude::*;
 use acton_reactive::ipc::{socket_exists, socket_is_alive};
 
-#[tokio::main]
+#[acton_main]
 async fn main() -> anyhow::Result<()> {
-    // Resolve the same socket path the server uses.
-    let socket_path = IpcConfig::load().socket_path();
+    let mut config = IpcConfig::default();
+    config.socket.app_name = Some("acton-service-demo".into());
+    let socket_path = config.socket_path();
 
     if !socket_exists(&socket_path) || !socket_is_alive(&socket_path).await {
         eprintln!("Server not running at {}", socket_path.display());
@@ -139,7 +149,7 @@ async fn main() -> anyhow::Result<()> {
     let envelope = IpcEnvelope::new_request(
         "my-service",  // Actor name (from expose_for_ipc or ipc_expose)
         "GetValue",    // Registered type name
-        serde_json::json!({}),
+        serde_json::Value::Null,
     );
 
     let response = client.request(envelope).await?;

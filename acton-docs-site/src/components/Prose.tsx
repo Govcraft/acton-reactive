@@ -13,7 +13,7 @@ export function Prose<T extends React.ElementType = 'div'>({
     <Component
       className={clsx(
         className,
-        'prose max-w-none prose-zinc dark:text-zinc-400 dark:prose-invert',
+        'prose max-w-none wrap-anywhere prose-zinc prose-table:wrap-normal dark:text-zinc-400 dark:prose-invert',
         // headings
         'prose-headings:scroll-mt-28 prose-headings:font-display prose-headings:font-normal lg:prose-headings:scroll-mt-34',
         // lead

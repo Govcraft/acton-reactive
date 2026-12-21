@@ -1,6 +1,9 @@
 ---
 title: Custom Supervision
-description: Working with the restart engine, termination reasons, and recovery patterns.
+nextjs:
+  metadata:
+    title: Custom Supervision
+    description: Working with the restart engine, termination reasons, and recovery patterns.
 ---
 
 Acton restarts supervised children for you. This page is about the parts you still control: what a restarted child is rebuilt from, how to react to failures the engine does not act on, and when to step outside the engine entirely.
@@ -238,8 +241,7 @@ monitor
 
 ```rust
 match worker.status().state() {
-    SupervisionState::Running => worker.current()?.send(Task).await,
-    SupervisionState::RestartPending | SupervisionState::Restarting => {
+    SupervisionState::Running | SupervisionState::RestartPending | SupervisionState::Restarting => {
         // Wait for the replacement rather than sending into a dead mailbox.
         worker.wait_running().await?.send(Task).await;
     }
@@ -343,8 +345,8 @@ for i in 0..4 {
     );
 }
 
-// Dispatch through `current()`, which always names the live incarnation.
-workers[0].current()?.send(Task).await;
+// Resolve the live incarnation, waiting if the child is restarting.
+workers[0].wait_running().await?.send(Task).await;
 ```
 
 `OneForOne` is the default, and the right choice here: one worker dying says nothing about the others.

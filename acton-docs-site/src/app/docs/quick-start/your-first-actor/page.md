@@ -1,6 +1,9 @@
 ---
 title: Your First Actor
-description: Build a working actor in about 5 minutes. See the complete code first, then understand each piece.
+nextjs:
+  metadata:
+    title: Your First Actor
+    description: Build a working actor in about 5 minutes. See the complete code first, then understand each piece.
 ---
 
 Let's build your first actor. By the end of this page, you'll have a working counter that responds to messages.
@@ -55,7 +58,7 @@ async fn main() {
     handle.send(PrintCount).await;
 
     // Clean shutdown
-    runtime.shutdown_all().await.ok();
+    runtime.shutdown_all().await.unwrap();
 }
 ```
 
@@ -179,7 +182,7 @@ Messages are processed one at a time for `mutate_on` handlers. After three `Incr
 ### Part 6: Shutdown
 
 ```rust
-runtime.shutdown_all().await.ok();
+runtime.shutdown_all().await.unwrap();
 ```
 
 Good practice: shut down your actors cleanly when you're done.

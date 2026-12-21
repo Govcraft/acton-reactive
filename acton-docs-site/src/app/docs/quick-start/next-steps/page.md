@@ -1,6 +1,9 @@
 ---
 title: Next Steps
-description: You know the basics. Here's how to go deeper with Acton Reactive.
+nextjs:
+  metadata:
+    title: Next Steps
+    description: You know the basics. Here's how to go deeper with Acton Reactive.
 ---
 
 You've learned the fundamentals of actor-based programming with Acton Reactive.
@@ -12,7 +15,7 @@ In just a few pages, you've covered the essentials:
 - **Actors** hold state and process messages one at a time
 - **Messages** are the only way to communicate with actors
 - **Handlers** define how actors respond: `mutate_on` for changes, `act_on` for reads
-- **Send** fires a message without waiting (fire-and-forget)
+- **Send** queues a message without waiting for the handler to finish
 - **Reply envelopes** enable request-response between actors
 - **Reply** signals completion: `Reply::ready()` or `Reply::pending(future)`
 

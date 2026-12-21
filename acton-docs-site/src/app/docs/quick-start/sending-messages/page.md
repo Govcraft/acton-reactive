@@ -1,6 +1,9 @@
 ---
 title: Sending Messages
-description: Learn how actors communicate, from fire-and-forget send to request-response with ask.
+nextjs:
+  metadata:
+    title: Sending Messages
+    description: Learn how actors communicate, from fire-and-forget send to request-response with ask.
 ---
 
 Actors communicate exclusively through messages. No shared memory, no direct function calls — just messages. This constraint is what makes concurrent programming simpler with actors.
@@ -13,7 +16,7 @@ You've already used `send` in the previous example:
 handle.send(Increment).await;
 ```
 
-`send` delivers the message to the actor's mailbox and returns immediately. You're saying: "Here's a message. Handle it when you can. I don't need to know what happens."
+`send` waits for space in a full mailbox and returns after the enqueue attempt. A local send gives the caller no processing acknowledgement. Use `ask` when you need a result.
 
 ### When to Use Send
 
@@ -118,7 +121,7 @@ Received count: 3
 Note that the three `Increment` messages are not waited on, and do not need to be. **Inboxes are FIFO, so a completed `ask` also proves every message sent to that actor beforehand has been processed.**
 
 {% callout type="note" title="This is how you avoid sleeping" %}
-If you find yourself reaching for `tokio::time::sleep` to let messages "finish processing", `ask` the actor instead. A sleep is a guess about scheduling; a reply is a fact.
+If you find yourself reaching for `runtime::time::sleep` to let messages "finish processing", `ask` the actor instead. A sleep is a guess about scheduling; a reply is a fact.
 {% /callout %}
 
 ### Understanding the Reply Envelope
@@ -232,7 +235,7 @@ Think of the reply envelope as the self-addressed stamped envelope inside the le
 
 ## What You've Learned
 
-- **`send`** queues a message and returns immediately
+- **`send`** waits for mailbox space without waiting for the handler
 - **`ask`** sends a request and waits for the reply, which also proves everything sent beforehand was processed
 - **`Request`** names a message's reply type, which is what makes it askable
 - **`envelope.message()`** accesses the message data in a handler

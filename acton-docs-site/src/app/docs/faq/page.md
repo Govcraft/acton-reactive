@@ -2,7 +2,7 @@
 title: FAQ
 nextjs:
   metadata:
-    title: FAQ - acton-reactive
+    title: FAQ
     description: Frequently asked questions about acton-reactive.
 ---
 
@@ -12,21 +12,15 @@ Frequently asked questions about `acton-reactive`.
 
 ## Frequently Asked Questions
 
-### What's the difference between acton-reactive and Actix?
+### Which crate should I start with?
 
-Both are actor frameworks for Rust, but they have different goals:
+Use `acton-reactive` for managed actors, supervision, the broker and the
+hosted scheduler. Local messages implement `Clone + Debug + Send + Sync + 'static`.
+`#[acton_message]` adds the first two derives.
 
-| | acton-reactive | Actix |
-|---|----------------|-------|
-| **Focus** | Simplicity, accessibility | Performance, ecosystem |
-| **Message Types** | Any `Clone + Debug` type | Requires `actix::Message` trait |
-| **Learning Curve** | Gentler | Steeper |
-| **Ecosystem** | Standalone | actix-web, actix-rt, etc. |
-| **Maturity** | Stable (8.x), actively developed | Mature, stable |
-
-**Choose acton-reactive if:** You want to learn actor patterns without fighting boilerplate, or you need a lightweight actor system for a specific use case.
-
-**Choose Actix if:** You need maximum performance, want to build on the actix-web ecosystem, or need a battle-tested solution for production.
+Use `acton-core` for typed mailboxes on devices. Add `acton-executor`
+directly if you only need a scheduler for ordinary futures. See
+[the actor system](/docs/core-concepts/the-actor-system) for the runtime choices.
 
 ---
 
@@ -86,14 +80,14 @@ let parent_handle = parent.start().await;
 
 let config = ActorConfig::for_supervised_child("worker", parent_handle.clone(), None)?;
 
-let child = parent_handle
+let mut child = parent_handle
     .supervise_with::<ChildState>(&runtime, config, |actor| {
         actor.mutate_on::<Task>(handle_task);
     })
     .await?;
 
-// SupervisedChild, not ActorHandle: current() names the live incarnation
-child.current()?.send(Task).await;
+// Wait for a running incarnation.
+child.wait_running().await?.send(Task).await;
 
 // When parent stops, child stops automatically
 ```
@@ -117,12 +111,12 @@ See the [IPC Setup](/docs/ipc-setup) guide for details.
 
 ---
 
-### Is acton-reactive production ready?
+### How should I upgrade an existing application?
 
-Yes. `acton-reactive` is stable, well-tested, and follows semantic versioning: breaking changes only land in major releases. We recommend:
-
-- Pinning to a major version in production (e.g. `acton-reactive = "8"`)
-- Reviewing changelogs before upgrading across major versions
+Keep the Acton crates on the same major version. Read the
+[migration guide](/docs/reference/migration-guide), test shutdown and
+supervision under load, and check whether any client libraries need
+their own I/O drivers.
 
 ---
 
@@ -153,19 +147,16 @@ DEBUG acton_reactive: Handler for Increment completed
 
 ### How fast is acton-reactive?
 
-It depends on your use case, but generally:
-
-- **Message throughput:** Hundreds of thousands of messages per second on modern hardware
-- **Latency:** Sub-millisecond for simple handlers
-- **Memory:** Each actor adds minimal overhead (mostly channel buffers)
-
-For performance-critical applications, profile your specific workload. The `act_on` handlers run concurrently, which can significantly improve throughput for read-heavy workloads.
+Measure latency and throughput with your own message sizes and handler
+costs. The [performance guide](/docs/advanced/performance) explains how
+to measure the effect of a turn budget, concurrency limit or synchronous
+handler. Include storage and network latency when testing remote operations.
 
 ---
 
 ### Can I use acton-reactive with async database clients?
 
-Absolutely! Handlers return futures, so you can use any async code:
+Yes. Check the client's runtime requirements first. For a Tokio-based SQLx pool, install the [I/O context](/docs/advanced/integration) before connecting.
 
 ```rust
 actor.mutate_on::<SaveUser>(|actor, ctx| {
@@ -250,7 +241,7 @@ actor.mutate_on::<MyMessage>(|actor, ctx| {
 
 ```rust
 fn main() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let mut app = ActonApp::launch_async().await;
         // ... do stuff

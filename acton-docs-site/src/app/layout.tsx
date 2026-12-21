@@ -23,11 +23,11 @@ const lexend = localFont({
 
 export const metadata: Metadata = {
   title: {
-    template: '%s - Docs',
-    default: 'CacheAdvance - Never miss the cache again.',
+    template: '%s | Acton Reactive',
+    default: 'Acton Reactive | Rust actor framework',
   },
   description:
-    'Cache every single thing your app could ever do ahead of time, so your code never even has to run at all.',
+    'Run actors and Rust futures on the Acton scheduler, connect trusted nodes and recover replicated state.',
 }
 
 export default function RootLayout({

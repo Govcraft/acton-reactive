@@ -2,7 +2,7 @@
 title: Examples
 nextjs:
   metadata:
-    title: Examples - acton-reactive
+    title: Examples
     description: Learn from working code. Each example demonstrates specific patterns and concepts.
 ---
 
@@ -27,6 +27,23 @@ Learn from working code. Each example demonstrates specific patterns and concept
 {% /quick-links %}
 
 ---
+
+## Standalone scheduling
+
+Run these commands from the workspace root. Only the final two rows
+exercise optional integrations.
+
+| Command | What to look for |
+| --- | --- |
+| `cargo run -p acton-reactive --example standalone_managed` | A supervised actor, an independent task, a timer, a typed request and clean shutdown |
+| `cargo run -p acton-core --no-default-features --example standalone` | Two actors and a client reuse the same fixed storage twice |
+| `cargo run -p acton-core --no-default-features --example addressed` | A public address resolves to a live mailbox and fails after restart |
+| `cargo run --release -p acton-reactive --example turn_budget` | The number of turns a busy actor can take before yielding |
+| `cargo run -p acton-tokio --example context` | Acton tasks exchange packets using Tokio I/O |
+| `cargo run -p acton-embassy --example embassy` | An Acton handler borrows an Embassy channel |
+
+The [execution architecture](https://github.com/Govcraft/acton-reactive/blob/main/acton-executor/ARCHITECTURE.md)
+covers scheduler ownership, cancellation and device storage.
 
 ## Basic Actor
 

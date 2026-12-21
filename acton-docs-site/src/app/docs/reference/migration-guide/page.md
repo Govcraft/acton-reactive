@@ -1,11 +1,87 @@
 ---
 title: Migration Guide
-description: Upgrading Acton Reactive, and coming to it from other actor frameworks.
+nextjs:
+  metadata:
+    title: Migration Guide
+    description: Upgrading Acton Reactive, and coming to it from other actor frameworks.
 ---
 
 Two kinds of migration live here: [upgrading between Acton versions](#upgrading-acton-reactive), and mapping concepts from another actor framework onto Acton.
 
 ## Upgrading Acton Reactive
+
+### 10.x → 11.0.0
+
+Acton now schedules managed actors, timers, supervision, IPC sessions and
+ordinary futures. An application that imports `acton_reactive::prelude::*`
+and uses `#[acton_main]` already selects the new scheduler. Check for direct
+uses of Tokio in the application, its clients and its tests.
+
+#### Update dependencies and imports
+
+Use version 11 of `acton-reactive` and the `acton_test` dev dependency.
+During development, use [local paths](/docs/quick-start/installation) to
+the matching checkout. If your API exchanges ERNs or typed IDs, align direct
+dependencies with `acton-ern` 4 and `mti` 2. For public addresses use `agent-uri` 0.7 or the `distributed::AgentUri` re-export.
+
+The prelude exports `acton_reactive::runtime`. The following operations
+cover common migrations. Recheck signatures when you name concrete types.
+
+| Earlier code | Acton 11 |
+| --- | --- |
+| `#[tokio::main]` | `#[acton_main]` for an Acton-owned program |
+| `#[tokio::test]` | `#[acton_test]` from `acton_test::prelude` |
+| `tokio::spawn(future)` | `runtime::spawn(future)` |
+| `tokio::task::JoinHandle<T>` | `runtime::task::JoinHandle<T>` |
+| `tokio::task::spawn_blocking(f)` | `runtime::task::spawn_blocking(f)` |
+| `tokio::time::{sleep, timeout, interval}` | `runtime::time::{sleep, timeout, interval}` |
+| `tokio::sync::mpsc::channel(n)` | `runtime::mpsc::channel(n)` |
+| `tokio::sync::watch::channel(value)` | `runtime::sync::watch::channel(value)` |
+| `tokio_util::sync::CancellationToken` | `runtime::sync::CancellationToken` |
+| `tokio_util::task::TaskTracker` | `runtime::task::TaskTracker` |
+
+#### Choose who drives the application
+
+```rust
+use acton_reactive::prelude::*;
+use std::time::Duration;
+
+#[acton_main(worker_threads = 2)]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = ActonApp::launch_async().await;
+    let task = runtime::spawn(async { 6 * 7 });
+    let answer = runtime::time::timeout(Duration::from_secs(1), task).await??;
+    assert_eq!(answer, 42);
+    app.shutdown_all().await?;
+    Ok(())
+}
+```
+
+Omit `worker_threads` to use available parallelism. For a single driver,
+choose `#[acton_main(flavor = "current_thread")]`. Synchronous callers can
+use `ActonApp::launch()` and `runtime::block_on`. Call `shutdown_all`
+before dropping the runtime so the actors can drain.
+
+#### Check services that need a foreign runtime
+
+Acton no longer re-exports Tokio. A library can require a Tokio context
+even when its futures implement `Send`. For those handlers, install
+[`acton_tokio::TokioContext`](/docs/advanced/integration) on an Acton
+builder and keep the original I/O runtime running. A Tokio entry point on
+its own does not enter this context on Acton workers. Standalone apps
+can omit both adapters.
+
+Unix IPC uses Acton tasks and `async-io` socket readiness. High-level
+`IpcClient` and listener operations still use the same wire formats.
+For raw connections, import `UnixStream`, `UnixListener` and `split` from
+`acton_reactive::ipc::transport`. Protocol helpers use the `futures-io`
+read and write traits. Choose signal handling in the application.
+
+For devices, `acton-core` provides portable typed actors and
+`acton-executor` provides fixed-capacity scheduling without `std`. The
+`portable` feature exposes those actors to a managed app, which still
+requires `std`. The separate `acton-embassy` crate is useful for
+receiving messages from existing Embassy channels.
 
 ### 9.x → 10.0.0
 
@@ -318,9 +394,9 @@ acton-reactive = { version = "8", default-features = false }
 | `receive` | `mutate_on` / `act_on` handlers |
 | `ActorRef` | `ActorHandle` |
 | `tell` (!) | `handle.send(msg).await` |
-| `ask` (?) | Reply envelope pattern |
+| `ask` (?) | `handle.ask(request).await` |
 | `Props` | Actor builder |
-| `context.spawn` | `runtime.new_actor_with_config()` + `parent_handle.supervise()` |
+| `context.spawn` | `parent_handle.supervise_with(...)` |
 | `PoisonPill` | `handle.stop()` |
 | `EventBus` | `runtime.broker()` |
 
@@ -350,9 +426,10 @@ builder.mutate_on::<Event>(|actor, envelope| {
 });
 ```
 
-**Supervision is explicit, not automatic**: Acton has the same strategy vocabulary as Akka — `OneForOne`, `OneForAll`, `RestForOne` — plus `Permanent` / `Temporary` / `Transient` restart policies. The difference is who acts on them. Akka's supervisor restarts children for you; in Acton the framework sends the parent a `ChildTerminated` message and `SupervisionStrategy::decide()` tells you what *should* happen, but **your handler carries it out**. See [Supervision Basics](/docs/core-concepts/supervision-basics).
+Use `supervise_with` to give a parent a reusable child blueprint. The framework carries out eligible restarts under the configured strategy and restart limit. An existing child attached through `supervise` has no blueprint to replay. See [Supervision basics](/docs/core-concepts/supervision-basics).
 
-**Reply envelope pattern**: Instead of `ask`, use reply envelopes for request-response.
+For request and reply, implement `Request` on the message. The caller awaits `handle.ask(request)`. The handler sends the declared response through `ctx.reply_envelope()`.
+
 
 ---
 
@@ -364,9 +441,9 @@ builder.mutate_on::<Event>(|actor, envelope| {
 | `Handler<M>` impl | `mutate_on::<M>` / `act_on::<M>` |
 | `Addr<A>` | `ActorHandle` |
 | `do_send` | `handle.send(msg).await` |
-| `send().await` | Reply envelope pattern |
+| `send().await` | `handle.ask(request).await` |
 | `Context` | `ManagedActor` + `MessageContext` (the two handler args) |
-| `Arbiter` | Tokio runtime (implicit) |
+| `Arbiter` | Acton runtime selected at application startup |
 | `System::new()` | `ActonApp::launch_async().await` |
 
 ### Key Differences
@@ -520,7 +597,7 @@ struct SetValue { value: i32 }
 
 **No hot code reloading**: Rust is compiled. Actors can't change code at runtime.
 
-**The OTP vocabulary is there, but you drive it**: Acton has `OneForOne`, `OneForAll`, and `RestForOne` strategies and `Permanent` / `Temporary` / `Transient` restart policies — the concepts port over directly. What doesn't port over is the supervisor process doing the restarting. Acton delivers a `ChildTerminated` message to the parent and gives you `SupervisionStrategy::decide()` and `RestartLimiter` as helpers; recreating the child is your handler's job.
+Choose `OneForOne`, `OneForAll` or `RestForOne` on the supervisor. The child’s restart policy determines which terminations trigger recovery. Keep the `SupervisedChild` returned by `supervise_with` to observe or await a replacement.
 
 **No links/monitors**: There's no `link`/`monitor` distinction. A child notifies its parent — and only its parent — provided it was created with a parent reference in its `ActorConfig`.
 
@@ -533,8 +610,8 @@ struct SetValue { value: i32 }
 3. **Identify mutation**: Separate read-only handlers (`act_on`) from state-changing ones (`mutate_on`)
 4. **Skip the future when you can**: Handlers with no `.await` should use `mutate_on_sync` / `act_on_sync`
 5. **Handle async differently**: Use `Reply::pending` for async work — and remember the future must be `Send + 'static`
-6. **Use envelope pattern**: Replace `ask` with reply envelopes
-7. **Write your supervision**: Handle `ChildTerminated` in the parent; nothing restarts automatically
+6. Implement `Request` for each query. Call `ask` and reply through the envelope.
+7. Register a blueprint with `supervise_with` for children that should restart.
 
 ---
 

@@ -1,6 +1,9 @@
 ---
 title: Performance
-description: Optimizing actor systems for throughput and latency.
+nextjs:
+  metadata:
+    title: Performance
+    description: Optimizing actor systems for throughput and latency.
 ---
 
 Acton Reactive is built for performance. Understanding how actors work helps you optimize for your specific needs.
@@ -66,7 +69,7 @@ For a production workload with well-tested handlers, you can turn it off:
 
 ```toml
 [dependencies]
-acton-reactive = { version = "10", default-features = false }
+acton-reactive = { version = "11", default-features = false }
 ```
 
 {% callout type="warning" title="Know what you're trading" %}
@@ -200,14 +203,18 @@ Both queries are now sitting in their target inboxes and are processed independe
 let a = actor1_handle.ask(Query1).await?;
 let b = actor2_handle.ask(Query2).await?;
 
-// Concurrent: both actors work at once.
-let (a, b) = tokio::try_join!(
-    actor1_handle.ask(Query1),
-    actor2_handle.ask(Query2),
-)?;
+// Concurrent requests using owned handles and Acton's scheduler.
+let first = actor1_handle.clone();
+let second = actor2_handle.clone();
+let left = runtime::spawn(async move { first.ask(Query1).await });
+let right = runtime::spawn(async move { second.ask(Query2).await });
+let (a, b) = (left.await??, right.await??);
 ```
 
-This is the main performance trap `ask` introduces, and the reason `send` remains the default for work you do not need an answer to.
+The first `?` handles a task failure and the second handles a failed
+request. The surrounding function must accept both errors. Dropping the
+other handle on early return leaves its task running. Use `send` if the
+caller has no use for a response.
 
 ---
 
@@ -242,9 +249,9 @@ builder.mutate_on::<Cleanup>(|actor, _envelope| {
 
 // Schedule periodic cleanup
 let cleanup_handle = handle.clone();
-tokio::spawn(async move {
+runtime::spawn(async move {
     loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        runtime::time::sleep(Duration::from_secs(60)).await;
         cleanup_handle.send(Cleanup).await;
     }
 });

@@ -2,7 +2,7 @@
 title: Handler Types
 nextjs:
   metadata:
-    title: Handler Types - acton-reactive
+    title: Handler Types
     description: Understanding the six handler types - mutate_on, act_on, their sync variants, and the fallible try_ variants.
 ---
 
@@ -396,7 +396,7 @@ actor.mutate_on::<Process>(|actor, ctx| {
     let data = actor.model.input.clone();
 
     Reply::pending(async move {
-        let result = tokio::task::spawn_blocking(move || {
+        let result = runtime::task::spawn_blocking(move || {
             expensive_computation(&data)
         }).await.unwrap();
         // Note: can't update actor.model here

@@ -1,6 +1,9 @@
 ---
 title: Testing Actors
-description: Strategies for testing actor-based code without sleeping.
+nextjs:
+  metadata:
+    title: Testing Actors
+    description: Strategies for testing actor-based code without sleeping.
 ---
 
 Actors are inherently testable. Their message-based interface makes it clear what inputs you can send and what behaviours to verify.
@@ -8,7 +11,7 @@ Actors are inherently testable. Their message-based interface makes it clear wha
 The one thing that makes actor tests hard is knowing *when* to assert. This page is mostly about that.
 
 {% callout type="warning" title="Do not sleep to wait for a message" %}
-`tokio::time::sleep` in a test is a guess about scheduling, and a guess that fails under load, on a busy CI machine, or on a different number of cores. It is the single largest source of flaky actor tests.
+`runtime::time::sleep` in a test is a guess about scheduling, and a guess that fails under load, on a busy CI machine, or on a different number of cores. It is the single largest source of flaky actor tests.
 
 Acton's own documentation-example suite used to synchronise this way. Twenty-six of those tests turned out to be racy: measured over ten runs, individual tests failed anywhere from one to ten times out of ten. They now use the barriers on this page, and fail zero times in twenty.
 
@@ -17,11 +20,14 @@ There is always something real to wait for. The rest of this page is what.
 
 ## The acton_test helper
 
-The workspace ships a companion crate, `acton_test`, which acton-reactive's own test suite uses. Its `#[acton_test]` attribute runs your async test on a Tokio runtime and installs a panic hook that captures panics from spawned actor tasks, so a panicking handler fails the test with the original message and location instead of going unnoticed.
+The `acton_test` companion crate runs each async test on an isolated
+Acton runtime. Its panic hook records panics on that runtime's threads,
+including those from spawned actor tasks. This lets the harness fail a test
+even if the actor recovers from a handler panic.
 
 ```toml
 [dev-dependencies]
-acton_test = "9"
+acton_test = "11"
 ```
 
 ```rust
@@ -33,7 +39,11 @@ async fn test_counter_increments() {
 }
 ```
 
-Plain `#[tokio::test]` also works, but `#[acton_test]` gives better failure reporting when actors panic.
+The default is two workers. Select `#[acton_test(worker_threads = 4)]`
+for a larger pool or `#[acton_test(flavor = "current_thread")]` for a
+single driver. Use `#[acton_test(allow_panics)]` when a test intentionally
+triggers a worker panic and checks the result. A panic escaping the test
+body still reaches the Rust test harness.
 
 ---
 
@@ -218,17 +228,20 @@ Two steps, because they prove different things:
 Do not sleep waiting for a restart. `SupervisedChild` publishes what you need:
 
 ```rust
-let worker = supervisor
+let mut worker = supervisor
     .supervise_with::<Worker>(&runtime, config, blueprint)
     .await?;
 
 // Wait for the first incarnation to be up.
 let first = worker.wait_running().await?;
 
+// A Permanent policy restarts after a normal stop.
+let next = worker.status().generation().next();
 first.stop().await?;
-
-// Wait for the specific incarnation the restart produces.
-let second = worker.wait_generation(RestartGeneration::FIRST.next()).await?;
+let second = runtime::time::timeout(
+    std::time::Duration::from_secs(5),
+    worker.wait_generation(next),
+).await??;
 assert_eq!(second.id(), first.id(), "a restart keeps the child's identity");
 ```
 
@@ -289,7 +302,7 @@ Even a correct barrier can hang if the code under test is broken. A test that ha
 ```rust
 const PATIENCE: Duration = Duration::from_secs(5);
 
-let count = tokio::time::timeout(PATIENCE, handle.ask(GetCount))
+let count = runtime::time::timeout(PATIENCE, handle.ask(GetCount))
     .await
     .expect("the counter must answer")?;
 ```

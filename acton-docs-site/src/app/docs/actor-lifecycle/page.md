@@ -2,7 +2,7 @@
 title: Actor Lifecycle
 nextjs:
   metadata:
-    title: Actor Lifecycle - acton-reactive
+    title: Actor Lifecycle
     description: Understanding actor states, lifecycle hooks, and the startup/shutdown sequence.
 ---
 
@@ -151,9 +151,9 @@ actor.after_start(|actor| {
 
     Reply::pending(async move {
         // Start a periodic timer
-        tokio::spawn(async move {
+        runtime::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                runtime::time::sleep(Duration::from_secs(60)).await;
                 self_handle.send(Heartbeat).await;
             }
         });
@@ -264,7 +264,7 @@ sequenceDiagram
 **Key points:**
 - The actor's MPSC channel is created earlier, when `new_actor()` builds the actor
 - `before_start` runs inline inside `start().await`, in the caller's task, before anything is spawned
-- `start()` then spawns a Tokio task for the actor and returns the handle immediately
+- `start()` then spawns an Acton task for the actor and returns the handle immediately
 - `after_start` runs as the actor task begins, immediately before the message loop — it may still be running when `start()` returns
 - Messages sent right after `start()` queue in the channel and are processed once the loop begins
 
@@ -365,7 +365,9 @@ Even if a hook errors or panics, the actor still starts — provided the default
 Hooks are great for test assertions:
 
 ```rust
-#[tokio::test]
+use acton_test::prelude::acton_test;
+
+#[acton_test]
 async fn test_actor_processes_all_messages() {
     let mut runtime = ActonApp::launch_async().await;
     let mut actor = runtime.new_actor::<Counter>();

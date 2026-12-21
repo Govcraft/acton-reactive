@@ -1,6 +1,9 @@
 ---
 title: What Are Actors?
-description: Understand the actor model — a simpler way to think about concurrent code.
+nextjs:
+  metadata:
+    title: What Are Actors?
+    description: Understand the actor model — a simpler way to think about concurrent code.
 ---
 
 Actors are independent workers that communicate through messages. Instead of sharing memory and coordinating access with locks, each actor owns its data and interacts only by sending and receiving messages.
@@ -73,7 +76,7 @@ When two `Increment` messages arrive, they're processed sequentially. No locks, 
 
 ## Actors Are Lightweight
 
-Unlike operating system threads, actors are cheap. They're Rust structs with a message queue, running on Tokio's async runtime.
+Each managed actor is a Rust struct with a message queue. Acton schedules many actor tasks on the same worker threads.
 
 You can create thousands:
 
@@ -103,7 +106,7 @@ If you've used Actix or other actor frameworks, Acton's approach will feel famil
 
 - **No async_trait boilerplate** — Handlers use `mutate_on` and `act_on` methods
 - **Context-based messaging** — Handlers receive a `MessageContext`, not the raw message
-- **Tokio-native** — Built directly on Tokio, not a separate runtime
+- **Standalone scheduler**. Acton drives both actor tasks and ordinary futures.
 
 The `mutate_on` vs `act_on` distinction is key — it determines sequential vs concurrent handler execution.
 {% /callout %}

@@ -1,9 +1,65 @@
 ---
 title: Integration
-description: Working with databases, HTTP, and the async Rust ecosystem.
+nextjs:
+  metadata:
+    title: Integration
+    description: Working with databases, HTTP, and the async Rust ecosystem.
 ---
 
-Acton Reactive runs on Tokio. Handler futures require `Send + 'static`, so database and HTTP futures can be awaited directly even when they are not `Sync`.
+Acton drives handler futures on its own scheduler. A client that works on any
+executor needs only a `Send + 'static` future. Check for runtime-specific
+I/O requirements separately from Rust's trait bounds.
+
+## When to add an adapter
+
+| Application | Integration |
+| --- | --- |
+| Managed actors, timers, supervision and Unix IPC | `acton-reactive` alone |
+| An existing runtime that can poll a portable actor future | `acton-core` |
+| HTTP, database or network clients that require Tokio drivers inside Acton workers | `acton_tokio::TokioContext` and the application's Tokio runtime |
+| A handler consuming an existing bounded Tokio channel | `acton_tokio::TokioInbox` |
+| Firmware with an existing static Embassy channel | `acton_embassy::EmbassyInbox` |
+
+For a service that uses a Tokio-based client, add `acton-tokio` and
+`tokio` directly. Enable the Tokio features required by that client.
+For this example, enable `rt-multi-thread`, `net` and `time`. Add
+`signal` if you use the shutdown example below.
+
+```rust
+use acton_reactive::prelude::*;
+use acton_tokio::TokioContext;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let io = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let acton = runtime::Builder::new_multi_thread()
+        .thread_context(TokioContext::new(io.handle().clone()))
+        .build()?;
+
+    acton.block_on(async {
+        let mut app = ActonApp::launch_async().await;
+        let task = runtime::spawn(async {
+            tokio::net::TcpListener::bind(("127.0.0.1", 0)).await
+        });
+        let listener = task.await??;
+        println!("Listening on {}", listener.local_addr()?);
+        app.shutdown_all().await?;
+        Ok(())
+    })
+}
+```
+
+The I/O runtime must stay alive and drive its services until Acton shuts
+down. Create clients inside `block_on` or Acton tasks. The context enters
+Tokio on the root and worker threads. `runtime::spawn` schedules on Acton,
+while `tokio::spawn` schedules on Tokio. Starting an application with
+`#[tokio::main]` alone leaves Acton's workers outside that context.
+
+For Embassy, a borrowed receiver has no sender-disconnect event. Have the
+handler return `ControlFlow::Break` to stop it. Any unread messages remain
+in the shared channel.
 
 ## Await I/O in the Handler
 
@@ -39,7 +95,7 @@ builder.mutate_on::<FetchDone>(|actor, ctx| {
 
 The runtime tracks the returned future for concurrency limits and shutdown. Clone owned inputs before the async block because handler futures are `'static`. Actor state, messages, and the reusable callback closure still require `Sync`.
 
-When migrating a named callback with an explicit `Pin<Box<dyn Future<Output = ()> + Send + Sync>>` return type, remove `Sync` from that signature. Inline closures normally infer the v10 signature automatically.
+When migrating a named callback with an explicit `Pin<Box<dyn Future<Output = ()> + Send + Sync>>` return type, remove `Sync` from that signature. Inline closures normally infer this automatically.
 
 ---
 
@@ -118,7 +174,8 @@ Read-only `act_on` queries run concurrently within the actor's limit. A `mutate_
 
 ## HTTP Servers
 
-Actors can handle HTTP requests. Pass actor handles to your HTTP framework:
+For Axum, pass actor handles to the router and call `serve().await`
+inside the `block_on` with Tokio context above.
 
 ```rust
 use axum::{Router, routing::get, extract::State};
@@ -131,8 +188,7 @@ async fn get_count(
     "Incremented".to_string()
 }
 
-#[acton_main]
-async fn main() {
+async fn serve() {
     let mut runtime = ActonApp::launch_async().await;
 
     // Set up actor
@@ -144,11 +200,14 @@ async fn main() {
         .with_state(counter);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
-    axum::serve(listener, router).await.unwrap();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; })
+        .await.unwrap();
+    runtime.shutdown_all().await.unwrap();
 }
 ```
 
-For request-response, use a probe pattern or channels to collect responses.
+Enable Tokio's `signal` feature for this example. To collect a typed response, use `handle.ask(request).await`.
 
 ---
 
@@ -169,7 +228,7 @@ struct ProcessMessage { data: String }
 builder.mutate_on::<StartConsuming>(|actor, _envelope| {
     let handle = actor.handle().clone();
 
-    tokio::spawn(async move {
+    runtime::spawn(async move {
         loop {
             // Fetch from external queue
             if let Some(msg) = fetch_from_queue().await {
@@ -186,7 +245,9 @@ builder.mutate_on::<StartConsuming>(|actor, _envelope| {
 
 ## Background Tasks
 
-Spawn background work from actors:
+Return a `Reply::pending` future when actor shutdown must wait for
+completion. The following detached task can outlive the actor. Retain and
+cancel its handle if the work should stop with the actor.
 
 ```rust
 #[acton_message]
@@ -199,7 +260,7 @@ builder.mutate_on::<StartBackgroundTask>(|actor, envelope| {
     let handle = actor.handle().clone();
     let task_id = envelope.message().id;
 
-    tokio::spawn(async move {
+    runtime::spawn(async move {
         // Long-running work
         let result = perform_work().await;
 
@@ -230,14 +291,21 @@ Enable the feature:
 let mut runtime = ActonApp::launch_async().await;
 
 runtime.ipc_registry().register::<GetPrice>("GetPrice");
+runtime.ipc_registry().register::<Price>("Price");
 
 let mut service = runtime.new_actor_with_name::<PriceService>("prices".to_string());
 service
-    .act_on::<GetPrice>(|actor, ctx| { /* ... */ })
+    .act_on::<GetPrice>(|actor, ctx| {
+        let price = actor.model.lookup(&ctx.message().symbol);
+        let reply = ctx.reply_envelope();
+        Reply::pending(async move { reply.send(price).await })
+    })
     .expose_for_ipc();              // reachable as "prices"
 service.start().await;
 
-let listener = runtime.start_ipc_listener().await?;
+let mut config = IpcConfig::default();
+config.socket.app_name = Some("prices".into());
+let listener = runtime.start_ipc_listener_with_config(config).await?;
 ```
 
 **Client side** — `IpcClient` connects over a Unix domain socket and gives you fire-and-forget, request-response, and subscriptions:
@@ -245,7 +313,9 @@ let listener = runtime.start_ipc_listener().await?;
 ```rust
 use acton_reactive::ipc::{IpcClient, IpcConfig, IpcEnvelope};
 
-let client = IpcClient::connect(IpcConfig::load().socket_path()).await?;
+let mut config = IpcConfig::default();
+config.socket.app_name = Some("prices".into());
+let client = IpcClient::connect(config.socket_path()).await?;
 
 let response = client.request(IpcEnvelope::new_request(
     "prices",
@@ -256,7 +326,7 @@ let response = client.request(IpcEnvelope::new_request(
 client.disconnect().await?;
 ```
 
-Messages that cross the boundary need serde derives — `#[acton_message(ipc)]` adds them for you.
+Define `PriceService::lookup` to return a `Price` and register both wire types. Add `serde` with its `derive` feature and use `#[acton_message(ipc)]` on both messages.
 
 See [IPC Setup](/docs/ipc-setup) to get a socket running, [IPC Patterns](/docs/ipc-patterns) for request-response, streaming, and push subscriptions, and [Advanced IPC](/docs/advanced/ipc) for the wire protocol.
 
@@ -264,18 +334,18 @@ See [IPC Setup](/docs/ipc-setup) to get a socket running, [IPC Patterns](/docs/i
 
 ## Graceful Shutdown
 
-Coordinate shutdown with external resources:
+In a service using the Tokio context above, stop actors before closing
+their database pool. Call this function from the configured runtime.
 
 ```rust
-#[acton_main]
-async fn main() {
+async fn run_service() {
     let mut runtime = ActonApp::launch_async().await;
     let database_pool = setup_database().await;
 
     let actors = setup_actors(&mut runtime, &database_pool).await;
 
     // Wait for shutdown signal
-    tokio::signal::ctrl_c().await.ok();
+    tokio::signal::ctrl_c().await.expect("signal handler failed");
 
     // Shutdown actors first
     runtime.shutdown_all().await.ok();

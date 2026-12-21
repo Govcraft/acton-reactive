@@ -1,6 +1,9 @@
 ---
 title: Troubleshooting
-description: Common problems and their solutions.
+nextjs:
+  metadata:
+    title: Troubleshooting
+    description: Common problems and their solutions.
 ---
 
 Solutions to common issues when working with Acton Reactive.
@@ -96,6 +99,14 @@ let data = Arc::new(value);
 
 ## Runtime Errors
 
+### A library reports a missing Tokio reactor
+
+Acton 11 schedules its own tasks. Check whether the failing HTTP,
+database or networking client requires a Tokio driver. Enter that
+driver through [`TokioContext`](/docs/advanced/integration) on the
+Acton worker threads that poll the client. Simply adding Tokio to
+`Cargo.toml` leaves those threads outside its runtime.
+
 ### A handler panicked — did my actor die?
 
 **No, not by default.** The `catch-handler-panics` feature is enabled by default. It wraps every handler dispatch in `catch_unwind`, so a panicking handler is caught and logged with `error!` and the actor **keeps processing messages**. A panic does not terminate the actor and does not trigger the supervision flow.
@@ -111,7 +122,7 @@ If you want a panicking handler to bring the actor down instead — or you've me
 
 ```toml
 [dependencies]
-acton-reactive = { version = "10", default-features = false }
+acton-reactive = { version = "11", default-features = false }
 ```
 
 For *expected* failures, don't rely on panics at all. Use `try_mutate_on` / `try_act_on` with a real error type and register an `on_error` handler:
@@ -225,7 +236,7 @@ builder.act_on::<HeavyWork>(|actor, envelope| {
 
     Reply::pending(async move {
         // Move to blocking thread pool
-        let result = tokio::task::spawn_blocking(move || {
+        let result = runtime::task::spawn_blocking(move || {
             heavy_computation(&data)
         }).await.unwrap();
 
@@ -253,9 +264,9 @@ builder.mutate_on::<Cleanup>(|actor, _envelope| {
 
 // Schedule cleanup
 let cleanup_handle = handle.clone();
-tokio::spawn(async move {
+runtime::spawn(async move {
     loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        runtime::time::sleep(Duration::from_secs(60)).await;
         cleanup_handle.send(Cleanup).await;
     }
 });
@@ -340,7 +351,9 @@ Setting `read_timeout_ms = 0` means idle connections are never reaped. This supp
 **Solution**: Always shutdown in tests:
 
 ```rust
-#[tokio::test]
+use acton_test::prelude::acton_test;
+
+#[acton_test]
 async fn test() {
     let mut runtime = ActonApp::launch_async().await;
     // ... test code ...
@@ -360,7 +373,9 @@ async fn test() {
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
-#[tokio::test]
+use acton_test::prelude::acton_test;
+
+#[acton_test]
 async fn test() {
     let mut runtime = ActonApp::launch_async().await;
     let count = Arc::new(AtomicI32::new(0));
