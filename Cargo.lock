@@ -35,7 +35,6 @@ dependencies = [
  "chrono",
  "crossterm",
  "dashmap",
- "derive-new",
  "divan",
  "dyn-clone",
  "futures",
@@ -72,10 +71,8 @@ dependencies = [
 name = "acton_test_macro"
 version = "10.0.0"
 dependencies = [
- "parking_lot",
  "quote",
  "syn 2.0.111",
- "tracing",
 ]
 
 [[package]]

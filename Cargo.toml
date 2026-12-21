@@ -8,14 +8,13 @@ members = ["acton-macro", "acton-test", "acton-reactive", "acton-test-macro"]
 version = "10.0.0"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
-homepage = "https://github.com/Govcraft/acton-reactive"
+homepage = "https://govcraft.github.io/acton-reactive/"
 repository = "https://github.com/Govcraft/acton-reactive"
 
 # Centralized dependencies
 [workspace.dependencies]
 # Internal crates
 acton-macro = { version = "10.0.0", path = "acton-macro" }
-acton-reactive = { path = "acton-reactive", version = "10.0.0" }
 acton_test = { path = "acton-test", version = "10.0.0" }
 acton_test_macro = { version = "10.0.0", path = "acton-test-macro" }
 
@@ -50,7 +49,6 @@ parking_lot = "0.12.3"
 acton-ern = "2"
 static_assertions = "1.1.0"
 dyn-clone = "1.0.17"
-derive-new = "0.7.0"
 rand = "0.9.1"
 
 # Dev/test dependencies

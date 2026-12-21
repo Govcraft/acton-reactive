@@ -13,8 +13,6 @@ proc-macro = true
 [dependencies]
 syn.workspace = true
 quote.workspace = true
-tracing.workspace = true
-parking_lot.workspace = true
 
 [lints]
 workspace = true

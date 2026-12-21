@@ -3,13 +3,10 @@
 # Check if a directory has changes since the last commit or tag
 has_changes = $(shell git diff --quiet HEAD -- $(1) || echo "changed")
 
-# Command to prepare Cargo.toml files for release
+# Cargo resolves versioned paths such as acton-executor in the packaged
+# manifests. Verify the whole workspace without rewriting the source files.
 prepare-release:
-	@echo "Preparing Cargo.toml files for publishing..."; \
-	for crate in acton-test acton-macro acton-reactive; do \
-		echo "Updating dependencies in $$crate/Cargo.toml..."; \
-		sed -i.bak -E 's|path = "\.\./[a-zA-Z0-9_-]+"|version = "3.0.0-beta.1"|g' $$crate/Cargo.toml; \
-	done
+	cargo package --workspace --locked --allow-dirty
 
 # Command to check, bump, and publish acton-test if there are changes
 publish-test:

@@ -16,7 +16,6 @@
 
 use crate::common::ActorSender;
 use acton_ern::prelude::*;
-use derive_new::new; // Keep using derive_new for the constructor
 
 /// Represents the addressable endpoint of an actor, combining its identity and inbox channel.
 ///
@@ -27,7 +26,7 @@ use derive_new::new; // Keep using derive_new for the constructor
 /// This struct is typically used within message envelopes
 /// ([`OutboundEnvelope`](crate::message::OutboundEnvelope)) to specify
 /// the sender and recipient of a message.
-#[derive(new, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct MessageAddress {
     /// The sender part of the MPSC channel for the actor's inbox.
     pub(crate) address: ActorSender,
@@ -36,6 +35,11 @@ pub struct MessageAddress {
 }
 
 impl MessageAddress {
+    /// Pairs an actor's inbox sender with its identifier.
+    pub const fn new(address: ActorSender, sender: Ern) -> Self {
+        Self { address, sender }
+    }
+
     /// Returns the root name component of the actor's identifier (`Ern`).
     ///
     /// This provides a simple string representation of the actor's base name.
