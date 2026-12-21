@@ -40,7 +40,7 @@ rand.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 mti = "2"
-acton_test = { path = "../acton-test" }
+acton_test = { version = "11.0.0", path = "../acton-test" }
 ctrlc = "3.5.4"
 futures-channel = "0.3.34"
 
