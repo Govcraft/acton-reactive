@@ -1,10 +1,41 @@
 # Standalone future scheduling
 
-**Release requirement for Acton 10.1.** A release must run independent Rust
+**Release requirement for Acton 11.0.** A release must run independent Rust
 futures and portable actors from a synchronous entry point with Acton as
 the only scheduler. Passing the Tokio and Embassy integrations alone is
 insufficient. Keep these integrations available to applications that already
 have a runtime.
+
+The same requirement applies to managed actors. A fresh application that
+depends on `acton-reactive` must launch, supervise, schedule messages, ask
+for replies and shut down using only Acton's executor. Enabling IPC must
+preserve that property. A runtime-specific integration is an explicit
+choice by the application.
+
+## Managed execution plan
+
+1. Move the workspace to 11.0.0, use the published `acton-ern` 4 and MTI 2
+   together, and keep identity outside scheduling. Changing the public ERN,
+   Tokio exports and actor tracking API requires a major release.
+2. Keep `Scheduler<N>` and its scoped tasks available without `std`. Add an
+   opt-in `std` runtime to `acton-executor`. A builder selects a current-thread
+   loop or a worker pool. The owner drives a borrowed root with `block_on`.
+   A clonable handle submits owned, dynamically spawned futures. Dropping a
+   join handle detaches its task. Explicit abort, panic and runtime shutdown
+   must release pending work and resolve joiners. No locks across user code.
+3. Support deadlines, cancellation, task tracking, bounded channels, watched
+   state and one-time results. Test backpressure, racing notifications,
+   completion before registration, cancellation and cleanup of timers.
+4. Migrate the managed actor driver, broker, supervision, reply paths,
+   scheduled messages, main and test macros. Keep existing delivery order,
+   read barriers, independent clocks, shutdown deadlines and restart rules.
+   Synchronous launch must keep the broker alive across calls.
+5. Drive Unix IPC on Acton with an I/O readiness provider. Verify framing,
+   admission, concurrent requests, disconnects, subscriptions and shutdown.
+   Keep Tokio and Embassy interoperability in separate adapter crates.
+6. Gate release packaging on a standalone consumer and dependency checks.
+   Run the workspace feature matrix, lint and package checks, portable
+   cross-target builds and simulator examples. Document the v10 migration.
 
 ## Who does what
 
