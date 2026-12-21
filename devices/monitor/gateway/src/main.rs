@@ -3,8 +3,17 @@
 
 mod control;
 
-use acton_monitor::{ADJUSTED, Decision, NORMAL, Observation, Packet, Transport};
-use acton_reactive::prelude::*;
+use acton_monitor::{
+    ADJUSTED, Check, Decision, Incoming, NORMAL, Observation, Packet, THERMOSTAT, Transport,
+};
+use acton_reactive::{
+    distributed::DeviceGateway,
+    portable::{
+        link::{Frame, MAX_FRAME_LEN},
+        routing::Error as RoutingError,
+    },
+    prelude::*,
+};
 use anyhow::{Context, ensure};
 use async_io::Async;
 use control::{Confirmation, SetLimit};
@@ -16,6 +25,50 @@ use std::{
     time::Duration,
 };
 use zeroize::Zeroizing;
+
+#[acton_actor]
+struct Thermostat;
+
+#[acton_message]
+struct Evaluate(Check);
+
+impl Request for Evaluate {
+    type Response = bool;
+}
+
+// The authenticated device can ask exactly one hosted operation. Record the
+// sequence and actual decision in the handler, independently of telemetry.
+async fn thermostat(app: &mut ActorRuntime) -> anyhow::Result<DeviceGateway> {
+    let mut actor = app.new_actor::<Thermostat>();
+    actor.act_on::<Evaluate>(|_, ctx| {
+        let check = ctx.message().0;
+        let alarm = check.alarm();
+        println!(
+            "CHECK {} {} {} {}",
+            check.sequence,
+            check.degrees,
+            check.limit,
+            u8::from(alarm)
+        );
+        let reply = ctx.reply_envelope();
+        Reply::pending(async move { reply.send(alarm).await })
+    });
+    let handle = actor.start().await;
+    let mut gateway = DeviceGateway::new();
+    gateway.register::<Check, _, _>(THERMOSTAT, move |request| {
+        let target = handle.clone();
+        async move {
+            target
+                .ask_with_timeout(Evaluate(request), Duration::from_millis(100))
+                .await
+                .map_err(|error| match error {
+                    AskError::TimedOut { .. } => RoutingError::Timeout,
+                    _ => RoutingError::Unavailable,
+                })
+        }
+    })?;
+    Ok(gateway)
+}
 
 #[acton_actor]
 struct Dashboard;
@@ -230,14 +283,27 @@ async fn actors(app: &mut ActorRuntime, file: File) -> ActorHandle {
 async fn serve(
     socket: Async<UdpSocket>,
     mut link: Transport,
+    mut gateway: DeviceGateway,
     supervisor: ActorHandle,
 ) -> anyhow::Result<()> {
     let mut buf = [0; size_of::<Packet>() + 1];
     let mut output = [0; size_of::<Packet>()];
     loop {
         let (n, peer) = socket.recv_from(&mut buf).await?;
-        let Ok((call, sample)) = link.receive(&mut buf[..n]) else {
+        let Ok(incoming) = link.receive_packet(&mut buf[..n]) else {
             continue;
+        };
+        let (call, sample) = match incoming {
+            Incoming::Reading(call, sample) => (call, sample),
+            Incoming::Rpc(call) => {
+                let mut bytes = [0; MAX_FRAME_LEN];
+                let Ok(n) = gateway.exchange(call, &mut bytes).await else {
+                    continue;
+                };
+                let packet = link.seal_rpc(Frame::decode(&bytes[..n])?, &mut output)?;
+                socket.send_to(packet, peer).await?;
+                continue;
+            }
         };
         let receipt = supervisor
             .ask(Reading {
@@ -287,6 +353,7 @@ async fn run(app: &mut ActorRuntime, args: &[String]) -> anyhow::Result<()> {
         "sequence,session,celsius,limit,alarm,rssi_dbm,dropped"
     )?;
     let supervisor = actors(app, file).await;
+    let gateway = thermostat(app).await?;
     let port = socket.get_ref().local_addr()?.port();
     let listener = control
         .map(|(bind, directory)| control::publish(app, supervisor.clone(), bind, directory))
@@ -298,7 +365,11 @@ async fn run(app: &mut ActorRuntime, args: &[String]) -> anyhow::Result<()> {
         println!("READY {port}");
     }
     io::stdout().flush()?;
-    runtime::time::timeout(Duration::from_secs(90), serve(socket, channel, supervisor)).await??;
+    runtime::time::timeout(
+        Duration::from_secs(90),
+        serve(socket, channel, gateway, supervisor),
+    )
+    .await??;
     if let Some(node) = listener {
         node.shutdown().await;
     }
