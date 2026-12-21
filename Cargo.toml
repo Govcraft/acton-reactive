@@ -25,7 +25,7 @@ tracing-appender = "0.2.3"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 toml = "0.8"
 
 # Proc-macro utilities

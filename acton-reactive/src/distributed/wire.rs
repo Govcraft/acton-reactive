@@ -110,6 +110,27 @@ mod tests {
     use futures_util::io::Cursor;
 
     #[test]
+    fn finite_numeric_inputs_survive_the_wire_bit_for_bit() {
+        runtime::block_on(async {
+            for offset in 0..1024 {
+                let bits = 1.0_f64.to_bits() + offset;
+                let result = Ok(serde_json::Value::from(f64::from_bits(bits)));
+                let packet = Packet::encode(&Frame::Answer { id: 1, result }).unwrap();
+                let mut stream = Cursor::new(Vec::new());
+                packet.write(&mut stream).await.unwrap();
+                stream.set_position(0);
+                let Frame::Answer {
+                    result: Ok(value), ..
+                } = read(&mut stream).await.unwrap()
+                else {
+                    panic!("expected a successful reply");
+                };
+                assert_eq!(value.as_f64().unwrap().to_bits(), bits);
+            }
+        });
+    }
+
+    #[test]
     fn lengths_are_checked_before_allocating_or_reading_a_body() {
         runtime::block_on(async {
             for size in [0_u32, 262_145, u32::MAX] {
