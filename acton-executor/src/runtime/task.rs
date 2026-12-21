@@ -2,11 +2,10 @@
 
 use core::future::{poll_fn, Future};
 use core::pin::Pin;
-use core::task::{Context, Poll};
+use core::task::{Context, Poll, Waker};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::pool::Ticket;
 pub use super::tracker::TaskTracker;
@@ -43,7 +42,15 @@ impl fmt::Display for JoinError {
 
 impl std::error::Error for JoinError {}
 
-type ResultFuture<T> = Pin<Box<dyn Future<Output = Result<T, JoinError>> + Send + Sync>>;
+// There is only one joiner. A detached task holds a weak reference so
+// dropping the handle immediately releases its waker and any stored output.
+enum Outcome<T> {
+    Pending(Option<Waker>),
+    Finished(Result<T, JoinError>),
+    Taken,
+}
+
+type Completion<T> = Mutex<Outcome<T>>;
 
 /// Await the outcome, or drop the handle to detach the task.
 ///
@@ -52,8 +59,7 @@ type ResultFuture<T> = Pin<Box<dyn Future<Output = Result<T, JoinError>> + Send 
 /// during that poll can still return its output.
 pub struct JoinHandle<T> {
     ticket: Arc<Ticket>,
-    finished: Arc<AtomicBool>,
-    outcome: ResultFuture<T>,
+    outcome: Arc<Completion<T>>,
 }
 
 impl<T> fmt::Debug for JoinHandle<T> {
@@ -72,15 +78,31 @@ impl<T> JoinHandle<T> {
 
     /// Whether the future has been dropped after completion or cancellation.
     pub fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Acquire)
+        !matches!(
+            *self.outcome.lock().unwrap_or_else(PoisonError::into_inner),
+            Outcome::Pending(_)
+        )
     }
 }
 
 impl<T> Future for JoinHandle<T> {
     type Output = Result<T, JoinError>;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.outcome.as_mut().poll(cx)
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // Cloning, dropping or invoking a foreign waker can reenter the runtime.
+        let wake = cx.waker().clone();
+        let mut state = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Outcome::Pending(waiter) = &mut *state {
+            let previous = waiter.replace(wake);
+            drop(state);
+            drop(previous);
+            Poll::Pending
+        } else if let Outcome::Finished(result) = core::mem::replace(&mut *state, Outcome::Taken) {
+            Poll::Ready(result)
+        } else {
+            drop(state);
+            panic!("polled a completed join handle")
+        }
     }
 }
 
@@ -92,8 +114,7 @@ pub(super) trait Runnable: Send {
 struct Owned<F: Future> {
     future: Pin<Box<F>>,
     output: Option<F::Output>,
-    reply: async_channel::Sender<Result<F::Output, JoinError>>,
-    finished: Arc<AtomicBool>,
+    reply: Weak<Completion<F::Output>>,
 }
 
 impl<F> Runnable for Owned<F>
@@ -111,16 +132,21 @@ where
             future,
             output,
             reply,
-            finished,
         } = *self;
         let result = if catch_unwind(AssertUnwindSafe(|| drop(future))).is_ok() {
             outcome.and_then(|()| output.ok_or(JoinError::Cancelled))
         } else {
             Err(JoinError::Panicked)
         };
-        finished.store(true, Ordering::Release);
-        // The receiver may already be gone because a detached task finished.
-        let _ = reply.try_send(result);
+        if let Some(reply) = reply.upgrade() {
+            let previous = {
+                let mut state = reply.lock().unwrap_or_else(PoisonError::into_inner);
+                core::mem::replace(&mut *state, Outcome::Finished(result))
+            };
+            if let Outcome::Pending(Some(wake)) = previous {
+                wake.wake();
+            }
+        }
     }
 }
 
@@ -132,21 +158,13 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let (reply, receiver) = async_channel::bounded(1);
-    let finished = Arc::new(AtomicBool::new(false));
+    let outcome = Arc::new(Mutex::new(Outcome::Pending(None)));
     let task = Owned {
         future: Box::pin(future),
         output: None,
-        reply,
-        finished: finished.clone(),
+        reply: Arc::downgrade(&outcome),
     };
-    let handle = JoinHandle {
-        ticket,
-        finished,
-        outcome: Box::pin(
-            async move { receiver.recv().await.unwrap_or(Err(JoinError::Cancelled)) },
-        ),
-    };
+    let handle = JoinHandle { ticket, outcome };
     (Box::new(task), handle)
 }
 

@@ -321,6 +321,50 @@ impl Wake for Counter {
 }
 
 #[test]
+fn joining_from_a_new_task_replaces_the_waiter_and_delivers_non_sync_output() {
+    let rt = local();
+    let first = Arc::new(Counter(AtomicUsize::new(0)));
+    let last = Arc::new(Counter(AtomicUsize::new(0)));
+    let mut job = pin!(rt.spawn(ready(Cell::new(42))));
+    for waiter in [&first, &last] {
+        let wake = Waker::from(waiter.clone());
+        assert!(job
+            .as_mut()
+            .poll(&mut Context::from_waker(&wake))
+            .is_pending());
+    }
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert!(!job.is_finished());
+    rt.block_on(task::yield_now());
+    assert!(job.is_finished());
+    assert_eq!(first.0.load(Ordering::Relaxed), 0);
+    assert_eq!(last.0.load(Ordering::Relaxed), 1);
+    assert_eq!(rt.block_on(job.as_mut()).unwrap().get(), 42);
+    assert!(job.is_finished());
+}
+
+#[test]
+fn detaching_releases_the_join_waker_and_discards_the_output_once() {
+    let rt = local();
+    let wake = Arc::new(Counter(AtomicUsize::new(0)));
+    let drops = Arc::new(AtomicUsize::new(0));
+    {
+        let mut job = pin!(rt.spawn(ready(DropCount(drops.clone()))));
+        let waker = Waker::from(wake.clone());
+        assert!(job
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(Arc::strong_count(&wake), 3);
+    }
+    assert_eq!(Arc::strong_count(&wake), 1);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    rt.block_on(task::yield_now());
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert_eq!(wake.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn cancelling_a_timer_drops_its_waker_and_an_earlier_timer_fires_first() {
     let wake = Arc::new(Counter(AtomicUsize::new(0)));
     let waker = Waker::from(wake.clone());
