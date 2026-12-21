@@ -5,9 +5,14 @@ use core::{
     future::{pending, ready, Future},
     pin::pin,
 };
+use std::{
+    sync::{Condvar, Mutex},
+    thread,
+    time::Duration,
+};
 
 use acton_core::{
-    executor::{Idle, Scheduler, Task},
+    executor::{Idle, Parker, Scheduler, Task},
     prelude::*,
 };
 
@@ -109,4 +114,83 @@ fn cancelling_a_suspended_actor_wakes_an_independently_scheduled_caller() {
     }
     assert_eq!(worker.as_mut().take_output(), None);
     assert_eq!(client.as_mut().take_output(), Some(Err(AskError::NoReply)));
+}
+
+/// A dedicated, latched event for one thread. The second flag lets the test
+/// wait until the runner has actually parked before the first delivery.
+struct ThreadEvent {
+    state: Mutex<EventState>,
+    changed: Condvar,
+}
+
+struct EventState {
+    notified: bool,
+    sleeping: bool,
+}
+
+impl ThreadEvent {
+    fn wait_for_sleep(&self) {
+        let sleeping = self
+            .changed
+            .wait_timeout_while(self.state.lock().unwrap(), Duration::from_secs(5), |s| {
+                !s.sleeping
+            })
+            .unwrap()
+            .0
+            .sleeping;
+        assert!(sleeping, "runner did not park on its empty mailbox");
+    }
+}
+
+impl Parker for ThreadEvent {
+    fn park(&self) {
+        self.state.lock().unwrap().sleeping = true;
+        self.changed.notify_all();
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(self.state.lock().unwrap(), Duration::from_secs(5), |s| {
+                !s.notified
+            })
+            .unwrap();
+        let notified = core::mem::take(&mut state.notified);
+        state.sleeping = false;
+        drop(state);
+        assert!(notified, "missed a mailbox wake");
+    }
+
+    fn unpark(&self) {
+        self.state.lock().unwrap().notified = true;
+        self.changed.notify_all();
+    }
+}
+
+#[test]
+fn a_remote_producer_wakes_a_parked_local_actor_and_finishes_the_drain() {
+    static EVENT: ThreadEvent = ThreadEvent {
+        state: Mutex::new(EventState {
+            notified: false,
+            sleeping: false,
+        }),
+        changed: Condvar::new(),
+    };
+    static SCHEDULER: Scheduler<1> = Scheduler::with_parker(&EVENT);
+    let mailbox = Mailbox::<(), 4>::new();
+    let (handle, inbox) = mailbox.open().unwrap();
+    let count = Cell::new(0);
+    let mut actor = Count(&count);
+    let mut worker = pin!(Task::new(inbox.run(&mut actor)));
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            EVENT.wait_for_sleep();
+            for _ in 0..4 {
+                handle.try_send(()).unwrap();
+            }
+            // Dropping the last handle must wake the receiver as well.
+        });
+        let mut runner = SCHEDULER.try_start().unwrap();
+        runner.spawn(worker.as_mut()).unwrap();
+        runner.run().unwrap();
+    });
+    assert_eq!(worker.as_mut().take_output(), Some(Exit::Drained));
+    assert_eq!(count.get(), 4);
 }
