@@ -2,7 +2,6 @@
 
 use acton_core::prelude::*;
 use core::future::{ready, Future};
-use embassy_futures::join::join3;
 
 #[acton_message]
 #[derive(Copy, Eq, PartialEq)]
@@ -97,7 +96,19 @@ pub const EXPECTED: Report = Report {
     peak: Celsius(34),
 };
 
-pub async fn exercise() -> Option<Report> {
+pub struct Pipeline<C, S, M> {
+    pub client: C,
+    pub sensor: S,
+    pub monitor: M,
+}
+
+pub fn prepare() -> Option<
+    Pipeline<
+        impl Future<Output = Option<Report>>,
+        impl Future<Output = Exit>,
+        impl Future<Output = Exit>,
+    >,
+> {
     static SENSOR: Mailbox<Command, 2> = Mailbox::new();
     static MONITOR: Mailbox<Command, 1> = Mailbox::new();
     static REPLY: ReplySlot<Report> = ReplySlot::new();
@@ -114,7 +125,7 @@ pub async fn exercise() -> Option<Report> {
     let Err(TrySendError::Full(third)) = handle.try_send(Command::Sample(Celsius(31))) else {
         return None;
     };
-    let client = async {
+    let client = async move {
         handle.send(third).await.ok()?;
         for sample in [28, 34, 24] {
             handle.send(Command::Sample(Celsius(sample))).await.ok()?;
@@ -123,13 +134,24 @@ pub async fn exercise() -> Option<Report> {
         handle.stop().await;
         report
     };
-    let (report, sensor_exit, monitor_exit) = join3(
+    Some(Pipeline {
         client,
-        sensor_inbox.with_turn_budget(budget).run(&mut sensor),
-        monitor_inbox.with_turn_budget(budget).run(&mut threshold),
-    )
-    .await;
-    if sensor_exit == Exit::Drained && monitor_exit == Exit::Drained {
+        sensor: async move { sensor_inbox.with_turn_budget(budget).run(&mut sensor).await },
+        monitor: async move {
+            monitor_inbox
+                .with_turn_budget(budget)
+                .run(&mut threshold)
+                .await
+        },
+    })
+}
+
+pub const fn finish(
+    report: Option<Report>,
+    sensor_exit: Exit,
+    monitor_exit: Exit,
+) -> Option<Report> {
+    if matches!((sensor_exit, monitor_exit), (Exit::Drained, Exit::Drained)) {
         report
     } else {
         None

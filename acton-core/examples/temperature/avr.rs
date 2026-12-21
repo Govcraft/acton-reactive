@@ -3,7 +3,7 @@
 use avr_device::atmega328p::{Peripherals, USART0};
 use panic_halt as _;
 
-use super::model::{exercise, EXPECTED};
+use super::{model::EXPECTED, standalone};
 
 fn write(uart: &USART0, bytes: &[u8]) {
     for &byte in bytes {
@@ -24,9 +24,8 @@ fn main() -> ! {
     uart.ucsr0b().write(|w| w.txen0().set_bit());
     write(&uart, b"Acton start\r\n");
 
-    // This finite test has no external input. Poll the cooperating futures
-    // together and report only after both actors finish shutdown.
-    match embassy_futures::block_on(exercise()) {
+    // Report only after the independent Acton tasks have finished twice.
+    match standalone::exercise_twice() {
         Some(report) if report == EXPECTED => {
             write(&uart, b"Acton OK: ");
             write(&uart, &[b'0' + report.samples]);

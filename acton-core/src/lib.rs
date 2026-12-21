@@ -4,16 +4,19 @@
 //! Portable actors with typed messages, bounded mailboxes and one-shot replies.
 //!
 //! Open a [`Mailbox`], give its [`Inbox`] to one actor task, and clone its
-//! [`ActorHandle`] for producers. The host polls the task. The same [`Actor`]
-//! implementation can run in a local executor or in a multithreaded runtime.
+//! [`ActorHandle`] for producers. The same [`Actor`]
+//! implementation can run in the standalone [`executor::Scheduler`] or in
+//! a multithreaded runtime.
 //!
 //! By default all storage is supplied by the caller. The `alloc` feature adds
 //! owned mailboxes and a fresh reply slot per ask. The optional `tokio` feature
 //! uses Tokio's deferred yield. Bare-metal applications supply a critical section.
 //!
 //! ```
+//! use acton_core::executor::{Scheduler, Task};
 //! use acton_core::prelude::*;
 //! use core::future::{ready, Future};
+//! use core::pin::pin;
 //!
 //! #[acton_actor]
 //! struct Counter(u32);
@@ -27,16 +30,23 @@
 //!     }
 //! }
 //!
-//! # embassy_futures::block_on(async {
+//! static SCHEDULER: Scheduler<1> = Scheduler::new();
 //! let mailbox = Mailbox::<u32, 2>::new();
 //! let (handle, inbox) = mailbox.open().unwrap();
 //! handle.try_send(2).unwrap();
 //! handle.try_send(3).unwrap();
 //! handle.close();
 //! let mut counter = Counter::default();
-//! assert_eq!(inbox.run(&mut counter).await, Exit::Drained);
+//! {
+//!     let mut task = pin!(Task::new(inbox.run(&mut counter)));
+//!     {
+//!         let mut runner = SCHEDULER.try_start().unwrap();
+//!         runner.spawn(task.as_mut()).unwrap();
+//!         runner.run().unwrap();
+//!     }
+//!     assert_eq!(task.as_mut().take_output(), Some(Exit::Drained));
+//! }
 //! assert_eq!(counter.0, 5);
-//! # });
 //! ```
 
 mod actor;
@@ -45,6 +55,8 @@ mod mailbox;
 mod request;
 mod shared;
 
+/// The standalone future scheduler and cooperative actor driver.
+pub use acton_executor as executor;
 pub use acton_executor::TurnBudget;
 pub use acton_macro::{acton_actor, acton_message};
 pub use actor::{Actor, Control, Exit};

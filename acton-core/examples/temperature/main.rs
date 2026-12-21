@@ -9,8 +9,8 @@ mod model;
 #[cfg(target_arch = "avr")]
 mod avr;
 
-#[cfg(not(target_arch = "avr"))]
-use model::{exercise, EXPECTED};
+#[cfg(target_arch = "avr")]
+mod standalone;
 
 #[cfg(all(target_os = "none", target_arch = "arm"))]
 use cortex_m as _;
@@ -21,10 +21,12 @@ use std::process;
 
 #[cfg(not(target_arch = "avr"))]
 async fn verify() {
-    let report = exercise()
-        .await
-        .expect("temperature pipeline exited cleanly");
-    assert_eq!(report, EXPECTED);
+    let tasks = model::prepare().expect("temperature mailboxes available");
+    let (report, sensor, monitor) =
+        embassy_futures::join::join3(tasks.client, tasks.sensor, tasks.monitor).await;
+    let report =
+        model::finish(report, sensor, monitor).expect("temperature pipeline exited cleanly");
+    assert_eq!(report, model::EXPECTED);
     println!(
         "Acton OK: {} samples, {} alarms, peak {} C",
         report.samples, report.alarms, report.peak.0

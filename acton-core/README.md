@@ -1,8 +1,9 @@
 # acton-core
 
 Write a typed actor once and run it on a microcontroller or a desktop.
-The default build uses `no_std` and requires no allocator. The host runs
-the futures and provides I/O. On bare metal the platform must also supply
+The default build uses `no_std` and requires no allocator. Run actor futures
+on Acton's standalone scheduler or an existing async runtime. The platform
+provides I/O. On bare metal the platform must also supply
 a `critical-section` implementation appropriate for the device.
 
 This is the portable API in the 10.1 workspace. It has a different API
@@ -43,9 +44,10 @@ async fn count() {
 }
 ```
 
-Call `count().await` on a host task. For ongoing traffic, poll the inbox
-and the producers concurrently. The [temperature example](examples/temperature/model.rs)
-joins two actors and a client in one task.
+Call `count().await` inside a task, or run it directly from synchronous code
+using `acton_core::executor::{Scheduler, Task}`. For ongoing traffic, schedule
+the inbox and producers concurrently. The [standalone temperature example](examples/temperature/standalone.rs)
+registers two actors and a client as three independent tasks.
 
 - **Storage.** Put a mailbox on the stack or declare it as a `static`.
   Capacity must be positive. A second `open()` returns `OpenError::Busy`
@@ -105,7 +107,7 @@ plain enum. Implement `Actor` directly for scoped or thread-local models.
 
 | Feature | Effect |
 | --- | --- |
-| Default | Use caller-provided mailboxes and reply slots. The host polls the actor future. |
+| Default | Use caller-provided storage and run on Acton or another executor. |
 | `alloc` | `channel::<M, N>()` creates owned endpoints. `handle.ask(request)` allocates a fresh reply slot. |
 | `tokio` | Yield through Tokio's scheduler. Requires `std`. |
 
@@ -120,14 +122,17 @@ Run these commands from the workspace root. A sensor actor forwards six
 simulated readings to a threshold actor. The test fills a mailbox, retries
 the rejected reading, requests a report and waits for both actors to drain.
 An alarm counts each transition from below 30 °C to at least 30 °C.
-A successful run prints `Acton OK: 6 samples, 2 alarms, peak 34 C`.
+A successful run reports `6 samples, 2 alarms, peak 34 C`.
 
 ### Desktop
 
-Run the [Embassy and Tokio entry points](examples/temperature/main.rs)
-with the same model.
+The [standalone entry point](examples/standalone/main.rs) runs the workload
+twice to verify that both mailboxes, the reply slot and the scheduler can
+be reused. The [Embassy and Tokio entry points](examples/temperature/main.rs)
+run the same application futures on an existing runtime.
 
 ```sh
+cargo run --locked -p acton-core --no-default-features --example standalone
 cargo run --locked -p acton-core --example temperature
 cargo run --locked -p acton-core --example temperature --features tokio
 ```
@@ -140,15 +145,15 @@ Install `qemu-system-arm` and use the MPS2-AN386 memory map from
 ```sh
 rustup target add thumbv7em-none-eabi
 RUSTFLAGS="-L $PWD/acton-executor/examples/mps2-an386 -C link-arg=-Tlink.x" \
-  cargo build --locked --release -p acton-core --example temperature --target thumbv7em-none-eabi
+  cargo build --locked --release -p acton-core --example standalone --target thumbv7em-none-eabi
 qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
-  -kernel target/thumbv7em-none-eabi/release/examples/temperature
+  -kernel target/thumbv7em-none-eabi/release/examples/standalone
 ```
 
 ### ATmega328P at 16 MHz
 
-The [AVR entry point](examples/temperature/avr.rs) polls the finite
-workload with `embassy_futures::block_on` and uses only USART0 TX at
+The [AVR entry point](examples/temperature/avr.rs) uses Acton's scheduler
+for both runs and reports the result over USART0 TX at
 9600 baud, 8N1. It reads no physical sensor. Install `avr-gcc`,
 `avr-libc` and `simavr` for a local simulation.
 
@@ -157,8 +162,8 @@ rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-s
 CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_STRIP=none \
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 RUSTFLAGS="-C target-cpu=atmega328p -C panic=abort" \
   cargo +nightly-2026-08-21 build -Zbuild-std=core --locked --release --target avr-none \
-  -p acton-core --no-default-features --example temperature
-simavr -m atmega328p -f 16000000 target/avr-none/release/examples/temperature.elf
+  -p acton-core --no-default-features --example standalone
+simavr -m atmega328p -f 16000000 target/avr-none/release/examples/standalone.elf
 ```
 
 The firmware idles after reporting. Press Ctrl+C to exit the simulator.
