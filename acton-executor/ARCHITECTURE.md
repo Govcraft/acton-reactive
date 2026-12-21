@@ -42,15 +42,51 @@ the standalone application in QEMU and simavr.
 4. Exercise the existing Tokio and Embassy paths separately to guard
    compatibility.
 
-## Identity stays outside the scheduler
+## Proposed addressing for exported actors
 
-A task slot only refers to work in this process. A portable actor handle
-admits messages to one mailbox instance. A managed actor also has an ERN
-for its place in the local hierarchy. None of these should encode a network
-location or require a directory lookup for a local wake.
+Use a canonical `agent://` URI to identify an actor across devices. Export
+only the actors a peer needs to reach. Local sends and scheduler wakes
+should work without a directory, transport or URI parser.
 
-For a future network bridge, a canonical `agent://` URI is a candidate for
-the stable identity of an exported actor. A gateway could resolve the URI
-to the current node and mailbox binding. A binding would need to expire
-on restart or migration so an old route cannot target a replacement actor.
-Resolution, transport and authorization belong above the scheduler.
+| Value | What it identifies | Where it belongs |
+| --- | --- | --- |
+| `agent://` URI | An exported identity across restarts and moves | Device or gateway directory |
+| ERN | A managed actor in the local hierarchy | Managed runtime |
+| Portable `ActorHandle` | One open generation of a typed mailbox | Producer or local route |
+| Scheduler slot | A future registered with the current runner | Scheduler internals |
+
+For example, consider
+`agent://govcraft.ai/telemetry/temperature/sensor_01h455vb4pex5vsknk084sn02q`.
+Compare the normalized trust root, capability path and agent ID together.
+Query parameters and fragments do not change the identity. Changing the
+trust root or capability path must miss this binding even if the ID matches.
+Authorize the request separately.
+
+Where the ID is compatible, reuse its MTI value for the ERN root. Register
+the mapping explicitly for child actors and other ERNs. A root ID alone
+cannot reconstruct the hierarchy or determine the trust root.
+
+Resolve the URI to a live handle once and send through that handle. If the
+actor closes, invalidate the binding and register the replacement explicitly.
+On a small link, a gateway can exchange the full address for a short
+connection-local route ID and generation. Reject old generations and
+discard all routes on reconnect. Never transmit a task slot or a handle.
+
+### What fits on a device
+
+An isolated prototype used the development versions of `agent-uri` 0.7 and
+`acton-ern` 4 with MTI 2. The owned and inline URI types agreed on the
+canonical address. A host test recovered the same ERN root from either
+representation. On an emulated Cortex-M4, `InlineAgentUri` parsed and
+compared addresses without an allocator.
+One URI occupied 528 bytes and a portable handle occupied 16 bytes.
+
+On a simulated ATmega328P, the full routing test exceeded flash and a
+parser-only test exhausted SRAM. A separate one-actor test used a gateway
+to resolve the URI. The device checked a route ID and generation before
+delivering each reading. It accepted two readings across a mailbox restart
+and rejected a delayed frame and an unknown route. That test used 7,908
+bytes of flash, 123 bytes of static SRAM and 393 bytes of observed peak stack.
+These measurements describe the test programs and can change with the
+compiler or parser. Address resolution remains a proposal outside the
+scheduler release checks.
