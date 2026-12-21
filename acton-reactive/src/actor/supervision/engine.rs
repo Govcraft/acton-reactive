@@ -43,8 +43,8 @@ use std::sync::Arc;
 
 use crate::runtime::sync::watch;
 
-use super::plan::{evaluate, RestartPlan, SupervisionOutcome};
-use super::registry::{PendingSlot, SlotState, StartRecorded, StartTicket};
+use super::plan::{evaluate, ExpectedTermination, RestartPlan, SupervisionOutcome};
+use super::registry::{ChildSlot, PendingSlot, SlotState, StartRecorded, StartTicket};
 use super::{
     BackoffDelay, ChildBlueprint, ChildIndex, ChildSpawner, NewSlot, SupervisedChild,
     SupervisionError, SupervisionRegistry, SupervisionState, SupervisionStatus, TypedSpawner,
@@ -620,6 +620,19 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
             return;
         };
 
+        // The replacement is already gone, and its start has yet to be
+        // reported. Deciding now would drop the notice as a stale one, and the
+        // report would then leave a dead child recorded as running for good.
+        // `record_started_child` picks it up from here.
+        if let Some(slot) = self.supervision.slot_mut(index) {
+            if slot.state() == SlotState::Restarting
+                && snapshot.expected == Some(ExpectedTermination::Stale)
+            {
+                slot.hold_early_termination(notice.clone());
+                return;
+            }
+        }
+
         let views = self.supervision.views();
         // The supervisor consults *its own* strategy, not the child's.
         // `for_supervised_child` builds a child's configuration and a reader may
@@ -885,7 +898,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         let engine_managed = self
             .supervision
             .slot(index)
-            .is_some_and(super::registry::ChildSlot::is_restartable);
+            .is_some_and(ChildSlot::is_restartable);
         if !engine_managed {
             return;
         }
@@ -1137,6 +1150,13 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
                         #[cfg(feature = "ipc")]
                         self.rebind_ipc_names(&message.child, handle);
                     }
+                    let early = self
+                        .supervision
+                        .slot_mut(message.index)
+                        .and_then(ChildSlot::take_early_termination);
+                    if let Some(notice) = early {
+                        self.record_child_terminated(&notice);
+                    }
                 } else {
                     // The slot moved on while the start was in flight, so
                     // nothing is supervising this child. It must not be left
@@ -1319,7 +1339,6 @@ mod tests {
 
     use acton_ern::Ern;
 
-    use super::super::registry::{ChildSlot, SlotState};
     use super::*;
     use crate::actor::{ChildIndex, RestartPolicy};
     use crate::common::{ActonApp, ActorRuntime};
@@ -1871,6 +1890,43 @@ mod tests {
     fn handle_for(id: &Ern) -> ActorHandle {
         let (outbox, _inbox) = crate::runtime::mpsc::channel(8);
         ActorHandle::new(id.clone(), outbox)
+    }
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn a_replacement_that_stops_before_its_start_is_reported_is_replaced_again() {
+        // A replacement runs as soon as it is spawned, and its start is
+        // reported by the task that spawned it. One that stops at once can
+        // have its termination arrive first. Dropping that notice as stale
+        // leaves a dead child recorded as running, which nothing ever revisits.
+        let mut runtime = ActonApp::launch_async().await;
+        let mut actor = supervisor(&mut runtime);
+        let child = queue_child(&mut actor, "worker", None);
+        let index = actor.supervision.index_of(&child).expect("a slot");
+        let slot = actor.supervision.slot_mut(index).expect("a slot");
+        slot.set_state(SlotState::Restarting);
+
+        actor.record_child_terminated(&ChildTerminated::new(
+            child.clone(),
+            crate::actor::TerminationReason::Normal,
+            RestartPolicy::Permanent,
+        ));
+        actor.record_started_child(&SupervisedChildStarted {
+            child: child.clone(),
+            index,
+            outcome: Ok(handle_for(&child)),
+        });
+
+        let slot = actor.supervision.slot(index).expect("a slot");
+        assert_eq!(
+            slot.state(),
+            SlotState::AwaitingBackoff,
+            "the replacement is down, so another one must be on its way"
+        );
+        assert_eq!(
+            slot.generation(),
+            RestartGeneration::FIRST.next(),
+            "the short-lived replacement still counts as an incarnation"
+        );
     }
 
     #[acton_test::prelude::acton_test(flavor = "current_thread")]

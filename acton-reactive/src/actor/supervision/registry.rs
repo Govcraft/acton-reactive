@@ -38,6 +38,7 @@ use super::plan::{ExpectedTermination, SlotSnapshot, SlotView};
 use super::{ChildSpawner, SupervisionError, SupervisionState, SupervisionStatus};
 use crate::actor::{RestartLimiter, RestartPolicy};
 use crate::common::ActorHandle;
+use crate::message::ChildTerminated;
 
 /// Monotonic incarnation counter for a supervised child slot.
 ///
@@ -490,6 +491,7 @@ pub struct ChildSlot {
     last_restart: Option<Instant>,
     status: watch::Sender<SupervisionStatus>,
     failure: Option<SupervisionError>,
+    early_termination: Option<ChildTerminated>,
 }
 
 impl ChildSlot {
@@ -603,6 +605,24 @@ impl ChildSlot {
     /// Moves the slot to the next incarnation.
     pub const fn advance_generation(&mut self) {
         self.generation = self.generation.next();
+    }
+
+    /// Keeps the notice of a replacement that stopped before its start was
+    /// reported.
+    ///
+    /// A replacement runs from the moment it is spawned, while the start task
+    /// still has to report it, so a short-lived one can have its termination
+    /// arrive first. Only the replacement can have sent a notice that arrives
+    /// in [`SlotState::Restarting`]: the incarnation it replaces was already
+    /// recorded as down, or the restart would not have been queued.
+    pub fn hold_early_termination(&mut self, notice: ChildTerminated) {
+        self.early_termination = Some(notice);
+    }
+
+    /// Takes the notice kept by
+    /// [`hold_early_termination`](Self::hold_early_termination), if any.
+    pub const fn take_early_termination(&mut self) -> Option<ChildTerminated> {
+        self.early_termination.take()
     }
 
     /// Notes that the child came back at `at`.
@@ -721,6 +741,7 @@ impl SupervisionRegistry {
             last_restart: None,
             status: new.status,
             failure: None,
+            early_termination: None,
         };
 
         slot.publish();
@@ -759,6 +780,7 @@ impl SupervisionRegistry {
             last_restart: None,
             status: new.status,
             failure: None,
+            early_termination: None,
         };
 
         slot.publish();
