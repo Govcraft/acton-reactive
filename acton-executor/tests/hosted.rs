@@ -4,7 +4,7 @@
 use acton_executor::runtime::{
     self, mpsc,
     task::{self, JoinError, TaskTracker},
-    time::{interval, sleep, sleep_until, timeout, Elapsed},
+    time::{interval, sleep, sleep_until, timeout, timeout_at, Elapsed, Timeout},
     Builder, Handle, Runtime,
 };
 use std::{
@@ -174,6 +174,18 @@ impl Drop for DropCount {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+#[test]
+fn an_absolute_deadline_does_not_restart_when_another_stage_begins() {
+    let rt = Builder::new_current_thread().build().unwrap();
+    let deadline = Instant::now();
+    let ready_stage: Timeout<_> = timeout_at(deadline, ready(17));
+    assert_eq!(rt.block_on(ready_stage), Ok(17));
+    assert_eq!(
+        rt.block_on(timeout_at(deadline, pending::<()>())),
+        Err(Elapsed)
+    );
 }
 
 #[test]

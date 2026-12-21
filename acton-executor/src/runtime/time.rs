@@ -178,7 +178,8 @@ impl std::error::Error for Elapsed {}
 pin_project! {
     // Pin the operation in its original slot. Moving it from an async
     // capture into a local pin would reserve space for it twice.
-    struct Timeout<F> {
+    /// A future bounded by a relative timeout or an absolute deadline.
+    pub struct Timeout<F> {
         #[pin]
         operation: Option<F>,
         timer: Sleep,
@@ -212,13 +213,19 @@ impl<F: Future> Future for Timeout<F> {
 
 /// Polls the operation first, then its deadline. An immediately ready result
 /// therefore wins even with a zero timeout. Expiration drops the operation.
-pub fn timeout<F: Future>(
-    duration: Duration,
-    future: F,
-) -> impl Future<Output = Result<F::Output, Elapsed>> {
+pub fn timeout<F: Future>(duration: Duration, future: F) -> Timeout<F> {
     Timeout {
         operation: Some(future),
         timer: sleep(duration),
+    }
+}
+
+/// Bounds an operation by a monotonic deadline shared across multiple stages.
+/// As with [`timeout`], an immediately ready operation wins the first poll.
+pub const fn timeout_at<F: Future>(deadline: Instant, future: F) -> Timeout<F> {
+    Timeout {
+        operation: Some(future),
+        timer: sleep_until(deadline),
     }
 }
 
