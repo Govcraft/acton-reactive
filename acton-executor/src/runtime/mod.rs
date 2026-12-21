@@ -25,6 +25,13 @@ mod tracker;
 use pool::Pool;
 use task::JoinHandle;
 
+/// Whether this target can start threads. A WebAssembly module cannot
+/// unless it is built for a threaded WASI target.
+const THREADS: bool = !cfg!(all(
+    target_family = "wasm",
+    any(target_os = "unknown", not(target_feature = "atomics"))
+));
+
 /// An integration guard. Its destructor restores the caller's execution context.
 pub trait ContextGuard {}
 impl<T> ContextGuard for T {}
@@ -196,6 +203,12 @@ impl Runtime {
     /// A current-thread runtime also services queued tasks while this call
     /// runs. It accepts a single driver at a time. Blocking an existing Acton
     /// worker or nesting this method would prevent unrelated tasks progressing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from inside an Acton runtime. On a target without
+    /// threads it also panics when no task is ready and no timer is armed,
+    /// because nothing could wake the caller.
     pub fn block_on<F: Future>(&self, root: F) -> F::Output {
         assert!(
             Handle::try_current().is_none(),
@@ -226,7 +239,12 @@ impl Runtime {
                 continue;
             }
             if !signal.ready.load(Ordering::Acquire) {
-                thread::park();
+                if THREADS {
+                    thread::park();
+                } else {
+                    // No timer thread or peer exists to unpark this one.
+                    time::sleep_until_alarm();
+                }
             }
         }
     }
