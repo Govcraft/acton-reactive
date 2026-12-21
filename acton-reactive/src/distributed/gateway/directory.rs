@@ -9,7 +9,7 @@ use acton_core::{
 };
 use futures_util::future::BoxFuture;
 
-use super::AgentUri;
+use super::{AgentUri, Verb};
 
 pub(super) type Response = Result<BoxFuture<'static, Result<Vec<u8>, Error>>, Error>;
 pub(super) type Handler = Box<dyn Fn(&[u8]) -> Response + Send + Sync>;
@@ -28,6 +28,7 @@ pub(super) struct Grant {
     uri: String,
     name: &'static str,
     session: u32,
+    pub verb: Verb,
     pub handler: Handler,
 }
 
@@ -51,7 +52,13 @@ impl Directory {
         Self(Vec::new())
     }
 
-    pub fn insert(&mut self, uri: &str, name: &'static str, handler: Handler) -> Result<(), Error> {
+    pub fn insert(
+        &mut self,
+        uri: &str,
+        name: &'static str,
+        verb: Verb,
+        handler: Handler,
+    ) -> Result<(), Error> {
         wire::validate(uri, name)?;
         if AgentUri::parse(uri)
             .map_err(|_| Error::Invalid)?
@@ -67,6 +74,7 @@ impl Directory {
             uri: uri.to_owned(),
             name,
             session: 0,
+            verb,
             handler,
         });
         if let Some(entry) = self

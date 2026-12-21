@@ -7,7 +7,11 @@ use std::{future::Future, time::Duration};
 
 use acton_core::{
     link::{Frame, Kind, MAX_FRAME_LEN, MAX_PAYLOAD_LEN},
-    routing::{wire::Part, Error, Rpc},
+    routing::{
+        wire::{self, Part},
+        Error, Rpc,
+    },
+    storage::Scope,
 };
 use serde::de::DeserializeOwned;
 
@@ -64,11 +68,82 @@ impl<const MAX: usize> DeviceGateway<MAX> {
         self.directory.insert(
             uri,
             R::NAME,
+            Verb::Invoke,
             Box::new(move |bytes| {
                 let result = call(R::decode(bytes)?);
                 Ok(Box::pin(async move { encode::<MAX>(&result.await?) }))
             }),
         )
+    }
+
+    /// Allow deliveries from one device outbox. The caller must bind the
+    /// provisioned scope to this authenticated device before registration.
+    ///
+    /// The application must persist each command and its result atomically
+    /// by scope and sequence. Return the saved result for an exact retry and
+    /// reject other content under that identity. Use `register_durable` with
+    /// the `ordered` feature to have Acton do this on replicated actor state.
+    /// Only this operation's queued form can reach the handler.
+    pub fn register_queued<R, F, Fut>(
+        &mut self,
+        uri: &str,
+        scope: Scope,
+        call: F,
+    ) -> Result<(), Error>
+    where
+        R: Rpc,
+        F: Fn(u64, R) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R::Response, Error>> + Send + 'static,
+    {
+        if !(wire::RECEIPT_HEADER..=usize::from(u16::MAX)).contains(&MAX) {
+            return Err(Error::TooLarge);
+        }
+        self.directory.insert(
+            uri,
+            R::NAME,
+            Verb::Deliver,
+            Box::new(move |bytes| {
+                let (bound, seq, command) = wire::read_delivery(bytes)?;
+                if bound != scope {
+                    return Err(Error::Denied);
+                }
+                let result = call(seq, R::decode(command)?);
+                Ok(Box::pin(async move { encode::<MAX>(&result.await?) }))
+            }),
+        )
+    }
+
+    /// Commit one device's sequenced commands through a fixed voter set.
+    ///
+    /// Authorize the scope and each gateway on all voters with
+    /// [`allow_device`](crate::durable::ReplicaConfig::allow_device).
+    /// The device never selects a different scope or physical voter.
+    /// Put any external observations in the command. The default recorded
+    /// clock and seed are zero.
+    #[cfg(feature = "ordered")]
+    pub fn register_durable<A: crate::durable::DurableActor>(
+        &mut self,
+        actor: crate::durable::DurableClient<A>,
+        scope: Scope,
+        timeout: Duration,
+    ) -> Result<(), Error>
+    where
+        A::Command: Rpc<Response = A::Reply>,
+        A::Reply: acton_core::routing::Payload,
+    {
+        if A::Command::NAME != A::Command::MESSAGE_TYPE {
+            return Err(Error::Invalid);
+        }
+        let uri = actor.address().to_owned();
+        self.register_queued::<A::Command, _, _>(&uri, scope, move |seq, command| {
+            let actor = actor.clone();
+            async move {
+                actor
+                    .deliver_device(scope, seq, command, timeout)
+                    .await
+                    .map_err(delivery)
+            }
+        })
     }
 
     /// Forward typed requests to the current authenticated owner of this
@@ -150,17 +225,20 @@ impl<const MAX: usize> DeviceGateway<MAX> {
         };
         tx.result = Some(match tx.verb {
             Verb::Resolve => self.directory.resolve(tx.route.session(), &tx.input),
-            Verb::Invoke => {
+            Verb::Invoke | Verb::Deliver => {
                 let Some(grant) = self.directory.granted(tx.route) else {
                     tx.result = Some(Err(Error::Stale));
                     return Ok(Part::Expired);
                 };
-                match (grant.handler)(&tx.input) {
-                    Ok(call) => call.await,
-                    Err(error) => Err(error),
+                if tx.verb == grant.verb {
+                    match (grant.handler)(&tx.input) {
+                        Ok(call) => call.await,
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    Err(Error::Denied)
                 }
             }
-            Verb::Deliver => Err(Error::Denied),
         });
         tx.output(0)
     }

@@ -15,6 +15,8 @@ mod store;
 mod actor;
 #[cfg(feature = "ordered")]
 mod client;
+#[cfg(all(feature = "ordered", feature = "portable"))]
+mod device;
 #[cfg(feature = "ordered")]
 pub use client::DurableClient;
 #[cfg(feature = "ordered")]

@@ -7,7 +7,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use super::{group::placement, shared::invalid, DurableActor, DurableRequest};
 use crate::{
-    distributed::{within, AgentUri, DeliveryError, Node, PeerId, RemoteActor},
+    distributed::{within, AgentUri, DeliveryError, Node, PeerId, RemoteActor, RemoteRequest},
     prelude::Clock,
 };
 
@@ -72,10 +72,24 @@ impl<A: DurableActor> DurableClient<A> {
         mut request: DurableRequest<A::Command>,
         timeout: Duration,
     ) -> Result<A::Reply, DeliveryError> {
+        request.target = Some(self.target);
+        self.retry(request, timeout).await
+    }
+
+    /// The canonical address shared by every voter in this fixed group.
+    pub fn address(&self) -> &str {
+        // Placement requires at least three distinct voters.
+        self.routes[0].address()
+    }
+
+    pub(super) async fn retry(
+        &self,
+        request: impl RemoteRequest<Response = A::Reply> + Clone,
+        timeout: Duration,
+    ) -> Result<A::Reply, DeliveryError> {
         if timeout.is_zero() {
             return Err(DeliveryError::Timeout);
         }
-        request.target = Some(self.target);
         let clock = self.clock.as_ref();
         within(clock, timeout, async {
             let mut pause = Duration::from_millis(10);

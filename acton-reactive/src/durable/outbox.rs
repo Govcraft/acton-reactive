@@ -2,7 +2,7 @@
 //! operations are reachable through this capability.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
 };
 
@@ -52,8 +52,17 @@ impl Route {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct DeviceGrant {
+    pub scope: [u8; 16],
+    pub gateways: BTreeSet<PeerId>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub(super) struct Routes {
+    // Preserve the v11.0 journal binding when no device is authorized.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceGrant>,
     pub incoming: BTreeMap<String, Route>,
     pub outgoing: BTreeMap<String, Route>,
 }
@@ -64,6 +73,11 @@ impl Routes {
             .values()
             .chain(self.outgoing.values())
             .flat_map(|r| r.members.iter().copied())
+            .chain(
+                self.devices
+                    .iter()
+                    .flat_map(|grant| grant.gateways.iter().copied()),
+            )
     }
 
     pub fn source(&self, peer: PeerId, source: StateRoot) -> Result<usize, DeliveryError> {

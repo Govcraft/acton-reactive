@@ -37,7 +37,10 @@ impl Group {
         let mut members = settings.members.clone();
         let (config, target) = placement::<A>(address, &mut members)?;
         let clients = if settings.local_only {
-            if !settings.clients.is_empty() || !settings.routes.incoming.is_empty() {
+            if !settings.clients.is_empty()
+                || !settings.routes.incoming.is_empty()
+                || !settings.routes.devices.is_empty()
+            {
                 return Err(invalid("local-only actors cannot have remote callers"));
             }
             let mut ids = members.clone();
@@ -47,7 +50,13 @@ impl Group {
             settings.clients.iter().copied().collect::<Vec<_>>()
         };
         let routes = settings.routes.clone();
-        let callers = clients.len() + routes.incoming.len();
+        #[cfg(feature = "portable")]
+        if !routes.devices.is_empty() && A::Command::MESSAGE_TYPE == super::device::OPERATION {
+            return Err(invalid(
+                "device delivery operation is reserved for gateway traffic",
+            ));
+        }
+        let callers = clients.len() + routes.incoming.len() + routes.devices.len();
         if !(1..=128).contains(&callers) {
             return Err(invalid(
                 "an ordered actor needs 1 to 128 authorized callers",
@@ -74,7 +83,10 @@ impl Group {
             ))
             .map_err(invalid)?,
         );
-        let scope = if routes.incoming.is_empty() && routes.outgoing.is_empty() {
+        let scope = if routes.incoming.is_empty()
+            && routes.outgoing.is_empty()
+            && routes.devices.is_empty()
+        {
             scope
         } else {
             digest(&bytes(&("acton.transactions.v1", scope, &routes)).map_err(invalid)?)
@@ -100,7 +112,7 @@ impl Group {
     }
 
     pub fn caller_count(&self) -> usize {
-        self.clients.len() + self.routes.incoming.len()
+        self.clients.len() + self.routes.incoming.len() + self.routes.devices.len()
     }
 
     pub fn delivery_caller(&self, peer: PeerId, packet: &Delivery) -> Result<usize, DeliveryError> {

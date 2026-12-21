@@ -225,6 +225,25 @@ fn client_export<A: DurableActor>(
     for &peer in &group.clients {
         export = export.allow(peer);
     }
+    #[cfg(feature = "portable")]
+    if !group.routes.devices.is_empty() {
+        for grant in &group.routes.devices {
+            for &peer in &grant.gateways {
+                export = export.allow(peer);
+            }
+        }
+        let group = group.clone();
+        let submissions = submissions.clone();
+        export =
+            export.forward::<super::device::Packet<A::Command>, _, _>(move |peer, packet| {
+                let tx = submissions.clone();
+                let group = group.clone();
+                async move {
+                    let caller = group.device_caller(peer, &packet)?;
+                    submit::<A>(&tx, caller, packet.request).await
+                }
+            })?;
+    }
     if !group.routes.incoming.is_empty() {
         for source in group.routes.incoming.values() {
             for &peer in &source.members {
