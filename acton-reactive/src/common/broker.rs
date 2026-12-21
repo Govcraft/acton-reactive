@@ -316,7 +316,7 @@ impl Broker {
         if let Some(mut entry) = subscribers.get_mut(&type_id) {
             if entry
                 .get(subscriber)
-                .is_some_and(|(_, active)| active.outbox.same_channel(&subscriber.1.outbox))
+                .is_some_and(|(_, active)| active.outbox().same_channel(subscriber.1.outbox()))
             {
                 entry.value_mut().remove(subscriber);
             }
@@ -337,7 +337,7 @@ impl Broker {
     /// * `subscriber`: The precise actor incarnation to remove.
     fn remove_all_subscriptions(subscribers: &Subscribers, subscriber: &ActorHandle) {
         subscribers.retain(|_, set| {
-            set.retain(|(_, handle)| !handle.outbox.same_channel(&subscriber.outbox));
+            set.retain(|(_, handle)| !handle.outbox().same_channel(subscriber.outbox()));
             !set.is_empty()
         });
     }

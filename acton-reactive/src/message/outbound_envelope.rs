@@ -50,15 +50,6 @@ pub struct OutboundEnvelope {
     pub(crate) cancellation_token: CancellationToken,
 }
 
-// Note: The PartialEq impl for MessageAddress is defined here, but ideally should be
-// in message_address.rs if it's generally applicable. Assuming it's needed here for now.
-/// Implements equality comparison for `MessageAddress` based on the sender's `Ern`.
-impl PartialEq for MessageAddress {
-    fn eq(&self, other: &Self) -> bool {
-        self.sender == other.sender // Compare based on Ern
-    }
-}
-
 /// Implements equality comparison for `OutboundEnvelope` based on the `return_address`.
 impl PartialEq for OutboundEnvelope {
     fn eq(&self, other: &Self) -> bool {
@@ -73,7 +64,7 @@ impl Eq for OutboundEnvelope {}
 impl Hash for OutboundEnvelope {
     fn hash<H: Hasher>(&self, state: &mut H) {
         // Hash only based on the return address's sender Ern, consistent with PartialEq.
-        self.return_address.sender.hash(state);
+        self.return_address.id().hash(state);
     }
 }
 
@@ -93,7 +84,7 @@ impl OutboundEnvelope {
     /// A new `OutboundEnvelope` instance.
     #[instrument(skip(return_address))]
     pub fn new(return_address: MessageAddress, cancellation_token: CancellationToken) -> Self {
-        trace!(sender = %return_address.sender, "Creating new OutboundEnvelope");
+        trace!(sender = %return_address.id(), "Creating new OutboundEnvelope");
         Self {
             return_address,
             recipient_address: None,
@@ -122,7 +113,7 @@ impl OutboundEnvelope {
         recipient_address: MessageAddress,
         cancellation_token: CancellationToken,
     ) -> Self {
-        trace!(sender = %return_address.sender, recipient = %recipient_address.sender, "Creating new OutboundEnvelope with recipient");
+        trace!(sender = %return_address.id(), recipient = %recipient_address.id(), "Creating new OutboundEnvelope with recipient");
         Self {
             return_address,
             recipient_address: Some(recipient_address),
@@ -158,7 +149,7 @@ impl OutboundEnvelope {
 
     pub(crate) async fn send_message_inner(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
         if let Err(error) = self.try_send_dyn(message).await {
-            error!(sender = %self.return_address.sender, %error, "Message delivery failed");
+            error!(sender = %self.return_address.id(), %error, "Message delivery failed");
         }
     }
 
@@ -242,7 +233,7 @@ impl OutboundEnvelope {
             .unwrap_or(&self.return_address);
 
         let envelope = Envelope::new(message, self.return_address.clone(), target_address.clone());
-        Self::deliver(&target_address.address, &self.cancellation_token, envelope).await
+        Self::deliver(target_address.channel(), &self.cancellation_token, envelope).await
     }
 
     pub(crate) async fn deliver(
@@ -314,7 +305,7 @@ impl OutboundEnvelope {
             .as_ref()
             .unwrap_or(&self.return_address);
         let envelope = Envelope::new(message, self.return_address.clone(), target.clone());
-        match target.address.try_send(envelope) {
+        match target.channel().try_send(envelope) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(IpcError::TargetBusy),
             Err(TrySendError::Closed(_)) => {

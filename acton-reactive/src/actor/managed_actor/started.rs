@@ -31,9 +31,7 @@ use crate::common::{
     Envelope, FutureBoxReadOnlyOutcome, OutboundEnvelope, ReactorItem, ReactorMap,
     ReadOnlyHandlerError,
 };
-use crate::message::{
-    CascadeTerminate, ChildTerminated, MessageAddress, RemoveAllSubscriptions, SystemSignal,
-};
+use crate::message::{CascadeTerminate, ChildTerminated, RemoveAllSubscriptions, SystemSignal};
 use crate::traits::ActorHandleInterface;
 
 /// Type-state marker for a [`ManagedActor`] that is actively running and processing messages.
@@ -158,47 +156,25 @@ mod driver;
 
 /// Implements methods specific to a `ManagedActor` in the `Started` state.
 impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
-    /// Creates a new [`OutboundEnvelope`] originating from this actor.
+    /// Uses this actor's mailbox as the return address.
     ///
-    /// This helper function constructs an envelope suitable for sending a message
-    /// from this actor to another recipient. The envelope's `return_address`
-    /// will be set to this actor's [`MessageAddress`]. The `recipient_address`
-    /// field will be `None` initially and should typically be set using the
-    /// envelope's methods before sending.
-    ///
-    /// # Returns
-    ///
-    /// An [`OutboundEnvelope`] configured with this actor as the sender.
-    /// Returns `None` only if the actor's handle somehow lacks an outbox, which
-    /// should not occur under normal circumstances.
+    /// With no explicit recipient, a send goes to this actor. Returns
+    /// `None` if the actor has no cancellation token.
     pub fn new_envelope(&self) -> Option<OutboundEnvelope> {
         self.cancellation_token.clone().map(|cancellation_token| {
-            OutboundEnvelope::new(
-                MessageAddress::new(self.handle.outbox.clone(), self.id.clone()),
-                cancellation_token,
-            )
+            OutboundEnvelope::new(self.handle.reply_address(), cancellation_token)
         })
     }
 
-    /// Creates a new [`OutboundEnvelope`] addressed to this actor's parent.
+    /// Addresses the parent and directs replies to this actor's mailbox.
     ///
-    /// This is a convenience method for creating an envelope specifically for
-    /// replying or sending a message to the actor that supervises this one.
-    /// It clones the parent's return address information.
-    ///
-    /// # Returns
-    ///
-    /// *   `Some(OutboundEnvelope)`: An envelope configured to be sent to the parent,
-    ///     if this actor has a parent. The `return_address` will be the parent's address,
-    ///     and the `recipient_address` will be this actor's address.
-    /// *   `None`: If this actor does not have a parent (i.e., it's a top-level actor).
+    /// Returns `None` if this actor has no parent or no cancellation token.
     pub fn new_parent_envelope(&self) -> Option<OutboundEnvelope> {
-        // Only construct if both parent and cancellation_token exist
         let cancellation_token = self.cancellation_token.clone()?;
         self.parent.as_ref().map(|parent_handle| {
             OutboundEnvelope::new_with_recipient(
-                MessageAddress::new(self.handle.outbox.clone(), self.id.clone()), // Self is sender
-                parent_handle.reply_address(), // Parent is recipient
+                self.handle.reply_address(),
+                parent_handle.reply_address(),
                 cancellation_token,
             )
         })
@@ -717,9 +693,9 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         let tracked = self.registration.is_some()
             && self
                 .broker
-                .outbox
-                .same_channel(&self.runtime.0.broker.outbox);
-        if !tracked && !self.broker.outbox.is_closed() {
+                .outbox()
+                .same_channel(self.runtime.0.broker.outbox());
+        if !tracked && !self.broker.outbox().is_closed() {
             trace!(
                 "Unsubscribing actor {} from all broker subscriptions.",
                 self.id()

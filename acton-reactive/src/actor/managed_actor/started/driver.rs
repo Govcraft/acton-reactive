@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 1);
         assert!(task.as_mut().poll(&mut cx).is_pending());
         assert_eq!(count.load(Ordering::Relaxed), 2);
-        assert!(sender.outbox.is_closed());
+        assert!(sender.outbox().is_closed());
         assert_eq!(
             task.as_mut().poll(&mut cx),
             Poll::Ready(TerminationReason::Normal)

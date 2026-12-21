@@ -67,10 +67,8 @@ use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 #[derive(Debug, Clone)]
 pub struct ActorHandle {
     pub(super) root: Option<Arc<super::roots::Slot>>,
-    /// The unique identifier (`Ern`) for the actor this handle refers to.
-    pub(crate) id: Ern,
-    /// The sender part of the MPSC channel connected to the actor's inbox.
-    pub(crate) outbox: ActorSender,
+    /// One address owns both the actor identity and its mailbox sender.
+    address: MessageAddress,
     /// Tracks the actor's main task and potentially other associated tasks.
     tracker: TaskTracker,
     /// Optional reference to the parent (supervisor) actor's handle
@@ -125,8 +123,7 @@ impl ActorHandle {
     #[inline]
     pub(crate) fn new(id: Ern, outbox: ActorSender) -> Self {
         Self {
-            id,
-            outbox,
+            address: MessageAddress::new(outbox, id),
             root: None,
             tracker: TaskTracker::new(),
             parent: None,
@@ -136,6 +133,11 @@ impl ActorHandle {
             executor: None,
             clock: Arc::new(SystemClock),
         }
+    }
+
+    /// Access the exact mailbox generation, even if a restarted actor has the same ERN.
+    pub(crate) fn outbox(&self) -> &ActorSender {
+        self.address.channel()
     }
 
     /// Creates a placeholder `ActorHandle` for use as a default broker reference.
@@ -328,13 +330,13 @@ impl ActorHandle {
     /// The shared body of the three scheduling methods, written once so they
     /// cannot drift apart: they differ only in the [`Plan`] they build.
     fn schedule(&self, message: impl ActonMessage, plan: Plan) -> ScheduledSend {
-        trace!(recipient = %self.id, ?plan, "Arming a scheduled send");
+        trace!(recipient = %self.address.id(), ?plan, "Arming a scheduled send");
         arm(
             &self.executor(),
             Schedule {
                 clock: Arc::clone(&self.clock),
                 envelope: self.create_envelope(Some(self.reply_address())),
-                outbox: self.outbox.clone(),
+                outbox: self.outbox().clone(),
                 message: Box::new(message),
                 plan,
             },
@@ -355,7 +357,7 @@ impl Subscriber for ActorHandle {
 /// Implements equality comparison based on the actor's unique ID (`Ern`).
 impl PartialEq for ActorHandle {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.address == other.address
     }
 }
 
@@ -365,7 +367,7 @@ impl Eq for ActorHandle {}
 /// Implements hashing based on the actor's unique ID (`Ern`).
 impl Hash for ActorHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
+        self.address.id().hash(state);
     }
 }
 
@@ -404,10 +406,10 @@ impl ActorHandle {
         trace!(
             "Child actor {} started, adding to parent {} children map",
             child_id,
-            self.id
+            self.address.id()
         );
         self.children()
-            .insert(handle.id.to_string(), handle.clone());
+            .insert(handle.address.id().to_string(), handle.clone());
 
         // Ask the supervising actor's own task to record the child. The map
         // written just above is shared by every clone of this handle, so the
@@ -461,7 +463,7 @@ impl ActorHandle {
         // suspended. Closing serializes with start's conditional registration.
         tracker.close();
         if tracker.is_empty() {
-            self.outbox.close();
+            self.outbox().close();
             if let Some(root) = &self.root {
                 root.retire();
             }
@@ -471,13 +473,13 @@ impl ActorHandle {
         // Create an envelope to send the signal from self to self.
         let self_envelope = self.create_envelope(Some(self.reply_address()));
 
-        trace!(actor = %self.id, signal = ?signal, "Sending stop signal");
+        trace!(actor = %self.address.id(), signal = ?signal, "Sending stop signal");
         self_envelope.send(signal).await;
 
         // Wait for the actor's main task and any tracked tasks to finish.
         tracker.wait().await;
 
-        trace!(actor = %self.id, "Actor terminated successfully.");
+        trace!(actor = %self.address.id(), "Actor terminated successfully.");
         Ok(())
     }
 
@@ -588,7 +590,7 @@ impl ActorHandle {
             futures_util::select_biased! {
                 answer = outcome.wait().fuse() => answer.clone(),
                 () = self.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
-                    supervisor: self.id.clone(),
+                    supervisor: self.address.id().clone(),
                 }),
                 () = closed.fuse() => outcome.get().map_or_else(
                     || Err(SupervisionError::RegistrationLost { child: child_id.clone() }),
@@ -603,7 +605,11 @@ impl ActorHandle {
             return Err(error);
         }
 
-        Ok(SupervisedChild::new(child_id, self.id.clone(), receiver))
+        Ok(SupervisedChild::new(
+            child_id,
+            self.address.id().clone(),
+            receiver,
+        ))
     }
 
     /// Stops a supervised child and removes it from supervision.
@@ -713,7 +719,7 @@ impl ActorHandle {
         futures_util::select_biased! {
             answer = outcome.wait().fuse() => answer.clone(),
             () = self.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
-                supervisor: self.id.clone(),
+                supervisor: self.address.id().clone(),
             }),
             () = async { while alive.changed().await.is_ok() {} }.fuse() => {
                 // The message was handled and then dropped, which closes the
@@ -739,17 +745,20 @@ impl Broadcaster for ActorHandle {
     ///
     /// * `message`: The message payload (must implement `ActonMessage`) to be broadcast.
     fn broadcast(&self, message: impl ActonMessage) -> impl Future<Output = ()> + Send + Sync + '_ {
-        trace!("Attempting broadcast via handle: {}", self.id);
+        trace!("Attempting broadcast via handle: {}", self.address.id());
         async move {
             if let Some(broker_handle) = self.broker.as_ref() {
-                trace!("Broker found for handle {}, sending BrokerRequest", self.id);
+                trace!(
+                    "Broker found for handle {}, sending BrokerRequest",
+                    self.address.id()
+                );
                 // Send the BrokerRequest to the actual broker actor.
                 broker_handle.send(BrokerRequest::new(message)).await;
             } else {
                 // Log an error if no broker is configured for this actor handle.
                 error!(
                     "No broker configured for actor handle {}, cannot broadcast.",
-                    self.id
+                    self.address.id()
                 );
             }
         }
@@ -764,16 +773,16 @@ impl ActorHandleInterface for ActorHandle {
         let address = self.reply_address();
         let envelope = Envelope::new(Arc::new(message), address.clone(), address);
         if let Err(error) =
-            OutboundEnvelope::deliver(&self.outbox, &self.cancellation_token, envelope).await
+            OutboundEnvelope::deliver(self.outbox(), &self.cancellation_token, envelope).await
         {
-            error!(sender = %self.id, %error, "Message delivery failed");
+            error!(sender = %self.address.id(), %error, "Message delivery failed");
         }
     }
 
     /// Returns the [`MessageAddress`] for this actor, used for sending replies.
     #[inline]
     fn reply_address(&self) -> MessageAddress {
-        MessageAddress::new(self.outbox.clone(), self.id.clone())
+        self.address.clone()
     }
 
     /// Creates an [`OutboundEnvelope`] for sending a message from this actor.
@@ -790,7 +799,11 @@ impl ActorHandleInterface for ActorHandle {
     #[instrument(skip(self))]
     fn create_envelope(&self, recipient_address: Option<MessageAddress>) -> OutboundEnvelope {
         let return_address = self.reply_address();
-        trace!(sender = %return_address.sender.root(), recipient = ?recipient_address.as_ref().map(|r| r.sender.root().as_str()), "Creating envelope");
+        trace!(
+            sender = %return_address.name(),
+            recipient = ?recipient_address.as_ref().map(MessageAddress::name),
+            "Creating envelope"
+        );
         if let Some(recipient) = recipient_address {
             OutboundEnvelope::new_with_recipient(
                 return_address,
@@ -861,13 +874,13 @@ impl ActorHandleInterface for ActorHandle {
     /// Returns a clone of the actor's unique Entity Resource Name (`Ern`).
     #[inline]
     fn id(&self) -> Ern {
-        self.id.clone()
+        self.address.id().clone()
     }
 
     /// Returns the actor's root name (the first part of its `Ern`) as a String.
     #[inline]
     fn name(&self) -> String {
-        self.id.root().to_string()
+        self.address.id().root().to_string()
     }
 
     /// Returns a clone of this `ActorHandle`.
@@ -918,7 +931,7 @@ impl ActorHandleInterface for ActorHandle {
         use std::sync::Arc;
         async move {
             let envelope = self.create_envelope(Some(self.reply_address()));
-            trace!(recipient = %self.id, "Sending boxed message via IPC");
+            trace!(recipient = %self.address.id(), "Sending boxed message via IPC");
             // Convert Box to Arc for the internal send mechanism
             let arc_message: Arc<dyn ActonMessage + Send + Sync> = Arc::from(message);
             envelope.send_arc(arc_message).await;
@@ -961,8 +974,8 @@ impl ActorHandleInterface for ActorHandle {
                 self.cancellation_token.clone(),
             );
             trace!(
-                recipient = %self.id,
-                reply_to = ?envelope.return_address.sender.root().as_str(),
+                recipient = %self.address.id(),
+                reply_to = ?envelope.return_address.name(),
                 "Sending boxed message with custom reply-to via IPC"
             );
             // Convert Box to Arc for the internal send mechanism
@@ -993,7 +1006,7 @@ impl ActorHandleInterface for ActorHandle {
     ) -> Result<(), crate::common::ipc::IpcError> {
         use std::sync::Arc;
         let envelope = self.create_envelope(Some(self.reply_address()));
-        trace!(recipient = %self.id, "Trying to send boxed message via IPC (backpressure-aware)");
+        trace!(recipient = %self.address.id(), "Trying to send boxed message via IPC (backpressure-aware)");
         // Convert Box to Arc for the internal send mechanism
         let arc_message: Arc<dyn ActonMessage + Send + Sync> = Arc::from(message);
         envelope.try_send_arc(arc_message)
@@ -1029,8 +1042,8 @@ impl ActorHandleInterface for ActorHandle {
             self.cancellation_token.clone(),
         );
         trace!(
-            recipient = %self.id,
-            reply_to = ?envelope.return_address.sender.root().as_str(),
+            recipient = %self.address.id(),
+            reply_to = ?envelope.return_address.name(),
             "Trying to send boxed message with custom reply-to via IPC (backpressure-aware)"
         );
         // Convert Box to Arc for the internal send mechanism

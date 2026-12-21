@@ -155,7 +155,7 @@ struct Native {
 
 impl Native {
     fn live(&self) -> bool {
-        !self.actor.outbox.is_closed() && !self.actor.cancellation_token.is_cancelled()
+        !self.actor.outbox().is_closed() && !self.actor.cancellation_token.is_cancelled()
     }
 
     async fn handle(&self, call: Call, plan: &Plan) -> Result<(Response, Image), DeliveryError> {
@@ -183,7 +183,7 @@ impl Native {
 impl Drop for Native {
     fn drop(&mut self) {
         // A panic in a user-supplied query must still close this root.
-        self.actor.outbox.close();
+        self.actor.outbox().close();
     }
 }
 

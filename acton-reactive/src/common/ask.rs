@@ -14,53 +14,38 @@
  * limitations under that License.
  */
 
-//! Request/reply support: the machinery behind
-//! [`ask`](crate::traits::ActorHandleInterface::ask).
+//! Local requests and replies for [`ask`](crate::traits::ActorHandleInterface::ask).
 //!
 //! # How a reply finds its way home
 //!
-//! A reply is routed by address, and an address is a channel sender: [`MessageAddress`]
-//! pairs an `mpsc::Sender<Envelope>` with an identifier. Every handler registrar builds
-//! its reply envelope by swapping the inbound envelope's `recipient` and `reply_to`, so
-//! `ctx.reply_envelope().send(..)` always delivers to whatever address the *sender*
-//! stamped on the request.
+//! Each call owns a private one-slot inbox. The request carries its
+//! sending half as `reply_to`. A handler swaps the recipient and return
+//! addresses when it calls `ctx.reply_envelope()`. The reply therefore
+//! reaches the right caller even when several requests run concurrently.
 //!
-//! `ask` exploits that: it mints a private one-slot channel, stamps the sending half on
-//! the request as `reply_to`, and awaits the receiving half. Each call gets its own
-//! channel, so correlation is structural — there is no correlation-id map to keep, and
-//! two concurrent asks cannot be confused with one another. (The IPC client does keep
-//! such a map, because it multiplexes many requests over a single socket. In-process
-//! there is nothing to multiplex.)
+//! [`MessageAddress`] creates the private inbox's diagnostic ERN only if
+//! someone reads it. Local delivery uses the channel itself. The IPC
+//! client needs a correlation table because it shares one connection.
 //!
-//! # Why this cannot hang
+//! # When a request ends without a reply
 //!
-//! Two mechanisms, layered, because neither covers the other's cases.
+//! **Channel closure.** [`exchange`] moves the only reply sender into
+//! the request. When the actor drops the last copy without replying,
+//! the receiver reports end-of-stream. This covers several cases.
 //!
-//! **Channel closure — precise, and usually immediate.** [`exchange`] drops its own
-//! copy of the reply sender *before* awaiting. From that moment the only surviving
-//! senders live inside the [`Envelope`] handed to the actor, so when that envelope is
-//! dropped every sender disappears at once and the receiver reports end-of-stream
-//! rather than waiting. The envelope is dropped on every path that ends without a
-//! reply:
+//! * The handler returns without replying.
+//! * The actor stops before processing the queued request.
+//! * The handler panics.
+//! * A restart replaces the mailbox holding the request.
 //!
-//! * the handler returns without replying — the common `Reply::ready()` case;
-//! * the actor stops with the request on the far side of the shutdown boundary — a
-//!   stopping actor drains what is already queued behind its stop signal, then closes
-//!   its inbox, and anything past that point is let go;
-//! * the handler panics, under either `catch-handler-panics` regime;
-//! * the actor is restarted, which builds a wholly new mailbox and drops the old one.
-//!
-//! Each of those returns [`AskError::NoReply`] in microseconds, naming what happened.
-//! Keeping a second sender alive across the await would silently defeat this, which is
-//! what [`exchange`]'s explicit `drop` is there to prevent.
+//! Dropping the last sender wakes the caller with [`AskError::NoReply`]
+//! without waiting for the deadline. A caller that kept a copy of the
+//! sender would miss that signal.
 //!
 //! **The deadline covers delivery and response.** Mailbox admission can
 //! stall while a queue is full. Once admitted, the handler might keep the
 //! reply address alive or wait on its own mailbox. [`DEFAULT_ASK_TIMEOUT`]
-//! bounds both phases together. Dropping the last reply address wakes
-//! a waiting caller immediately.
-//!
-//! [`ask`]: crate::traits::ActorHandleInterface::ask
+//! bounds both phases together.
 
 use std::any::type_name;
 use std::fmt;
@@ -310,9 +295,7 @@ where
 
 /// Performs the request/reply exchange, with no deadline of its own.
 ///
-/// Split out from [`send_request`] so the deadline wraps the operation as a whole. This
-/// is where the channel-closure guarantee lives; see the module documentation for why
-/// the `drop` below is load-bearing.
+/// [`send_request`] applies a single deadline to mailbox admission and the reply.
 async fn exchange<R>(
     recipient: MessageAddress,
     cancellation_token: CancellationToken,
@@ -321,34 +304,18 @@ async fn exchange<R>(
 where
     R: Request,
 {
-    // A handler that replies twice finds the channel closed on the second attempt,
-    // which is logged and discarded: `ask` promises exactly one answer.
     let (reply_sender, mut reply_receiver) = mpsc::channel::<Envelope>(REPLY_CHANNEL_CAPACITY);
 
-    let reply_address = MessageAddress::new(reply_sender, reply_identifier());
-    let envelope =
-        OutboundEnvelope::new_with_recipient(reply_address, recipient, cancellation_token);
-
-    envelope.try_send(request).await?;
-
-    // Load-bearing. `envelope` still holds a clone of the reply sender; while it lives
-    // the channel cannot close, so a request that is never answered would wait forever.
-    // Dropping it here leaves the actor's copy as the only one, which makes the reply
-    // channel close exactly when the actor lets go of the request.
-    drop(envelope);
+    // Move the only reply sender into the request. Keeping a copy
+    // through the receive would hide a handler that never replies.
+    let reply_address = MessageAddress::for_reply(reply_sender);
+    let envelope = Envelope::new(Arc::new(request), reply_address, recipient.clone());
+    OutboundEnvelope::deliver(recipient.channel(), &cancellation_token, envelope).await?;
 
     let reply = reply_receiver.recv().await.map(|envelope| envelope.message);
     trace!(replied = reply.is_some(), "ask completed");
 
     classify_reply::<R::Response>(reply)
-}
-
-/// Mints the identifier carried by an `ask` reply address.
-///
-/// For logs and diagnostics only — replies are routed by channel, never by name — so a
-/// failure to build a decorated identifier is not worth propagating to the caller.
-fn reply_identifier() -> acton_ern::Ern {
-    acton_ern::Ern::with_root("ask-reply").unwrap_or_default()
 }
 
 #[cfg(test)]

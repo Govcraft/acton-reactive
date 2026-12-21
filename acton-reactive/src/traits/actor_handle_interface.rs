@@ -203,13 +203,16 @@ pub trait ActorHandleInterface: Send + Sync + Debug + Clone + 'static {
         request: R,
         timeout: std::time::Duration,
     ) -> impl Future<Output = Result<R::Response, crate::common::AskError>> + Send + '_ {
-        // The envelope is built only to borrow the cancellation token that governs
-        // sends to this actor; the request itself travels in an envelope whose return
-        // address is the private reply channel, not this actor.
-        let cancellation_token = self.create_envelope(None).cancellation_token;
-        let recipient = self.reply_address();
+        // create_envelope(None) already carries this handle's address
+        // and cancellation token. Reuse both for the request.
+        let route = self.create_envelope(None);
         trace!(recipient = %self.id(), "Asking actor and awaiting its reply");
-        crate::common::ask::send_request(recipient, cancellation_token, request, timeout)
+        crate::common::ask::send_request(
+            route.return_address,
+            route.cancellation_token,
+            request,
+            timeout,
+        )
     }
 
     /// Sends a message synchronously to a specified recipient actor.

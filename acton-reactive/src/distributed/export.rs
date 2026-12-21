@@ -42,7 +42,7 @@ impl Destination {
             Self::Gateway => return Ok(None),
         };
         if !handle.tracker().is_closed()
-            || handle.outbox.is_closed()
+            || handle.outbox().is_closed()
             || handle.cancellation_token.is_cancelled()
         {
             return Err(DeliveryError::Unavailable);
@@ -122,7 +122,7 @@ impl Export {
                         actor.reply_address(),
                     );
                     actor
-                        .outbox
+                        .outbox()
                         .try_send(envelope)
                         .map_err(|reason| match reason {
                             TrySendError::Closed(_) => DeliveryError::Unavailable,
