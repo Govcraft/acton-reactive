@@ -125,10 +125,7 @@ impl ActorRuntime {
         let runtime = self.clone();
         let new_actor = ManagedActor::new(Some(&runtime), Some(&actor_config));
         trace!("Registering new top-level actor: {}", new_actor.id());
-        self.0
-            .roots
-            .insert(new_actor.id.clone(), new_actor.handle.clone());
-        new_actor
+        self.register_root(new_actor)
     }
 
     /// Creates a new top-level actor builder (`ManagedActor<Idle, State>`) with a default name ("actor").
@@ -159,8 +156,10 @@ impl ActorRuntime {
 
     /// Returns the number of top-level actors currently registered in the runtime.
     ///
-    /// This count only includes actors directly created via the `ActorRuntime` and
-    /// does not include child actors supervised by other actors.
+    /// Counts builders and running roots across all runtime clones. A root
+    /// leaves when its builder is dropped, it is stopped before startup,
+    /// or its task exits. Keeping a completed actor's handle does not keep
+    /// it registered. Each live incarnation is counted separately.
     #[inline]
     #[must_use]
     pub fn actor_count(&self) -> usize {
@@ -204,10 +203,7 @@ impl ActorRuntime {
             "Created new actor builder with config, id: {}",
             new_actor.id()
         );
-        self.0
-            .roots
-            .insert(new_actor.id.clone(), new_actor.handle.clone());
-        new_actor
+        self.register_root(new_actor)
     }
 
     /// Returns a clone of the handle ([`BrokerRef`]) to the system's central message broker.
@@ -296,15 +292,26 @@ impl ActorRuntime {
     /// Returns [`IpcNameInUse`] if `name` is already registered to an actor.
     #[cfg(feature = "ipc")]
     pub fn ipc_expose(&self, name: &str, handle: ActorHandle) -> Result<(), IpcNameInUse> {
-        if let Some(existing) = self.0.ipc_actor_registry.get(name) {
-            return Err(IpcNameInUse {
-                name: name.to_string(),
-                held_by: existing.value().id(),
-            });
+        match self.0.ipc_actor_registry.entry(name.to_owned()) {
+            dashmap::mapref::entry::Entry::Occupied(existing) => {
+                return Err(IpcNameInUse {
+                    name: name.to_string(),
+                    held_by: existing.get().id(),
+                })
+            }
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                trace!("Exposing actor {} for IPC as '{}'", handle.id(), name);
+                // A builder can complete between spawning and automatically
+                // publishing its IPC alias. Never republish a departed root.
+                if handle
+                    .root
+                    .as_ref()
+                    .is_none_or(|root| root.track(&self.0.ipc_actor_registry, name))
+                {
+                    slot.insert(handle);
+                }
+            }
         }
-
-        trace!("Exposing actor {} for IPC as '{}'", handle.id(), name);
-        self.0.ipc_actor_registry.insert(name.to_string(), handle);
         Ok(())
     }
 
@@ -402,7 +409,15 @@ impl ActorRuntime {
     #[cfg(feature = "ipc")]
     pub fn ipc_hide(&self, name: &str) -> Option<ActorHandle> {
         trace!("Hiding actor '{}' from IPC", name);
-        self.0.ipc_actor_registry.remove(name).map(|(_, h)| h)
+        self.0
+            .ipc_actor_registry
+            .remove_if(name, |_, handle| {
+                if let Some(root) = &handle.root {
+                    root.untrack(&self.0.ipc_actor_registry, name);
+                }
+                true
+            })
+            .map(|(_, handle)| handle)
     }
 
     /// Looks up an actor handle by its IPC logical name.
@@ -588,11 +603,9 @@ impl ActorRuntime {
         }
 
         let new_actor = ManagedActor::new(Some(&acton_ready), Some(&config));
-        let actor_id = new_actor.id().clone(); // Get ID before moving
-        trace!("Running setup function for actor: {}", actor_id);
-        let handle = setup_fn(new_actor).await; // Setup function consumes the actor and returns handle
-        trace!("Actor {} setup complete, registering handle.", actor_id);
-        self.0.roots.insert(handle.id.clone(), handle.clone()); // Register the returned handle
+        // Register before user setup. Setup may start and stop the actor
+        // before returning its handle, or be cancelled partway through.
+        let handle = setup_fn(self.register_root(new_actor)).await;
         Ok(handle)
     }
 

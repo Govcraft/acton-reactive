@@ -213,11 +213,7 @@ async fn test_launchpad() -> anyhow::Result<()> {
         })
         .await?;
 
-    // Verify actors were actually spawned (broker counts as 1, so > 1 means success).
-    assert!(
-        runtime.actor_count() > 1,
-        "Expected more than 1 actor (broker + spawned)"
-    );
+    assert_eq!(runtime.actor_count(), 2, "both application roots are live");
 
     // Broadcast messages.
     broker_handle.broadcast(Ping).await; // To Comedian

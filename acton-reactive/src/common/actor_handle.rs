@@ -66,6 +66,7 @@ use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 /// Equality and hashing are based solely on the actor's unique identifier (`id`).
 #[derive(Debug, Clone)]
 pub struct ActorHandle {
+    pub(super) root: Option<Arc<super::roots::Slot>>,
     /// The unique identifier (`Ern`) for the actor this handle refers to.
     pub(crate) id: Ern,
     /// The sender part of the MPSC channel connected to the actor's inbox.
@@ -120,6 +121,7 @@ impl ActorHandle {
         Self {
             id,
             outbox,
+            root: None,
             tracker: TaskTracker::new(),
             parent: None,
             broker: Box::new(None),
@@ -143,6 +145,7 @@ impl ActorHandle {
         Self {
             id: Ern::default(),
             outbox,
+            root: None,
             tracker: TaskTracker::new(),
             parent: None,
             broker: Box::new(None),
@@ -463,6 +466,9 @@ impl ActorHandle {
         tracker.close();
         if tracker.is_empty() {
             self.outbox.close();
+            if let Some(root) = &self.root {
+                root.retire();
+            }
             return Ok(());
         }
 

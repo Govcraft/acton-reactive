@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use crate::runtime::sync::CancellationToken;
-use acton_ern::Ern;
+#[cfg(feature = "ipc")]
 use dashmap::DashMap;
 
 use crate::common::{ActonConfig, ActorHandle, BrokerRef};
@@ -43,9 +43,9 @@ pub struct ActonInner {
     /// Handle to the central message broker actor.
     pub(crate) broker: BrokerRef,
 
-    /// Registry of top-level (root) actors, keyed by their ERN.
+    /// Registry of top-level (root) actors, keyed by live incarnation.
     /// Shared by every runtime clone, including runtimes held by actors.
-    pub(crate) roots: Arc<DashMap<Ern, ActorHandle>>,
+    pub(crate) roots: Arc<super::roots::Roots>,
 
     /// Token for coordinating graceful shutdown across all actors.
     pub(crate) cancellation_token: CancellationToken,
@@ -86,7 +86,7 @@ impl Default for ActonInner {
             #[cfg(feature = "distributed")]
             nodes: Arc::default(),
             broker: ActorHandle::default(),
-            roots: Arc::new(DashMap::default()),
+            roots: Arc::default(),
             cancellation_token: CancellationToken::new(),
             config: ActonConfig::default(),
             #[cfg(feature = "ipc")]

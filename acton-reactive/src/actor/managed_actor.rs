@@ -60,6 +60,7 @@ pub mod started;
 pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
     /// Handle for external interaction with this actor.
     pub(crate) handle: ActorHandle,
+    pub(crate) registration: Option<crate::common::RootRegistration>,
 
     /// Optional handle to the parent (supervisor) actor.
     pub(crate) parent: Option<ParentRef>,

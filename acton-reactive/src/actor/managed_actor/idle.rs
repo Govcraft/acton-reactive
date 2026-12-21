@@ -1129,6 +1129,7 @@ impl<State: Default + Send + Debug + 'static> From<ManagedActor<Idle, State>>
         // Move all fields from Idle state to Started state.
         Self {
             handle: value.handle,
+            registration: value.registration,
             parent: value.parent,
             halt_signal: value.halt_signal,
             id: value.id,
@@ -1170,6 +1171,7 @@ impl<State: Default + Send + Debug + 'static> Default for ManagedActor<Idle, Sta
 
         Self {
             handle,
+            registration: None,
             id,
             inbox,
             // Lifecycle hooks are None by default to avoid allocation.
