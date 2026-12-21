@@ -153,6 +153,30 @@ fn concurrent_wakes_never_create_overlapping_polls_or_lose_the_last_wake() {
 }
 
 #[test]
+fn retained_wakers_and_abort_handles_cannot_reach_a_later_task() {
+    let rt = local();
+    let mut original = rt.spawn(poll_fn(|cx| Poll::Ready(cx.waker().clone())));
+    let stale = rt.block_on(&mut original).unwrap();
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let observed = polls.clone();
+    let replacement = rt.spawn(poll_fn(move |_| {
+        observed.fetch_add(1, Ordering::Relaxed);
+        Poll::<()>::Pending
+    }));
+    rt.block_on(task::yield_now());
+    assert_eq!(polls.load(Ordering::Relaxed), 1);
+    stale.wake();
+    rt.block_on(task::yield_now());
+    assert_eq!(polls.load(Ordering::Relaxed), 1);
+    original.abort();
+    rt.block_on(task::yield_now());
+    assert!(!replacement.is_finished());
+    replacement.abort();
+    assert_eq!(rt.block_on(replacement), Err(JoinError::Cancelled));
+}
+
+#[test]
 fn ready_tasks_take_turns_and_duplicate_wakes_coalesce() {
     let rt = local();
     let events = Arc::new(Mutex::new(Vec::new()));

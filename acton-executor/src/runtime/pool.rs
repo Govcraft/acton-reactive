@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -7,9 +7,13 @@ use std::thread::{self, Thread};
 
 use super::task::{self, JoinError, JoinHandle, Runnable};
 
-// Keys live for one runtime and are never recycled. Wakers do not own tasks.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-struct Key(u64);
+// Reuse storage, never an identity. A handle or waker can outlive the job
+// and must not signal the next occupant of its slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    slot: usize,
+    generation: u64,
+}
 
 pub(super) struct Ticket {
     key: Key,
@@ -52,6 +56,7 @@ impl Job {
 // A running job is owned by exactly one worker. Wakes during its poll set
 // ready, but only the returning worker is allowed to put it on the queue.
 struct Entry {
+    generation: u64,
     job: Option<Job>,
     ready: bool,
     cancelled: bool,
@@ -67,7 +72,8 @@ struct Turn {
 struct Queue {
     next: u64,
     ready: VecDeque<Key>,
-    tasks: HashMap<Key, Entry>,
+    tasks: Vec<Option<Entry>>,
+    free: Vec<usize>,
     stopped: bool,
     driver: Option<Thread>,
     // Tasks stay FIFO. The most recently parked thread is most likely
@@ -79,9 +85,47 @@ struct Queue {
 }
 
 impl Queue {
+    fn reserve(&mut self) -> Key {
+        let generation = self.next;
+        self.next = generation.checked_add(1).expect("task IDs exhausted");
+        let slot = self.free.pop().unwrap_or(self.tasks.len());
+        Key { slot, generation }
+    }
+
+    fn insert(&mut self, key: Key, job: Job) {
+        let entry = Some(Entry {
+            generation: key.generation,
+            job: Some(job),
+            ready: true,
+            cancelled: false,
+        });
+        if key.slot == self.tasks.len() {
+            self.tasks.push(entry);
+        } else {
+            self.tasks[key.slot] = entry;
+        }
+        self.ready.push_back(key);
+    }
+
+    fn lookup(&mut self, key: Key) -> Option<&mut Entry> {
+        self.tasks
+            .get_mut(key.slot)?
+            .as_mut()
+            .filter(|entry| entry.generation == key.generation)
+    }
+
+    fn release(&mut self, key: Key) {
+        // A running job keeps its slot until this call, except when
+        // shutdown drains the entire table while the worker is polling.
+        if self.lookup(key).is_some() {
+            self.tasks[key.slot] = None;
+            self.free.push(key.slot);
+        }
+    }
+
     fn take(&mut self) -> Option<Turn> {
         let key = self.ready.pop_front()?;
-        let entry = self.tasks.get_mut(&key)?;
+        let entry = self.lookup(key)?;
         entry.ready = false;
         Some(Turn {
             key,
@@ -131,11 +175,7 @@ impl Pool {
         F::Output: Send + 'static,
     {
         let mut queue = self.lock();
-        let key = Key(queue.next);
-        queue.next = queue
-            .next
-            .checked_add(1)
-            .unwrap_or_else(|| panic!("task IDs exhausted"));
+        let key = queue.reserve();
         let ticket = Arc::new(Ticket {
             key,
             pool: Arc::downgrade(self),
@@ -149,15 +189,7 @@ impl Pool {
             drop(queue);
             job.finish(Err(JoinError::Cancelled));
         } else {
-            queue.tasks.insert(
-                key,
-                Entry {
-                    job: Some(job),
-                    ready: true,
-                    cancelled: false,
-                },
-            );
-            queue.ready.push_back(key);
+            queue.insert(key, job);
             self.notify(queue);
         }
         handle
@@ -165,7 +197,7 @@ impl Pool {
 
     fn signal(&self, key: Key, abort: bool) {
         let mut queue = self.lock();
-        let Some(entry) = queue.tasks.get_mut(&key) else {
+        let Some(entry) = queue.lookup(key) else {
             return;
         };
         entry.cancelled |= abort;
@@ -191,7 +223,7 @@ impl Pool {
         };
         let mut queue = self.lock();
         if result == Ok(Poll::Pending) {
-            if let Some(entry) = queue.tasks.get_mut(&turn.key) {
+            if let Some(entry) = queue.lookup(turn.key) {
                 entry.job = Some(turn.job);
                 if entry.ready {
                     queue.ready.push_back(turn.key);
@@ -205,7 +237,7 @@ impl Pool {
             }
         }
         // Shutdown can remove a task while its worker is polling.
-        queue.tasks.remove(&turn.key);
+        queue.release(turn.key);
         drop(queue);
         turn.job.finish(match result {
             Ok(Poll::Ready(())) => Ok(()),
@@ -257,7 +289,7 @@ impl Pool {
         for waiter in &self.work {
             waiter.notify_all();
         }
-        for entry in tasks.into_values() {
+        for entry in tasks.into_iter().flatten() {
             if let Some(job) = entry.job {
                 job.finish(Err(JoinError::Cancelled));
             }
