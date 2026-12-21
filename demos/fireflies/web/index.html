@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fireflies: Erlang-style actors in a browser tab</title>
+  <meta name="description" content="Thousands of supervised Acton actors running in one browser tab, drawn as a meadow of fireflies you can swat.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2314283a'/%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%23c9f05a'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <section class="meadow" id="meadow">
+      <header class="intro">
+        <h1>Fireflies</h1>
+        <div class="words">
+        <p class="lede">Every light is an actor running in this tab, with its own state, mailbox and timer. When one flashes it messages its neighbours, and they answer. Nothing else coordinates the waves.</p>
+        <ul class="note" id="note" hidden>
+          <li><span class="figure" id="alive">0</span> fireflies under <span class="figure" id="colonies">0</span> supervisors</li>
+          <li><span class="figure" id="rate">0</span> messages handled a second</li>
+          <li><span class="figure" id="restarts">0</span> restarted by a supervisor</li>
+        </ul>
+        <p class="notice" id="notice" role="status">Loading the actor runtime.</p>
+        </div>
+      </header>
+      <canvas id="lights" role="img" aria-label="A dark meadow in which thousands of fireflies flash in travelling waves."></canvas>
+      <canvas id="marks" aria-hidden="true"></canvas>
+      <aside class="label" id="label" hidden>
+        <p class="label-name" id="label-name"></p>
+        <p id="label-life"></p>
+        <p id="label-flashes"></p>
+        <p id="label-hears"></p>
+        <p class="label-ern" id="label-ern"></p>
+      </aside>
+    </section>
+
+    <section class="care" id="care" aria-labelledby="care-lead">
+      <p class="lead" id="care-lead">Swat a firefly with a click or a tap. Which fireflies its supervisor restarts depends on where it lived. <span class="keyed">Shift-click makes one flash instead.</span></p>
+      <div class="bands">
+        <div class="band amber">
+          <h2>One for one</h2>
+          <p>Only the swatted firefly restarts.</p>
+        </div>
+        <div class="band lime">
+          <h2>One for all</h2>
+          <p>Its whole colony restarts with it.</p>
+        </div>
+        <div class="band ghost">
+          <h2>Rest for one</h2>
+          <p>It restarts with every firefly started after it.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="tempo" aria-labelledby="tempo-lead">
+    <p class="lead" id="tempo-lead">Move a slider and one broadcast retunes every firefly.</p>
+    <form class="dials" id="dials">
+      <label class="dial">
+        <span class="dial-name">Time between flashes</span>
+        <output for="period" id="period-out"></output>
+        <input type="range" id="period" min="600" max="12000" step="100" value="2600">
+      </label>
+      <label class="dial">
+        <span class="dial-name">Time to answer a neighbour</span>
+        <output for="reaction" id="reaction-out"></output>
+        <input type="range" id="reaction" min="15" max="400" step="5" value="110">
+      </label>
+      <label class="dial">
+        <span class="dial-name">Rest after a flash</span>
+        <output for="rest" id="rest-out"></output>
+        <input type="range" id="rest" min="5" max="95" step="1" value="45">
+      </label>
+      <label class="dial">
+        <span class="dial-name">Difference between fireflies</span>
+        <output for="drift" id="drift-out"></output>
+        <input type="range" id="drift" min="0" max="40" step="1" value="6">
+      </label>
+      <button type="button" id="swat-all">Swat every firefly</button>
+    </form>
+    </section>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

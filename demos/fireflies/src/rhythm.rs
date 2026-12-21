@@ -28,11 +28,20 @@ impl Dice {
         f64::from(high) / 4_294_967_296.0
     }
 
+    /// The next value in `-1.0..1.0`.
+    pub fn swing(&mut self) -> f64 {
+        self.roll().mul_add(2.0, -1.0)
+    }
+
     /// A value spread evenly around `centre`, at most `spread` of it away.
     pub fn around(&mut self, centre: Duration, spread: f64) -> Duration {
-        centre.mul_f64(spread.mul_add(self.roll().mul_add(2.0, -1.0), 1.0))
+        centre.mul_f64(spread.mul_add(self.swing(), 1.0))
     }
 }
+
+/// How much one answer to a neighbour differs from the next. It keeps the
+/// front of a wave from being a ruled line.
+const WOBBLE: f64 = 0.15;
 
 /// How the whole meadow keeps time. One broadcast changes it for everyone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,17 +50,27 @@ pub struct Tempo {
     pub period: Duration,
     /// How long a firefly takes to answer a neighbour beside it.
     pub reaction: Duration,
-    /// The share of its period a firefly rests after flashing, during
+    /// The share of the period a firefly rests after flashing, during
     /// which it ignores its neighbours.
     pub rest: f64,
-    /// The share by which each firefly's waits differ from the tempo.
+    /// The largest share by which a firefly's own pace differs from the
+    /// period.
     pub drift: f64,
 }
 
 impl Default for Tempo {
     fn default() -> Self {
-        Self::from_dials(3200, 70, 50, 4)
+        Self::from_dials(2600, 110, 45, 6)
     }
+}
+
+/// Where in its cycle a newborn firefly starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waking {
+    /// The wait before its first flash.
+    pub first_flash: Duration,
+    /// How much longer it ignores its neighbours.
+    pub rest_left: Duration,
 }
 
 impl Tempo {
@@ -67,49 +86,60 @@ impl Tempo {
         }
     }
 
-    /// The wait before a newborn's first flash: anywhere within a period,
-    /// so that newborns do not flash together.
-    pub fn first_wait(&self, dice: &mut Dice) -> Duration {
-        self.period.mul_f64(dice.roll())
+    /// The time from one flash to the next when no neighbour interferes.
+    /// `quirk` is the firefly's own lifelong pace, from -1 for the
+    /// quickest to 1 for the slowest.
+    pub fn wait(&self, quirk: f64) -> Duration {
+        self.period
+            .mul_f64(self.drift.mul_add(quirk.clamp(-1.0, 1.0), 1.0))
     }
 
-    /// The wait from one flash to the next when no neighbour interferes.
-    pub fn wait(&self, dice: &mut Dice) -> Duration {
-        dice.around(self.period, self.drift)
+    /// How long a firefly ignores its neighbours after a flash.
+    pub fn rest_time(&self) -> Duration {
+        self.period.mul_f64(self.rest)
+    }
+
+    /// Starts a newborn at a random point of its cycle, as if it had been
+    /// flashing all along. Newborns therefore neither flash together nor
+    /// all answer the first neighbour they hear.
+    pub fn wake(&self, quirk: f64, dice: &mut Dice) -> Waking {
+        let cycle = self.wait(quirk);
+        let first_flash = cycle.mul_f64(dice.roll());
+        let since_flash = cycle.saturating_sub(first_flash);
+        Waking {
+            first_flash,
+            rest_left: self.rest_time().saturating_sub(since_flash),
+        }
     }
 
     /// How long this firefly takes to answer one neighbour's flash. A
     /// neighbour at a corner is further away, so its light counts later.
     pub fn reaction_to(&self, dice: &mut Dice, diagonal: bool) -> Duration {
         let distance = if diagonal { SQRT_2 } else { 1.0 };
-        dice.around(self.reaction.mul_f64(distance), self.drift)
+        dice.around(self.reaction.mul_f64(distance), WOBBLE)
     }
 
-    /// Decides whether a neighbour's flash pulls this firefly's own flash
-    /// forward. `since_flash` is the time since it last flashed, or `None`
-    /// before its first. `until_flash` is the wait left on its timer.
-    /// Returns the shorter wait to arm, if any.
-    pub fn answer(
-        &self,
-        since_flash: Option<Duration>,
-        until_flash: Duration,
-        reaction: Duration,
-    ) -> Option<Duration> {
-        let resting = since_flash.is_some_and(|since| since < self.period.mul_f64(self.rest));
-        (!resting && reaction < until_flash).then_some(reaction)
+    /// After a change of tempo, a firefly whose timer was set for a slower
+    /// meadow should not sit it out. Returns a new wait when `until_flash`
+    /// is longer than this tempo ever asks of the firefly.
+    pub fn catch_up(&self, until_flash: Duration, quirk: f64, dice: &mut Dice) -> Option<Duration> {
+        let cycle = self.wait(quirk);
+        (until_flash > cycle).then(|| cycle.mul_f64(dice.roll()))
     }
+}
 
-    /// After a change of tempo, a firefly whose timer was set for a much
-    /// slower meadow should not sit it out. Returns a new wait when
-    /// `until_flash` is longer than this tempo ever asks for.
-    pub fn catch_up(&self, until_flash: Duration, dice: &mut Dice) -> Option<Duration> {
-        (until_flash > self.period.mul_f64(1.0 + self.drift)).then(|| self.first_wait(dice))
-    }
+/// Decides whether a neighbour's flash pulls a firefly's own flash forward.
+///
+/// `rest_left` is how much longer it ignores neighbours, `until_flash` the
+/// wait left on its timer and `reaction` the time it needs to answer.
+/// Returns the shorter wait to arm, if any.
+pub fn answer(rest_left: Duration, until_flash: Duration, reaction: Duration) -> Option<Duration> {
+    (rest_left.is_zero() && reaction < until_flash).then_some(reaction)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Dice, Duration, Tempo};
+    use super::{answer, Dice, Duration, Tempo};
 
     const fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
@@ -117,16 +147,13 @@ mod tests {
 
     #[test]
     fn a_rested_firefly_follows_a_neighbour_only_when_that_is_sooner() {
-        let tempo = Tempo::from_dials(3000, 80, 50, 0);
         // Resting: it flashed too recently to care.
-        assert_eq!(tempo.answer(Some(ms(1499)), ms(1501), ms(80)), None);
+        assert_eq!(answer(ms(1), ms(1500), ms(80)), None);
         // Rested, and its own flash is further away than its reaction.
-        assert_eq!(tempo.answer(Some(ms(1500)), ms(1500), ms(80)), Some(ms(80)));
+        assert_eq!(answer(ms(0), ms(1500), ms(80)), Some(ms(80)));
         // Already about to flash: a second neighbour changes nothing.
-        assert_eq!(tempo.answer(Some(ms(2950)), ms(50), ms(80)), None);
-        assert_eq!(tempo.answer(Some(ms(2920)), ms(80), ms(80)), None);
-        // A newborn has never flashed and joins the next wave at once.
-        assert_eq!(tempo.answer(None, ms(2000), ms(80)), Some(ms(80)));
+        assert_eq!(answer(ms(0), ms(50), ms(80)), None);
+        assert_eq!(answer(ms(0), ms(80), ms(80)), None);
     }
 
     #[test]
@@ -141,25 +168,57 @@ mod tests {
     }
 
     #[test]
-    fn waits_stay_within_the_drift_and_corners_count_later() {
+    fn a_firefly_keeps_its_own_pace_within_the_drift() {
+        let tempo = Tempo::from_dials(1000, 100, 30, 10);
+        assert_eq!(tempo.wait(-1.0), ms(900));
+        assert_eq!(tempo.wait(0.0), ms(1000));
+        assert_eq!(tempo.wait(1.0), ms(1100));
+        // A quirk is a share of the drift and cannot exceed it.
+        assert_eq!(tempo.wait(7.0), ms(1100));
+        assert_eq!(tempo.rest_time(), ms(300));
+    }
+
+    #[test]
+    fn a_newborn_starts_somewhere_in_its_cycle() {
+        let tempo = Tempo::from_dials(1000, 100, 30, 0);
+        let mut dice = Dice::new(21);
+        let (mut resting, mut soonest, mut latest) = (0, ms(1000), ms(0));
+        for _ in 0..2000 {
+            let waking = tempo.wake(0.0, &mut dice);
+            assert!(waking.first_flash < ms(1000));
+            // It rests for what is left of 300 ms after a flash that
+            // would have come one cycle before its first.
+            let since_flash = ms(1000).saturating_sub(waking.first_flash);
+            assert_eq!(waking.rest_left, ms(300).saturating_sub(since_flash));
+            resting += u32::from(!waking.rest_left.is_zero());
+            soonest = soonest.min(waking.first_flash);
+            latest = latest.max(waking.first_flash);
+        }
+        assert!((500..700).contains(&resting), "{resting} of 2000 resting");
+        assert!(
+            soonest < ms(20) && latest > ms(980),
+            "{soonest:?} {latest:?}"
+        );
+    }
+
+    #[test]
+    fn answers_wobble_and_corners_count_later() {
         let tempo = Tempo::from_dials(1000, 100, 50, 10);
         let mut dice = Dice::new(11);
         for _ in 0..500 {
-            assert!((ms(900)..=ms(1100)).contains(&tempo.wait(&mut dice)));
-            assert!(tempo.first_wait(&mut dice) < ms(1000));
-            assert!((ms(90)..=ms(110)).contains(&tempo.reaction_to(&mut dice, false)));
+            assert!((ms(85)..=ms(115)).contains(&tempo.reaction_to(&mut dice, false)));
             let corner = tempo.reaction_to(&mut dice, true);
-            assert!((ms(127)..=ms(156)).contains(&corner), "{corner:?}");
+            assert!((ms(120)..=ms(163)).contains(&corner), "{corner:?}");
         }
     }
 
     #[test]
-    fn only_a_timer_set_for_a_much_slower_meadow_is_replaced() {
+    fn only_a_timer_set_for_a_slower_meadow_is_replaced() {
         let tempo = Tempo::from_dials(1000, 100, 50, 10);
         let mut dice = Dice::new(5);
-        assert_eq!(tempo.catch_up(ms(1100), &mut dice), None);
-        assert_eq!(tempo.catch_up(ms(300), &mut dice), None);
-        let sooner = tempo.catch_up(ms(15_000), &mut dice);
+        assert_eq!(tempo.catch_up(ms(1100), 1.0, &mut dice), None);
+        assert_eq!(tempo.catch_up(ms(300), 0.0, &mut dice), None);
+        let sooner = tempo.catch_up(ms(15_000), 0.0, &mut dice);
         assert!(sooner.is_some_and(|wait| wait < ms(1000)), "{sooner:?}");
     }
 
@@ -176,6 +235,7 @@ mod tests {
             .any(|roll| roll.to_bits() != other.roll().to_bits()));
         let mean = rolls.iter().sum::<f64>() / 1000.0;
         assert!((0.45..0.55).contains(&mean), "mean {mean}");
+        assert!((0..1000).all(|_| (-1.0..1.0).contains(&first.swing())));
     }
 
     #[test]

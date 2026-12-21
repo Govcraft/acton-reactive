@@ -115,7 +115,8 @@ impl Field {
     pub fn portrait(&mut self) -> Option<Likeness> {
         let mut newest = None;
         while let Ok(portrait) = self.portraits.try_recv() {
-            newest = Some(Likeness::from(portrait));
+            let colony = self.meadow.colony_of(portrait.cell);
+            newest = Some(Likeness::new(portrait, colony));
         }
         newest
     }
@@ -137,6 +138,9 @@ pub struct Likeness {
     /// The cell it lives in.
     #[wasm_bindgen(readonly)]
     pub cell: u32,
+    /// The colony that supervises that cell.
+    #[wasm_bindgen(readonly)]
+    pub colony: u32,
     /// How many fireflies lived in this cell before it.
     #[wasm_bindgen(readonly)]
     pub life: u32,
@@ -154,10 +158,11 @@ pub struct Likeness {
     pub name: String,
 }
 
-impl From<Portrait> for Likeness {
-    fn from(portrait: Portrait) -> Self {
+impl Likeness {
+    fn new(portrait: Portrait, colony: u32) -> Self {
         Self {
             cell: portrait.cell,
+            colony,
             life: portrait.life,
             flashes: portrait.flashes,
             led: portrait.led,

@@ -7,7 +7,7 @@
 //! each other.
 
 use crate::meadow::{Care, Meadow};
-use crate::rhythm::{Dice, Tempo};
+use crate::rhythm::{answer, Dice, Tempo};
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use acton_reactive::runtime::time::Instant;
@@ -120,8 +120,11 @@ struct Firefly {
     meadow: Meadow,
     tempo: Tempo,
     dice: Dice,
+    // Its lifelong pace, from -1 for the quickest to 1 for the slowest.
+    quirk: f64,
     neighbours: BTreeMap<u32, ActorHandle>,
-    flashed_at: Option<Instant>,
+    // Until then it ignores its neighbours.
+    rested_at: Option<Instant>,
     flashes: u32,
     led: u32,
     // The armed flash: when it is due, the timer that delivers it and
@@ -250,10 +253,10 @@ fn flash(
     led: bool,
 ) -> (u32, Vec<ActorHandle>) {
     let model = &mut actor.model;
-    model.flashed_at = Some(Instant::now());
+    model.rested_at = Some(Instant::now() + model.tempo.rest_time());
     model.flashes = model.flashes.saturating_add(1);
     model.led = model.led.saturating_add(u32::from(led));
-    let (cell, wait) = (model.cell, model.tempo.wait(&mut model.dice));
+    let (cell, wait) = (model.cell, model.tempo.wait(model.quirk));
     let neighbours = model.neighbours.values().cloned().collect();
     watch.report(if led {
         Sighting::Led(cell)
@@ -286,13 +289,14 @@ fn blueprint(
         firefly.model.life = life;
         firefly.model.meadow = meadow;
         let lineage = u64::from(seed) << 32 | u64::from(cell);
-        firefly.model.dice =
-            Dice::new(lineage.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ u64::from(life));
+        let mut dice = Dice::new(lineage.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ u64::from(life));
+        firefly.model.quirk = dice.swing();
+        firefly.model.dice = dice;
 
         announce(firefly, cell, &keeper, &watch);
         meet(firefly, &watch);
         shine(firefly, &watch);
-        answer(firefly, &watch);
+        attend(firefly, &watch);
     }
 }
 
@@ -337,8 +341,10 @@ fn meet(firefly: &mut ManagedActor<Idle, Firefly>, watch: &Watch) {
             .model
             .neighbours
             .extend(welcome.neighbours.iter().cloned());
-        let wait = actor.model.tempo.first_wait(&mut actor.model.dice);
-        arm(actor, wait, false);
+        let model = &mut actor.model;
+        let waking = model.tempo.wake(model.quirk, &mut model.dice);
+        model.rested_at = Some(Instant::now() + waking.rest_left);
+        arm(actor, waking.first_flash, false);
         Reply::ready()
     });
     let count = watch.clone();
@@ -380,11 +386,13 @@ fn shine(firefly: &mut ManagedActor<Idle, Firefly>, watch: &Watch) {
         let Some(due) = model.due else {
             return Reply::ready();
         };
-        let since = model.flashed_at.map(|at| now.saturating_duration_since(at));
+        let rest_left = model
+            .rested_at
+            .map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
         let diagonal = model.meadow.diagonal(model.cell, ctx.message().from);
         let reaction = model.tempo.reaction_to(&mut model.dice, diagonal);
         let until = due.saturating_duration_since(now);
-        if let Some(wait) = model.tempo.answer(since, until, reaction) {
+        if let Some(wait) = answer(rest_left, until, reaction) {
             arm(actor, wait, true);
         }
         Reply::ready()
@@ -392,7 +400,7 @@ fn shine(firefly: &mut ManagedActor<Idle, Firefly>, watch: &Watch) {
 }
 
 /// Follows a new tempo and describes itself when asked.
-fn answer(firefly: &mut ManagedActor<Idle, Firefly>, watch: &Watch) {
+fn attend(firefly: &mut ManagedActor<Idle, Firefly>, watch: &Watch) {
     let count = watch.clone();
     firefly.mutate_on::<Retune>(move |actor, ctx| {
         count.count();
@@ -401,7 +409,8 @@ fn answer(firefly: &mut ManagedActor<Idle, Firefly>, watch: &Watch) {
         let until = model
             .due
             .map(|due| due.saturating_duration_since(Instant::now()));
-        let sooner = until.and_then(|until| model.tempo.catch_up(until, &mut model.dice));
+        let sooner =
+            until.and_then(|until| model.tempo.catch_up(until, model.quirk, &mut model.dice));
         if let Some(wait) = sooner {
             arm(actor, wait, false);
         }

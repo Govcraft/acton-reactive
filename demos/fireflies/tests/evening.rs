@@ -19,7 +19,9 @@ fn quiet() -> Tempo {
     Tempo {
         period: Duration::from_hours(24),
         reaction: Duration::from_millis(4),
-        rest: 0.5,
+        // A rest of nine seconds: long enough that a wave never turns back,
+        // short enough that a newborn is all but never born resting.
+        rest: 1e-4,
         drift: 0.0,
     }
 }

@@ -1,0 +1,428 @@
+@font-face {
+  font-family: "Besley";
+  src: url("fonts/besley.woff2") format("woff2");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Besley";
+  src: url("fonts/besley-italic.woff2") format("woff2");
+  font-weight: 400 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("fonts/instrument-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Dusk over a meadow, and the three species that live in it. */
+  --dusk: #1f1a3d;
+  --treeline: #14283a;
+  --floor: #0d231f;
+  --paper: #efe7d2;
+  --faded: #a8a48d;
+  --amber: #ffb84d;
+  --lime: #c9f05a;
+  --ghost: #8fd3ff;
+
+  --display: "Besley", "Clarendon", Georgia, serif;
+  --text: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+
+  --gutter: clamp(1rem, 2.4vw, 2.25rem);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: linear-gradient(180deg, var(--dusk) 0%, var(--treeline) 46%, var(--floor) 100%) fixed;
+  color: var(--paper);
+  font-family: var(--text);
+  font-size: 1rem;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+p,
+h1,
+h2 {
+  margin: 0;
+}
+
+.page {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  /* One stacking context, so the lights can pass between title and text. */
+  isolation: isolate;
+  height: 100dvh;
+  min-height: 34rem;
+}
+
+/* The meadow: words painted on the ground, lights passing over them. */
+
+.meadow {
+  position: relative;
+  overflow: hidden;
+}
+
+.intro {
+  position: absolute;
+  inset: var(--gutter) auto auto var(--gutter);
+  max-width: min(31rem, calc(100% - 2 * var(--gutter)));
+}
+
+h1 {
+  font-family: var(--display);
+  font-weight: 850;
+  font-size: clamp(3.25rem, 9.5vw, 7.5rem);
+  line-height: 0.86;
+  letter-spacing: -0.035em;
+  margin-left: -0.05em;
+  /* Dim on its own. The flashes that cross it are what light it. */
+  color: rgb(239 231 210 / 0.34);
+}
+
+/* The title lies under the lights. The words that must stay readable
+   float above them. */
+.words {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+  text-shadow:
+    0 0 0.35em rgb(8 18 24 / 0.95),
+    0 0 1.1em rgb(8 18 24 / 0.8);
+}
+
+.lede {
+  margin-top: 1.1rem;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.note,
+.notice {
+  margin: 0.9rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--display);
+  font-style: italic;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--faded);
+}
+
+.figure {
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--paper);
+}
+
+.notice.trouble {
+  color: var(--amber);
+  font-style: normal;
+}
+
+#lights,
+#marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+#lights {
+  mix-blend-mode: screen;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+#marks {
+  pointer-events: none;
+}
+
+/* A specimen label, pinned beside the firefly it describes. */
+
+.label {
+  position: absolute;
+  z-index: 3;
+  width: 17rem;
+  padding: 0.7rem 0.85rem 0.75rem;
+  background: var(--paper);
+  color: #1b2620;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  pointer-events: none;
+  box-shadow: 0 0.6rem 1.6rem rgb(5 12 16 / 0.55);
+}
+
+.label-name {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.0625rem;
+  line-height: 1.2;
+  margin-bottom: 0.3rem;
+}
+
+.label-ern {
+  margin-top: 0.4rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid rgb(27 38 32 / 0.25);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  color: #4b5750;
+}
+
+/* Three ways to restart, each as wide as the part of the meadow it rules. */
+
+.care {
+  padding: 0.7rem 0 0.8rem;
+  background: rgb(9 26 23 / 0.72);
+}
+
+.lead {
+  padding: 0 var(--gutter) 0.6rem;
+  font-size: 0.9375rem;
+  text-wrap: pretty;
+}
+
+/* A keyboard shortcut is no use to a finger. */
+@media (hover: none) {
+  .keyed {
+    display: none;
+  }
+}
+
+.bands {
+  display: grid;
+  grid-template-columns: var(--band-1, 1fr) var(--band-2, 1fr) var(--band-3, 1fr);
+  margin-left: var(--bands-left, 0);
+  width: var(--bands-width, 100%);
+}
+
+.band {
+  min-width: 0;
+  padding: 0.5rem 0.75rem 0 0.75rem;
+  border-top: 2px solid var(--species);
+  border-left: 2px solid var(--species);
+}
+
+.band:last-child {
+  border-right: 2px solid var(--species);
+}
+
+.band h2 {
+  font-family: var(--display);
+  font-weight: 650;
+  font-size: 1.0625rem;
+  line-height: 1.2;
+  color: var(--species);
+}
+
+.band p {
+  margin-top: 0.15rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--faded);
+  text-wrap: balance;
+}
+
+.amber {
+  --species: var(--amber);
+}
+
+.lime {
+  --species: var(--lime);
+}
+
+.ghost {
+  --species: var(--ghost);
+}
+
+/* The dials. */
+
+.tempo {
+  padding: 0.7rem 0 0.9rem;
+  background: rgb(7 20 18 / 0.9);
+}
+
+.dials {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(8rem, 1fr)) auto;
+  gap: 0.6rem clamp(1rem, 2.2vw, 2rem);
+  align-items: center;
+  padding: 0 var(--gutter);
+}
+
+.dial {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.15rem 0.5rem;
+  align-items: baseline;
+  font-size: 0.8125rem;
+  color: var(--faded);
+}
+
+.dial output {
+  font-family: var(--display);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--paper);
+}
+
+.dial input {
+  grid-column: 1 / -1;
+}
+
+input[type="range"] {
+  appearance: none;
+  width: 100%;
+  height: 1.5rem;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 1px;
+  background: rgb(239 231 210 / 0.4);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 1px;
+  background: rgb(239 231 210 / 0.4);
+}
+
+/* The handle is a firefly. */
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-top: calc(-0.35rem + 0.5px);
+  border: 0;
+  border-radius: 50%;
+  background: var(--lime);
+  box-shadow: 0 0 0.6rem 0.12rem rgb(201 240 90 / 0.6);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--lime);
+  box-shadow: 0 0 0.6rem 0.12rem rgb(201 240 90 / 0.6);
+}
+
+button {
+  padding: 0.45rem 0.9rem 0.5rem;
+  border: 1px solid var(--paper);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--paper);
+  font: 600 0.875rem/1.2 var(--text);
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--paper);
+  color: #14231f;
+}
+
+button:focus-visible,
+input[type="range"]:focus-visible {
+  outline: 2px solid var(--ghost);
+  outline-offset: 3px;
+}
+
+@media (max-width: 62rem) {
+  .dials {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dials button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+/* A phone gives the meadow most of the screen and lets the rest scroll. */
+@media (max-width: 40rem) {
+  .page {
+    display: block;
+    height: auto;
+    min-height: 0;
+  }
+
+  .meadow {
+    overflow: visible;
+  }
+
+  #lights,
+  #marks {
+    inset: 0 0 auto;
+    height: 70dvh;
+  }
+
+  .intro {
+    position: static;
+    max-width: none;
+    padding: 0 var(--gutter) 1rem;
+  }
+
+  h1 {
+    display: flex;
+    align-items: flex-start;
+    height: 70dvh;
+    padding-top: var(--gutter);
+  }
+
+  .words {
+    text-shadow: none;
+  }
+
+  .lede {
+    font-size: 0.9375rem;
+  }
+
+  .note,
+  .notice {
+    font-size: 0.875rem;
+  }
+
+  .lead {
+    font-size: 0.8125rem;
+  }
+
+  .band {
+    padding: 0.4rem 0.4rem 0 0.45rem;
+  }
+
+  .band h2 {
+    font-size: 0.875rem;
+  }
+
+  .band p {
+    font-size: 0.75rem;
+  }
+}
