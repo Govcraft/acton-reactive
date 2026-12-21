@@ -5,12 +5,16 @@
 //! direction before accepting a frame. A route or sequence is never a credential.
 //! Keep one client and one gateway per authenticated device session.
 
+mod client;
 mod payload;
+mod reference;
 pub mod wire;
 
 use core::fmt;
 
+pub use client::{Client, Exchange};
 pub use payload::{Payload, Rpc};
+pub use reference::ActorRef;
 
 /// Failure of a portable operation or its transport.
 ///
