@@ -1,28 +1,29 @@
 //! A root registration lives with the builder and then its running task.
 //! Handles can stop it early, but never prolong its ownership.
 
-use super::{ActorHandle, ActorRuntime};
+use super::{broker::SubscriptionTable, ActorHandle, ActorRuntime};
 use crate::actor::{Idle, ManagedActor};
 use dashmap::DashMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 pub(super) type Roots = DashMap<usize, ActorHandle>;
 
 #[cfg(feature = "ipc")]
 type Registry = DashMap<String, ActorHandle>;
 
-#[cfg(feature = "ipc")]
 #[derive(Debug, Default)]
-struct Aliases {
-    retired: bool,
+struct Links {
+    brokers: Vec<Weak<SubscriptionTable>>,
+    #[cfg(feature = "ipc")]
     names: Vec<(Weak<Registry>, String)>,
 }
 
 #[derive(Debug)]
 pub(super) struct Slot {
     registry: Weak<Roots>,
+    links: Mutex<Option<Links>>,
     #[cfg(feature = "ipc")]
-    aliases: Option<parking_lot::Mutex<Aliases>>,
+    owns_names: bool,
 }
 
 /// Non-cloneable lifetime guard carried across the idle/started transition.
@@ -43,7 +44,8 @@ impl ActorRuntime {
             registry: Arc::downgrade(&self.0.roots),
             // Supervisors own child name retention across restarts.
             #[cfg(feature = "ipc")]
-            aliases: actor.parent.is_none().then(Default::default),
+            owns_names: actor.parent.is_none(),
+            links: Mutex::new(Some(Links::default())),
         });
         actor.handle.root = Some(slot.clone());
         self.0.roots.insert(slot.key(), actor.handle.clone());
@@ -59,60 +61,83 @@ impl Slot {
         std::ptr::from_ref(self).addr()
     }
 
+    fn links(&self) -> MutexGuard<'_, Option<Links>> {
+        self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn subscribe(&self, table: &Arc<SubscriptionTable>) -> bool {
+        let mut current = self.links();
+        let Some(links) = current.as_mut() else {
+            return false;
+        };
+        let target = Arc::downgrade(table);
+        if !links.brokers.iter().any(|old| old.ptr_eq(&target)) {
+            links.brokers.push(target);
+        }
+        drop(current);
+        true
+    }
+
     pub(super) fn retire(&self) {
+        // Detach once. Never wait for a registry shard with this lock held.
+        let links = self.links().take();
+        let Some(links) = links else {
+            return;
+        };
         if let Some(roots) = self.registry.upgrade() {
             roots.remove(&self.key());
         }
+        for broker in links.brokers {
+            if let Some(table) = broker.upgrade() {
+                table.retain(|_, set| {
+                    set.retain(|(_, handle)| !self.owns(handle));
+                    !set.is_empty()
+                });
+            }
+        }
         #[cfg(feature = "ipc")]
-        if let Some(aliases) = &self.aliases {
-            let names = {
-                let mut current = aliases.lock();
-                current.retired = true;
-                std::mem::take(&mut current.names)
-            };
-            for (weak, name) in names {
-                if let Some(registry) = weak.upgrade() {
-                    self.remove_alias(&registry, &name);
-                }
+        for (weak, name) in links.names {
+            if let Some(registry) = weak.upgrade() {
+                self.remove_alias(&registry, &name);
             }
         }
     }
 
+    fn owns(&self, handle: &ActorHandle) -> bool {
+        handle
+            .root
+            .as_ref()
+            .is_some_and(|entry| std::ptr::eq(self, entry.as_ref()))
+    }
+
     #[cfg(feature = "ipc")]
     fn remove_alias(&self, registry: &Registry, name: &str) {
-        registry.remove_if(name, |_, handle| {
-            handle
-                .root
-                .as_ref()
-                .is_some_and(|slot| std::ptr::eq(self, slot.as_ref()))
-        });
+        registry.remove_if(name, |_, handle| self.owns(handle));
     }
 
     #[cfg(feature = "ipc")]
     // Called while holding the vacant name entry. Retirement takes the
     // names in a short critical section before acquiring any map lock.
     pub(super) fn track(&self, registry: &Arc<Registry>, name: &str) -> bool {
-        let Some(aliases) = &self.aliases else {
+        if !self.owns_names {
             return true;
-        };
-        let mut current = aliases.lock();
-        if current.retired {
-            return false;
         }
-        current
+        let mut current = self.links();
+        let Some(links) = current.as_mut() else {
+            return false;
+        };
+        links
             .names
             .push((Arc::downgrade(registry), name.to_owned()));
+        drop(current);
         true
     }
 
     #[cfg(feature = "ipc")]
     pub(super) fn untrack(&self, registry: &Arc<Registry>, name: &str) {
-        if let Some(aliases) = &self.aliases {
+        if let Some(links) = self.links().as_mut() {
             let target = Arc::downgrade(registry);
-            aliases
-                .lock()
-                .names
-                .retain(|(r, n)| n != name || !r.ptr_eq(&target));
+            links.names.retain(|(r, n)| n != name || !r.ptr_eq(&target));
         }
     }
 }

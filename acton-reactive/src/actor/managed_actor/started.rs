@@ -720,7 +720,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
                 self.id()
             );
             let unsubscription = RemoveAllSubscriptions {
-                subscriber_id: self.id.clone(),
+                subscriber: self.handle.clone(),
             };
             self.broker.send(unsubscription).await;
         }

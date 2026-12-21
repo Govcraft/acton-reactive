@@ -45,5 +45,5 @@ pub struct RemoveSubscription {
 /// broadcasts addressed to its closed inbox.
 #[derive(Debug, Clone)]
 pub struct RemoveAllSubscriptions {
-    pub(crate) subscriber_id: Ern,
+    pub(crate) subscriber: ActorHandle,
 }

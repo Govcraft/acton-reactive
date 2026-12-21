@@ -77,7 +77,8 @@ pub struct Broker {
 
 /// Type alias for the internal storage of subscribers.
 /// `TypeId` maps to a `HashSet` of `(Ern, ActorHandle)` tuples.
-type Subscribers = Arc<DashMap<TypeId, HashSet<(Ern, ActorHandle)>>>;
+pub(super) type SubscriptionTable = DashMap<TypeId, HashSet<(Ern, ActorHandle)>>;
+type Subscribers = Arc<SubscriptionTable>;
 
 /// Allows immutable access to the underlying [`ActorHandle`] of the `Broker`.
 ///
@@ -173,11 +174,7 @@ impl Broker {
                 let subscribers_map = actor.model.subscribers.clone(); // Clone Arc<DashMap>
                 Box::pin(async move {
                     trace!(subscriber = %subscriber_id, message_type = ?type_id, "Subscription added");
-                    // Insert the subscriber into the set for the given message TypeId.
-                    subscribers_map
-                        .entry(type_id)
-                        .or_default() // Get the HashSet or create a new one
-                        .insert((subscriber_id, subscriber_handle)); // Moved, no clone
+                    Self::subscribe(&subscribers_map,type_id,(subscriber_id,subscriber_handle));
                 })
             })
             .mutate_on::<RemoveSubscription>(|actor, event| {
@@ -200,12 +197,13 @@ impl Broker {
             })
             .mutate_on::<RemoveAllSubscriptions>(|actor, event| {
                 // Handler for full removal requests, sent automatically when an actor stops.
-                let subscriber_id = event.message.subscriber_id.clone();
+                let subscriber=event.message.subscriber.clone();
+                let subscriber_id = subscriber.id();
                 trace!(subscriber = %subscriber_id, "Broker received RemoveAllSubscriptions");
 
                 let subscribers_map = actor.model.subscribers.clone(); // Clone Arc<DashMap>
                 Box::pin(async move {
-                    Self::remove_all_subscriptions(&subscribers_map, &subscriber_id);
+                    Self::remove_all_subscriptions(&subscribers_map, &subscriber);
                     trace!(subscriber = %subscriber_id, "All subscriptions removed");
                 })
             })
@@ -277,12 +275,31 @@ impl Broker {
                 });
             }
 
+            // An idle subscriber may have a full mailbox. Release the
+            // shard so dropping its builder can unregister and close it.
+            drop(subscribers_set);
             // Execute all sends concurrently and wait for completion.
             join_all(futures).await;
 
             trace!(count = num_subscribers, message_type = ?message_type_id, "Broadcast sends completed");
         } else {
             trace!(message_type = ?message_type_id, "No subscribers found for message type");
+        }
+    }
+
+    fn subscribe(subscribers: &Subscribers, type_id: TypeId, subscriber: (Ern, ActorHandle)) {
+        let mut entry = subscribers.entry(type_id).or_default();
+        if subscriber
+            .1
+            .root
+            .as_ref()
+            .is_none_or(|slot| slot.subscribe(subscribers))
+        {
+            entry.replace(subscriber);
+        } else {
+            // A delayed subscription cannot resurrect a retired root.
+            drop(entry);
+            subscribers.remove_if(&type_id, |_, set| set.is_empty());
         }
     }
 
@@ -304,7 +321,12 @@ impl Broker {
         subscriber: &(Ern, ActorHandle),
     ) {
         if let Some(mut entry) = subscribers.get_mut(&type_id) {
-            entry.value_mut().remove(subscriber);
+            if entry
+                .get(subscriber)
+                .is_some_and(|(_, active)| active.outbox.same_channel(&subscriber.1.outbox))
+            {
+                entry.value_mut().remove(subscriber);
+            }
         }
         // Drop the now-empty set (the guard above is released before this call).
         subscribers.remove_if(&type_id, |_, set| set.is_empty());
@@ -319,10 +341,10 @@ impl Broker {
     /// # Arguments
     ///
     /// * `subscribers`: The subscriber map to remove the actor from.
-    /// * `subscriber_id`: The `Ern` identifying the actor to remove.
-    fn remove_all_subscriptions(subscribers: &Subscribers, subscriber_id: &Ern) {
+    /// * `subscriber`: The precise actor incarnation to remove.
+    fn remove_all_subscriptions(subscribers: &Subscribers, subscriber: &ActorHandle) {
         subscribers.retain(|_, set| {
-            set.retain(|(id, _)| id != subscriber_id);
+            set.retain(|(_, handle)| !handle.outbox.same_channel(&subscriber.outbox));
             !set.is_empty()
         });
     }
@@ -391,11 +413,39 @@ mod tests {
     }
 
     /// Inserts a subscriber entry for the given type into the map.
-    fn insert_subscriber(subscribers: &Subscribers, type_id: TypeId, id: &Ern) {
-        subscribers
-            .entry(type_id)
-            .or_default()
-            .insert((id.clone(), handle_with_id(id)));
+    fn insert_subscriber(subscribers: &Subscribers, type_id: TypeId, id: &Ern) -> ActorHandle {
+        let handle = handle_with_id(id);
+        Broker::subscribe(subscribers, type_id, (id.clone(), handle.clone()));
+        handle
+    }
+
+    #[test]
+    fn dropping_an_idle_builder_clears_even_late_subscriptions() {
+        let mut runtime = ActorRuntime::default();
+        let subscribers: Subscribers = Arc::default();
+        let builder = runtime.new_actor::<()>();
+        let handle = builder.handle().clone();
+        let key = TypeId::of::<u32>();
+        Broker::subscribe(&subscribers, key, (handle.id(), handle.clone()));
+        assert_eq!(subscribers.len(), 1);
+        drop(builder);
+        assert!(subscribers.is_empty());
+        Broker::subscribe(&subscribers, key, (handle.id(), handle));
+        assert!(subscribers.is_empty());
+    }
+
+    #[test]
+    fn old_incarnation_cannot_remove_a_replacement_subscription() {
+        let subscribers: Subscribers = Arc::default();
+        let key = TypeId::of::<u32>();
+        let id = new_id("shared");
+        let old = insert_subscriber(&subscribers, key, &id);
+        let current = insert_subscriber(&subscribers, key, &id);
+        Broker::remove_all_subscriptions(&subscribers, &old);
+        Broker::remove_subscription(&subscribers, key, &(id.clone(), old));
+        assert_eq!(subscribers.len(), 1);
+        Broker::remove_subscription(&subscribers, key, &(id, current));
+        assert!(subscribers.is_empty());
     }
 
     #[test]
@@ -404,14 +454,10 @@ mod tests {
         let type_id = TypeId::of::<u32>();
         let first_id = new_id("first");
         let second_id = new_id("second");
-        insert_subscriber(&subscribers, type_id, &first_id);
+        let first = insert_subscriber(&subscribers, type_id, &first_id);
         insert_subscriber(&subscribers, type_id, &second_id);
 
-        Broker::remove_subscription(
-            &subscribers,
-            type_id,
-            &(first_id.clone(), handle_with_id(&first_id)),
-        );
+        Broker::remove_subscription(&subscribers, type_id, &(first_id, first));
 
         let remaining = subscribers.get(&type_id).expect("set should remain");
         assert_eq!(remaining.len(), 1);
@@ -424,13 +470,9 @@ mod tests {
         let subscribers: Subscribers = Arc::default();
         let type_id = TypeId::of::<u32>();
         let subscriber_id = new_id("solo");
-        insert_subscriber(&subscribers, type_id, &subscriber_id);
+        let handle = insert_subscriber(&subscribers, type_id, &subscriber_id);
 
-        Broker::remove_subscription(
-            &subscribers,
-            type_id,
-            &(subscriber_id.clone(), handle_with_id(&subscriber_id)),
-        );
+        Broker::remove_subscription(&subscribers, type_id, &(subscriber_id, handle));
 
         assert!(
             !subscribers.contains_key(&type_id),
@@ -445,11 +487,11 @@ mod tests {
         let second_type = TypeId::of::<String>();
         let stopping_id = new_id("stopping");
         let surviving_id = new_id("surviving");
-        insert_subscriber(&subscribers, first_type, &stopping_id);
-        insert_subscriber(&subscribers, second_type, &stopping_id);
+        let stopping = insert_subscriber(&subscribers, first_type, &stopping_id);
+        Broker::subscribe(&subscribers, second_type, (stopping_id, stopping.clone()));
         insert_subscriber(&subscribers, second_type, &surviving_id);
 
-        Broker::remove_all_subscriptions(&subscribers, &stopping_id);
+        Broker::remove_all_subscriptions(&subscribers, &stopping);
 
         assert!(
             !subscribers.contains_key(&first_type),
