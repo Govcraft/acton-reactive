@@ -1,4 +1,4 @@
-# Supervision and restarts in Acton Reactive 11.0.0
+# Supervision and restarts in Acton Reactive 11.1.0
 
 Blueprint supervision has restarted actors since 9.0. Remove application
 restart loops when adopting it. By default Acton catches handler panics
@@ -26,7 +26,7 @@ let mut child = parent_handle
 Construct each incarnation's initial state and handlers inside the closure.
 Immutable configuration captured by the blueprint can live for the full
 supervision lifetime. Avoid capturing transient request payloads. Retired
-child slots persist in the supervisor in 11.0.0.
+child slots persist in the supervisor in 11.1.0.
 
 ```rust
 pub async fn supervise_with<S: Default + Send + Debug + 'static>(
@@ -146,7 +146,7 @@ and limit still apply. A generation change alone cannot confirm that a
 client has reconnected. Wait for a successful operation or explicit
 readiness signal from the current generation.
 
-In 11.0.0 the existence of the `ChildSupervised` and `ChildRestarted` types
+In 11.1.0 the existence of the `ChildSupervised` and `ChildRestarted` types
 does not mean the restart engine publishes them through the broker.
 Rebuild state or connections inside the child blueprint. For network
 access use `Export::supervised`. For recovery of acknowledged state

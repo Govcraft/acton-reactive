@@ -1,4 +1,4 @@
-# API reference (acton-reactive 11.0.0)
+# API reference (acton-reactive 11.1.0)
 
 Signatures are abbreviated. Private boxed future aliases describe the callback shape. Everything here comes from
 `acton_reactive::prelude::*` unless noted.
@@ -34,6 +34,8 @@ Choose additional features explicitly.
 | `fleet` | Distributed placement and checkpointed native workers, includes `ordered` |
 | `wasm` | Deployable Wasm actors, includes `fleet` |
 | `portable` | `acton_core` with `alloc` under `acton_reactive::portable` |
+| `distributed,portable` | `DeviceGateway` for device-originated calls and `DeviceLink` for host-originated streams |
+| `ordered,portable` | `ReplicaConfig::allow_device` and `DeviceGateway::register_durable` for a device outbox |
 
 Add `serde` with `derive` directly for `#[acton_message(wire)]` or
 `#[acton_message(ipc)]`. For embedded `no_std` targets depend directly on
@@ -129,7 +131,7 @@ builder.handle().subscribe::<SomeBroadcast>().await;
 
 ## Handlers
 
-In 11.0.0, boxed handler futures require `Send + 'static`, without `Sync`.
+In 11.1.0, boxed handler futures require `Send + 'static`, without `Sync`.
 Closures and messages keep their existing `Send + Sync` bounds. Await Send-only
 I/O directly in `Reply::pending`; `mutate_on` waits for completion before the
 next mailbox message. Runtime clones share the root registry, so shutdown from

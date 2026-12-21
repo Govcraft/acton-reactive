@@ -1,6 +1,6 @@
 ---
 name: acton-reactive
-description: Design, review, migrate and test Rust actor systems with Acton Reactive 11. Use for state ownership, message ordering, Acton futures and timers, supervision, Unix IPC, authenticated agent-URI routing, replicated state, durable inboxes and outboxes, offline merges, distributed supervision, Wasm deployments, bounded device links and no_std actors.
+description: Design, review, migrate and test Rust actor systems with Acton Reactive 11. Use for state ownership, message ordering, Acton futures and timers, supervision, Unix IPC, authenticated agent-URI routing, replicated state, durable inboxes and outboxes, offline merges, distributed supervision, Wasm deployments, device-initiated calls, flash outboxes and no_std actors.
 ---
 
 # Writing Acton Reactive applications
@@ -9,7 +9,7 @@ Give each changing piece of state an owner. Send that owner commands,
 let it decide the next step, and make completion observable. Use Part 1
 for design and review, and Part 4 for a runnable managed actor.
 
-Target **acton-reactive 11.0.0**. Check the application's lockfile,
+Target **acton-reactive 11.1.0**. Check the application's lockfile,
 target and enabled features before suggesting an API. A managed actor runs
 on the Acton scheduler and needs `std`. For firmware, start with
 [portable actors](references/portable.md). For an upgrade, read
@@ -215,7 +215,7 @@ of the state.
 
 ## Part 3: Choosing a handler
 
-Choose by state access and ordering. In 11.0.0 both kinds of handler
+Choose by state access and ordering. In 11.1.0 both kinds of handler
 run their closure on the actor's mailbox loop.
 
 | | `mutate_on<M>` | `act_on<M>` |
@@ -354,6 +354,11 @@ actor processed a message or that a detached task finished.
   standalone `acton-executor` scheduler. A host gateway can connect a
   trusted device stream to an authenticated export. Use `acton-core`
   with `secure-link` for authenticated device datagrams.
+- In 11.1, use [`routing::ActorRef`](references/portable.md) to ask a
+  local actor or an authorized host through one typed interface. For a
+  mutation that must survive a lost reply, pair `DurableRef` with an
+  [ordered device grant](references/transactions.md). Preserve its scope
+  and sequence when the gateway or primary changes.
 
 ## Part 6: Before you say it is done
 

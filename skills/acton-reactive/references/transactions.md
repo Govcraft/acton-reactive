@@ -28,6 +28,35 @@ When the majority is unreachable, leave the request queued. Resolve
 storage errors before resuming the same file. Allow 64 pending entries,
 including a reply waiting for acknowledgement.
 
+## Queue a command on a device
+
+Use `acton_core::routing::DurableRef<R, F, N, CAP>` with one writer per
+16-byte `Scope`. The flash driver must expose two independent erase banks
+and ordered sync barriers. Size each bank using
+`Outbox::<F, N, CAP>::required_bank_size()`. Choose `CAP` to fit the
+reply, the request with its 24-byte delivery header, and the request
+with its URI, operation name and three length bytes. Set `MAX` on the
+client and gateway to fit the delivery header plus request and the reply.
+
+1. Use `create` on erased banks. Use `resume` with the original scope and
+   address after reset. Store the command with `enqueue` before sending it.
+   For an uncertain enqueue, repeat `enqueue_at` with its exact sequence.
+2. On all voters enable `ordered,portable` and configure
+   `allow_device(scope, gateways)?` before creating the journal. Each
+   scope occupies one of 128 ordered caller slots. Gateways are trusted
+   to act on behalf of that device. Bind each authenticated channel to
+   its authorized scope with `register_durable(client, scope, timeout)?`.
+   An ordinary `allow` grant does not give that permission.
+3. Call `deliver(&client).await?`. A committed reply can be recovered after
+   a gateway and primary change. Read a saved reply offline with `saved`.
+   Persist local consumption before `acknowledge(receipt.sequence)?`.
+   Treat external effects as independently recoverable operations.
+
+Use `register_queued` only if the application atomically stores commands
+and replies and enforces sequence, identity and content itself. For a
+replaceable device checkpoint use `storage::Journal` on its own two banks.
+`RamFlash` simulates flash in volatile memory.
+
 ## Commit an outgoing command with the state
 
 Define a stable route such as `"meter"` on the source replica configuration

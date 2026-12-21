@@ -65,6 +65,42 @@ fn main() {
   messages. Reserve one `ReplySlot` per outstanding `ask_in`. Reject
   overload explicitly and apply deadlines outside the operation.
 
+## Ask a host actor from firmware
+
+Use `acton-core` 11.1 and enable `distributed,portable` on the host.
+Keep the decision about location outside the calling actor.
+
+1. Implement `acton_core::Request` and `routing::Rpc` on the operation.
+   Give `Rpc::NAME` a stable, versioned name. Use `routing::Payload`
+   for the request and response. Reject unknown tags and extra bytes.
+2. Implement `Exchange` over an authenticated transport with a deadline.
+   Bind a nonzero session using `Client::<_, 128>::new(link, 1)?`.
+   Share the client between references. Only one exchange can run at
+   a time. Handle `Busy` or serialize calls through an actor.
+3. Bind `ActorRef::<Check, _, 128>::remote(&client, uri)?` to a canonical
+   agent URI. For a local binding supply the typed mailbox handle and
+   a caller-owned `ReplySlot` to `ActorRef::local`. Use `bind_local`
+   and `bind_remote` at safe boundaries. Both use `ask(check).await`.
+   Rebinding alone never transfers state or undoes an admitted call.
+4. Give each authenticated device a private `DeviceGateway::<128>::new()`.
+   Grant an exact URI and operation via `register::<Check, _, _>` or use
+   `register_remote::<Check>` with a `RemoteActor` and a deadline. The
+   latter requires matching hosted and portable operation names.
+   Pass authenticated frames to `exchange` and seal each response.
+5. Use `withdraw::<Check>(uri)` to revoke an operation. Cached aliases
+   expire. Call `client.reconnect(higher_session)?` to invalidate routes
+   on reconnect. Retain secure counters or provision a new key.
+   Only a pre-dispatch expiration permits automatic rediscovery and retry.
+
+Budget `MAX` bytes for each direction, up to 65,535. The client fragments
+data in 59-byte pieces inside the 64-byte payload. Reserve additional space
+for the selector, the transport and the future itself. Use
+[device outboxes](transactions.md) to retry mutations across resets.
+
+Run `cargo nextest run --locked -p acton-reactive --features ordered,portable --test device_client_tests --test device_durable_tests`
+on a Unix host. Exercise denied operations, changed grants, cancellations
+and replies lost after commit.
+
 ## Bridge a trusted device stream
 
 Enable `distributed,portable` on the host and use [an authenticated
@@ -121,7 +157,10 @@ authenticity and the packet counter. Retry a logical request with a new
 provision a fresh key before reconnecting. Keep credentials out of source,
 firmware images, logs and diagnostics.
 
-See `devices/monitor/README.md` in the Acton workspace. The gateway
+See `devices/monitor/README.md` in the Acton workspace. The 11.1 sample
+calls the same thermostat on the board and through the gateway. The CSV
+records where each decision ran. A pure check can safely fall back to the
+local mailbox when the host response is lost. The gateway
 acknowledges a reading after syncing the CSV. The device queues up to 32
 readings in RAM across wireless outages. That queue does not survive
 a power loss. A separate authenticated controller observes `APPLIED`

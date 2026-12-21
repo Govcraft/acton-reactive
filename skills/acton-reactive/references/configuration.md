@@ -1,4 +1,4 @@
-# Runtime configuration in Acton Reactive 11.0.0
+# Runtime configuration in Acton Reactive 11.1.0
 
 ## Where the file lives
 
@@ -74,7 +74,7 @@ dummy_channel_size = 1
   applies separately when stopping the broker.
 
 The `[defaults]`, `[tracing]`, `[paths]` and `[behavior]` tables deserialize
-in 11.0.0 but have no runtime consumers. Configure tracing and filesystem
+in 11.1.0 but have no runtime consumers. Configure tracing and filesystem
 paths in the application.
 
 Set `ActorConfig::with_turn_budget(TurnBudget::new(32).unwrap())`

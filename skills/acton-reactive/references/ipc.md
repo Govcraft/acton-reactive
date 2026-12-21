@@ -67,7 +67,7 @@ differ. Both processes must resolve the same runtime directory. An explicit
 | `request` / `request_with_timeout` | one request, one response |
 | `request_stream` / `request_stream_with_timeout` | one request, many responses |
 
-In 11.0.0, `IpcClient::request_with_timeout` awaits admission to a bounded
+In 11.1.0, `IpcClient::request_with_timeout` awaits admission to a bounded
 writer queue (64 slots by default) before starting the reply timer. A stalled
 peer can fill the queue. To bound caller latency, apply one outer deadline
 to the whole call, including any application queue. Expiry cannot recall an
@@ -93,7 +93,7 @@ Remote peers can subscribe to broker broadcasts, so the server can push without
 the client polling. This is the right shape for status feeds and progress
 updates; polling over IPC is the same anti-pattern as polling in-process.
 
-In 11.0.0 both `SubscriptionManager::forward_to_subscribers` and the Rust
+In 11.1.0 both `SubscriptionManager::forward_to_subscribers` and the Rust
 client use bounded push queues with `try_send`. A full queue can drop a
 notification. Local broker flushes and request acknowledgments cannot prove
 remote consumption. Use sequence numbers to detect gaps when needed.

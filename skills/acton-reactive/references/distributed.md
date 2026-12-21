@@ -190,5 +190,8 @@ the actor itself must move, use [distributed supervision](placement.md).
   per session and a 256 KiB JSON frame including its envelope. Apply
   backpressure on `Busy`. Keep JSON values finite and shallow.
 - Await `node.shutdown()` or `app.shutdown_all()` during shutdown.
-  [Device gateways](portable.md) translate authorized calls onto a
-  separate bounded stream.
+- Use [device links](portable.md) for a controller without the hosted
+  runtime. `DeviceLink` forwards a host call to a trusted device stream.
+  `DeviceGateway` authorizes calls in the other direction. For a routed
+  actor, bind `register_remote` to the logical `RemoteActor` and set a
+  timeout. `register_message` returns a mailbox admission receipt only.

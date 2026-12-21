@@ -1,9 +1,18 @@
-# Migrating to 11.0.0
+# Migrating to 11.1.0
 
 Start with the application's lockfile and targets. Upgrade `acton-reactive`
 and the `acton_test` dev dependency to 11. Align direct `acton-ern` and
 `mti` dependencies with 4 and 2 when exchanging those types. Use
 `distributed::AgentUri` or `agent-uri` 0.7 for public addresses.
+
+## From 11.0.x
+
+Existing host-initiated device streams keep their APIs. Pin a minimum of
+11.1 on both sides for [device-initiated calls](portable.md). Upgrade both
+halves of the ESP32 monitor together. Its sample uses alias 254 for readings
+and adds an `execution` column to the CSV. To authorize new durable device
+callers, provision the same grants on all voters before creating storage.
+The roster contributes to the journal identity.
 
 ## From 10.x
 
