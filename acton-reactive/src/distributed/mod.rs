@@ -21,7 +21,7 @@ pub use agent_uri::AgentUri;
 pub use device::{DeviceLink, DevicePayload, DeviceRequest};
 pub use error::DeliveryError;
 #[cfg(any(feature = "ordered", feature = "crdt"))]
-pub(crate) use export::valid_name;
+pub(crate) use export::{bounded_value, valid_name};
 pub use export::{Export, RemoteMessage};
 pub use identity::{CertificateDer, Identity, PeerId, PrivateKeyDer, RootCertStore, ServerName};
 #[cfg(feature = "ordered")]

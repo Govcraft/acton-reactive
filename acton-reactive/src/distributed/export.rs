@@ -251,12 +251,36 @@ pub fn valid_name(name: &str) -> bool {
     (1..=128).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_graphic())
 }
 
+// JSON serialization accepts trees that the decoder cannot read. Leave
+// space below the decoder's recursion limit for the peer protocol envelope.
+const MAX_PAYLOAD_DEPTH: usize = 120;
+
+fn check_depth(value: &Value, remaining: usize) -> Result<(), DeliveryError> {
+    match value {
+        Value::Array(_) | Value::Object(_) if remaining == 0 => Err(DeliveryError::TooLarge),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| check_depth(item, remaining - 1)),
+        Value::Object(fields) => fields
+            .values()
+            .try_for_each(|item| check_depth(item, remaining - 1)),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, DeliveryError> {
+    check_depth(&value, MAX_PAYLOAD_DEPTH)?;
     serde_json::from_value(value).map_err(|_| DeliveryError::InvalidMessage)
 }
 
 pub(super) fn encode<T: Serialize>(value: &T) -> Response {
-    serde_json::to_value(value).map_err(|_| DeliveryError::InvalidMessage)
+    bounded_value(value, MAX_PAYLOAD_DEPTH)
+}
+
+pub fn bounded_value<T: Serialize>(item: &T, max_depth: usize) -> Response {
+    let value = serde_json::to_value(item).map_err(|_| DeliveryError::InvalidMessage)?;
+    check_depth(&value, max_depth)?;
+    Ok(value)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -267,4 +291,17 @@ pub(super) struct Invocation {
     pub op: Operation,
     pub name: String,
     pub payload: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_but_deeply_nested_payload_is_rejected_before_transport() {
+        let item = (0..128).fold(Value::Null, |v, _| Value::Array(vec![v]));
+        let encoded = serde_json::to_vec(&item).unwrap();
+        assert!(serde_json::from_slice::<Value>(&encoded).is_err());
+        assert_eq!(encode(&item), Err(DeliveryError::TooLarge));
+    }
 }

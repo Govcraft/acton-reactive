@@ -1,6 +1,6 @@
 //! Shared wire encoding, storage keys and service ownership.
 use crate::{
-    distributed::{AgentUri, DeliveryError},
+    distributed::{bounded_value, AgentUri, DeliveryError},
     runtime::{mpsc::error::TrySendError, sync::CancellationToken},
 };
 use serde::Serialize;
@@ -17,7 +17,9 @@ pub(super) fn bytes<T: Serialize>(item: &T) -> Result<Vec<u8>, DeliveryError> {
 }
 
 pub(super) fn value<T: Serialize>(item: &T) -> Result<Value, DeliveryError> {
-    let mut item = serde_json::to_value(item).map_err(|_| DeliveryError::InvalidMessage)?;
+    // A command can be nested in a log suffix, snapshot or view change
+    // before the whole protocol message is itself wrapped for transport.
+    let mut item = bounded_value(item, 96)?;
     item.sort_all_objects();
     Ok(item)
 }
@@ -47,5 +49,22 @@ pub(super) const fn rejected<T>(reason: &TrySendError<T>) -> DeliveryError {
     match reason {
         TrySendError::Full(_) => DeliveryError::Busy,
         TrySendError::Closed(_) => DeliveryError::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actor_state_must_fit_the_journal_decoder_with_room_for_the_envelope() {
+        let nest = |levels| (0..levels).fold(Value::Null, |v, _| Value::Array(vec![v]));
+        let accepted = value(&nest(96)).unwrap();
+        let image = bytes(&[&accepted]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<Value>>(&image).unwrap(),
+            [accepted]
+        );
+        assert_eq!(value(&nest(128)), Err(DeliveryError::TooLarge));
     }
 }
