@@ -118,7 +118,7 @@ to compare v10 on Tokio against v11 on Acton's scheduler.
 
 ```shell
 cargo bench --locked -p acton-reactive --bench scheduler
-python3 scripts/criterion/compare.py
+python3 scripts/criterion/compare.py --output target/scheduler-study
 ```
 
 The script needs the `acton-reactive-v10.0.0` tag and Python 3.12 or newer.
@@ -126,6 +126,17 @@ It runs the same workloads on a current-thread runtime and a four-worker
 pool. It alternates execution order and saves raw measurements and a
 CSV summary. Compare each workload separately. A lower time per operation
 means less time for that workload.
+
+To check a performance target, pass `--min-improvement` when collecting
+results or analyzing a saved run. This example requires at least 10%
+less median time in every workload and runtime mode. A slower result in
+even one pair also makes the command exit with an error. Inspect the
+paired range and the original samples before attributing a difference
+to the scheduler.
+
+```shell
+python3 scripts/criterion/compare.py --summarize target/scheduler-study --min-improvement 10
+```
 
 For the Divan suite, including allocation tracking, use
 `cargo bench --locked -p acton-reactive --bench actor_benchmarks`.

@@ -5,6 +5,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -19,6 +20,18 @@ ROOT = Path(__file__).resolve().parents[2]
 TAG = "acton-reactive-v10.0.0"
 SUITE = Path("acton-reactive/benches/scheduler")
 VERSIONS = ("v10", "v11")
+WORKLOADS = {
+    "ask",
+    "broadcast",
+    "channel",
+    "parallel",
+    "relay_ask",
+    "round_robin",
+    "send",
+    "spawn_join",
+    "start_stop",
+    "yield",
+}
 
 
 def output(*command, cwd=ROOT):
@@ -106,6 +119,8 @@ def measurements(directory):
         meta = json.loads((run / "benchmark.json").read_text())
         batch = meta["throughput"]["Elements"]
         ns = json.loads(point.read_text())["median"]["point_estimate"]
+        if not (batch > 0 and math.isfinite(ns) and ns > 0):
+            raise RuntimeError(f"Invalid benchmark measurement in {run}")
         series = result.setdefault(meta["full_id"], {})
         if run.name in series:
             raise RuntimeError(f"Duplicate benchmark in {run}")
@@ -115,7 +130,13 @@ def measurements(directory):
     return result
 
 
-def summarize(folder):
+def check_workloads(groups, names):
+    expected = {f"{group}/{case}" for group in groups for case in WORKLOADS}
+    if missing := expected - names:
+        raise RuntimeError(f"Missing benchmarks: {', '.join(sorted(missing))}")
+
+
+def summarize(folder, min_improvement=None):
     metadata = json.loads((folder / "run.json").read_text())
     rounds = [
         measurements(folder / f"round-{index + 1}")
@@ -127,6 +148,9 @@ def summarize(folder):
     for group in groups:
         if not any(name.startswith(f"{group}/") for name in rounds[0]):
             raise RuntimeError(f"Missing scheduler configuration {group}")
+    if min_improvement is not None:
+        check_workloads(groups, rounds[0].keys())
+    failures = []
     with (folder / "summary.csv").open("w", newline="") as out:
         table = csv.writer(out)
         table.writerow(
@@ -147,9 +171,19 @@ def summarize(folder):
             paired = [100 * (r[name]["v11"] / r[name]["v10"] - 1) for r in rounds]
             low, high = min(paired), max(paired)
             table.writerow([name, before, after, change, low, high])
+            if min_improvement is not None:
+                # Compare times directly so an exact 10% improvement passes.
+                limit = before * (100 - min_improvement) / 100
+                if after > limit or high > 0:
+                    failures.append(name)
             print(
                 f"{name:28} {before:10.1f} {after:10.1f} {change:+7.1f}%   {low:+.1f}% to {high:+.1f}%"
             )
+    if failures:
+        raise SystemExit(
+            f"Below {min_improvement:g}% median time savings or slower in at least "
+            f"one pair: {', '.join(failures)}"
+        )
 
 
 def run(args, temp):
@@ -207,7 +241,7 @@ def run(args, temp):
                     check=True,
                 )
         measurements(home)
-    summarize(folder)
+    summarize(folder, args.min_improvement)
 
 
 def main():
@@ -224,9 +258,17 @@ def main():
     parser.add_argument(
         "--quick", action="store_true", help="Use shorter pilot measurements"
     )
+    parser.add_argument(
+        "--min-improvement",
+        type=float,
+        metavar="PCT",
+        help="Require at least PCT less median time in every case and no slower pairs",
+    )
     args = parser.parse_args()
+    if args.min_improvement is not None and not 0 <= args.min_improvement < 100:
+        parser.error("--min-improvement must be at least 0 and below 100")
     if args.summarize:
-        summarize(args.summarize)
+        summarize(args.summarize, args.min_improvement)
         return
     if (
         args.rounds < 1

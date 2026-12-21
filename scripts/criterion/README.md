@@ -70,6 +70,23 @@ run the following command.
 python3 scripts/criterion/compare.py --summarize target/scheduler-study
 ```
 
+## Check for regressions
+
+Use `--min-improvement 10` to require at least 10% less median time for
+every workload in every selected runtime mode. This also fails if v11
+takes longer in any individual pair or a workload is missing. A threshold
+of `0` checks for regressions only. Both modes write the full CSV before
+reporting any time failures.
+
+```sh
+python3 scripts/criterion/compare.py --summarize target/scheduler-study --min-improvement 10
+```
+
+You can also pass the threshold when collecting a fresh comparison.
+A single slow pair deserves investigation. Inspect its raw samples and
+repeat the full comparison on a quiet machine before drawing conclusions.
+Keep the original run for comparison.
+
 A difference in a managed workload can come from the scheduler, channel,
 timers, supervision or the actor framework itself. Compare the raw cases
 and the current-thread result before attributing it to a specific cause.
