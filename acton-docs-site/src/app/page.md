@@ -12,9 +12,11 @@ Each actor owns its state and communicates through messages. Run managed
 actors on a worker pool or a single thread. Use `acton-core` and the
 fixed-capacity scheduler on devices without a heap.
 
-Start with the [execution model](/docs/core-concepts/the-actor-system),
-[portable configuration](/docs/configuration) or
-[v10 migration guide](/docs/reference/migration-guide).
+Start with the [execution model](/docs/core-concepts/the-actor-system).
+[Connect nodes](/docs/distributed/connecting-nodes) to send typed messages
+between machines, choose a [durability policy](/docs/distributed/durable-actors)
+for replicated state, or [link a device](/docs/distributed/device-links)
+to a trusted gateway.
 
 {% quick-links %}
 

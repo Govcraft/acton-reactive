@@ -1,0 +1,195 @@
+---
+title: Connecting nodes
+nextjs:
+  metadata:
+    title: Connecting nodes
+    description: Connect two Acton runtimes with mutual TLS and expose a typed actor at a stable agent URI.
+---
+
+Use `distributed` to address an actor on a trusted peer. The host chooses
+which operations to export. A caller can add to this counter and read its
+total. Other actors on the host stay private.
+
+```toml
+[dependencies]
+{% $dep.distributed %}
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+```
+
+Try the complete example from the workspace root. It opens two local TCP
+listeners, generates temporary certificates, sends `Add(42)` and checks
+the reply to `Read`.
+
+```shell
+cargo run --locked -p acton-reactive --no-default-features --features distributed --example distributed_counter
+```
+
+## Establish peer identity
+
+Give each node its own leaf certificate and private key. A node that both
+dials and accepts connections needs a certificate suitable for both client
+and server authentication. Pass the chain leaf first and provision trust
+anchors independently. The following helper accepts DER bytes for a leaf
+signed directly by the supplied root.
+
+```rust
+use acton_reactive::distributed::{CertificateDer, PrivateKeyDer, RootCertStore};
+
+fn identity(
+    leaf: Vec<u8>,
+    key: Vec<u8>,
+    root: Vec<u8>,
+) -> anyhow::Result<acton_reactive::distributed::Identity> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(root))?;
+    let key = PrivateKeyDer::try_from(key).map_err(anyhow::Error::msg)?;
+    Ok(acton_reactive::distributed::Identity::new(
+        vec![CertificateDer::from(leaf)],
+        key,
+        roots,
+    )?)
+}
+```
+
+The transport authenticates both ends using TLS 1.3. A `PeerId` is the
+SHA-256 fingerprint of the leaf certificate. Pin the expected peer with
+`PeerId::from_certificate` or `PeerId::from_bytes` using a trusted copy of
+the certificate or fingerprint. A replacement certificate changes that ID.
+Keep private keys and journals in application-owned storage.
+
+- `allow(id)` permits a trusted peer to connect.
+- `seed(id, socket, name)` also dials that peer, checks its server name
+  and reconnects when the connection fails.
+- `Export::allow(id)` authorizes that peer for one export. An authenticated
+  session alone gives no access to actors.
+
+Use at least one seed per desired connection. Peers exchange only the
+addresses each is allowed to use. Discovery is direct. A third node does
+not relay another peer’s exports.
+
+## Send a message and ask for a reply
+
+This is the counter from `examples/distributed_counter/main.rs`. Its
+`exchange` function accepts two provisioned identities, a loopback bind
+address with port zero and a server name covered by the host certificate.
+The example runs both endpoints on one scheduler. In separate processes,
+give each node its own runtime and configure the host’s actual socket
+address on the client.
+
+```rust
+use acton_reactive::{
+    distributed::{AgentUri, Export, Identity, NodeConfig, RemoteMessage, ServerName},
+    prelude::*,
+};
+use std::{net::SocketAddr, time::Duration};
+
+#[acton_actor]
+struct Counter {
+    total: u64,
+}
+
+#[acton_message(wire)]
+struct Add(u64);
+
+impl RemoteMessage for Add {
+    const MESSAGE_TYPE: &'static str = "demo.counter.add.v1";
+}
+
+#[acton_message(wire)]
+struct Read;
+
+impl Request for Read {
+    type Response = u64;
+}
+
+impl RemoteRequest for Read {
+    const MESSAGE_TYPE: &'static str = "demo.counter.read.v1";
+}
+
+async fn exchange(
+    server: Identity,
+    reader: Identity,
+    bind: SocketAddr,
+    name: ServerName<'static>,
+) -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(bind, server).allow(reader.id()))?;
+    let client =
+        app.start_node(NodeConfig::new(bind, reader).seed(host.id(), host.local_addr(), name))?;
+    let uri = AgentUri::parse("agent://lab.example/counters/count_01h455vb4pex5vsknk084sn02q")?;
+    let mut counter = app.new_actor::<Counter>();
+    counter
+        .mutate_on_sync::<Add>(|actor, ctx| {
+            actor.model.total = actor.model.total.saturating_add(ctx.message().0);
+        })
+        .act_on::<Read>(|actor, ctx| {
+            let reply = ctx.reply_envelope();
+            let total = actor.model.total;
+            Reply::pending(async move { reply.send(total).await })
+        });
+
+    let export = Export::actor(&uri, counter.start().await)
+        .allow(client.id())
+        .message::<Add>()?
+        .request::<Read>()?;
+    host.export(export)?;
+
+    let remote = client.actor(&uri);
+    remote.wait_available(Duration::from_secs(5)).await?;
+    remote.send(Add(42)).await?;
+    let total = remote.ask(Read).await?;
+    assert_eq!(total, 42);
+    println!("The remote counter returned {total}.");
+    app.shutdown_all().await
+}
+```
+
+`#[acton_message(wire)]` derives serialization. `RemoteMessage` identifies
+a one-way operation. A query implements both `Request` and `RemoteRequest`.
+Keep each wire name stable across Rust module renames and version it when
+the payload or expected reply changes.
+
+The URI identifies the logical actor. Its canonical form excludes query and
+fragment. Do not use either to distinguish tenants or grant access. A local
+`Ern` still identifies an actor within a runtime. The application chooses
+the mapping between these names.
+
+## Resolve restarts and failures
+
+| Operation | What success means |
+| --- | --- |
+| `client.wait_connected(id, timeout)` | The peer has an authenticated session. |
+| `remote.wait_available(timeout)` | One peer currently advertises this URI. |
+| `remote.send(message)` | The remote inbox accepted the message. Processing can still fail. |
+| `remote.ask(request)` | A matching reply decoded successfully. |
+| `host.withdraw(&uri)` | A manual export stopped admitting new calls. Earlier calls can finish. |
+
+An `Export::actor` names one incarnation. Use `Export::supervised` with a
+`SupervisedChild` to follow replacements and expect `Unavailable` during
+restart. Each registration gets a fresh grant, so a delayed call for an
+old registration cannot silently reach its replacement.
+
+A stored `RemoteActor` resolves the address on each call. `NoRoute` means
+no authorized offer is available. `Ambiguous` means multiple peers offer it.
+Choose `client.actor_at(peer, &uri)` when the destination is known.
+`Busy` means a bounded queue or in-flight limit filled. Use backoff or
+apply pressure at the producer.
+
+A timeout or disconnect leaves the outcome uncertain. Ordinary remote
+calls never automatically replay. Use an application idempotency key or
+[an ordered actor](/docs/distributed/durable-actors) for mutations that
+must survive a lost reply.
+
+## Size and lifecycle limits
+
+A node has 128 export slots, including reservations for durable actors.
+Each session allows 32 simultaneous calls in each direction. The JSON
+frame limit is 256 KiB including the protocol envelope. Use finite numbers
+and bounded payloads. `send` and `ask` default to five seconds. The
+`*_with_timeout` variants cap an attempt at sixty seconds.
+
+`NodeConfig::with_clock` accepts a monotonic clock for timeouts and reconnects.
+Certificate validity still uses wall time. `node.shutdown().await` stops the
+node. `app.shutdown_all().await` joins the runtime’s nodes and stops its actors.
+For a device behind a trusted gateway, see [Device links](/docs/distributed/device-links).

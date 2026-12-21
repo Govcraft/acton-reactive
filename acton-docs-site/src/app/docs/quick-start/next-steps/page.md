@@ -43,6 +43,12 @@ Practical patterns:
 - [Error Handling](/docs/building-apps/error-handling) — Building resilient systems
 - [Testing Actors](/docs/building-apps/testing-actors) — Testing strategies
 
+### Distributed actors
+
+- [Connect two trusted peers](/docs/distributed/connecting-nodes) and authorize just the operations a caller needs.
+- [Replicate actor state](/docs/distributed/durable-actors) with majority commits or offline merges.
+- [Route typed messages to a device](/docs/distributed/device-links) through a trusted gateway.
+
 ### Advanced Topics
 
 - [IPC](/docs/advanced/ipc) — Cross-process communication

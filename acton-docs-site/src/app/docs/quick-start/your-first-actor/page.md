@@ -176,7 +176,7 @@ The `handle` is your connection to the actor. Use it to send messages with `.sen
 Messages are processed one at a time for `mutate_on` handlers. After three `Increment` messages, the `PrintCount` sees a count of 3.
 
 {% callout type="note" title="Fire and Forget" %}
-`.send()` is "fire and forget" — it queues the message and returns immediately. The actor processes it asynchronously.
+`send(...).await` can wait for space in a full mailbox. It returns without waiting for the handler to finish. Use `ask` when the caller needs a reply.
 {% /callout %}
 
 ### Part 6: Shutdown

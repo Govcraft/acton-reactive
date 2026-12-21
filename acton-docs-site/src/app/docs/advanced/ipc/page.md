@@ -38,7 +38,9 @@ Acton's IPC uses Unix domain sockets for fast, local communication. Messages are
 The socket lives at `$XDG_RUNTIME_DIR/acton/<app_name>/ipc.sock`, where `app_name` defaults to the binary name (falling back to `/tmp/acton/<app_name>/ipc.sock` when `XDG_RUNTIME_DIR` is unset). The two examples below use the same explicit `socket.app_name` because client and server binaries have different names by default. When using `IpcConfig::load()`, configure both binaries to resolve the same path.
 
 {% callout type="note" title="Local Only" %}
-IPC is designed for same-machine communication. For network distribution, build on top with your preferred transport.
+Use Unix IPC on the same machine. For connections between machines, use
+[authenticated nodes](/docs/distributed/connecting-nodes). To preserve actor
+state across node failures, choose a [durability policy](/docs/distributed/durable-actors).
 {% /callout %}
 
 ---

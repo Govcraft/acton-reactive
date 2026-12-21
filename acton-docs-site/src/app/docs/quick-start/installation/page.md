@@ -3,7 +3,7 @@ title: Installation
 nextjs:
   metadata:
     title: Installation
-    description: Add Acton Reactive to your project in under 30 seconds.
+    description: Install Acton 11, select features for your application and start the native runtime.
 ---
 
 This guide covers Acton 11. For the development checkout, run
@@ -44,9 +44,25 @@ The managed runtime is part of this dependency. `#[acton_main]` starts it
 and the prelude exposes `runtime`. For `no_std` firmware, start with
 [portable actors](/docs/configuration) and depend on `acton-core` directly.
 
-{% callout type="note" title="Optional Features" %}
-Planning to talk to your actors from other processes? Enable the IPC feature with `cargo add acton-reactive@11 --features ipc` (add `ipc-messagepack` for a compact binary wire format). See [IPC Setup](/docs/ipc-setup) for details.
-{% /callout %}
+## Select only the features you need
+
+| Application | Feature or crate |
+| --- | --- |
+| Hosted actors, timers, supervision and ordinary futures | `acton-reactive` with its default panic isolation |
+| Local processes on Unix | [`ipc` or `ipc-messagepack`](/docs/ipc-setup) |
+| Authenticated typed messages between machines | [`distributed`](/docs/distributed/connecting-nodes) |
+| Ordered writes with majority acknowledgement | [`ordered`](/docs/distributed/durable-actors) |
+| Local writes that merge after reconnecting | [`crdt`](/docs/distributed/durable-actors) |
+| Both replication policies | `durable` |
+| A hosted gateway to a bounded device mailbox | [`distributed,portable`](/docs/distributed/device-links) |
+| Firmware without `std` | `acton-core` with default features disabled |
+| Only a future scheduler | `acton-executor` with fixed storage, or with `std` for a hosted runtime |
+
+Add a feature with `cargo add acton-reactive@11 --features ordered`, for
+example. Both replication policies include `distributed`. The built-in
+journal needs a Unix host. For `#[acton_message(wire)]` or
+`#[acton_message(ipc)]`, also run `cargo add serde --features derive`.
+See [Integration](/docs/advanced/integration) for optional adapters.
 
 ## Verify It Works
 

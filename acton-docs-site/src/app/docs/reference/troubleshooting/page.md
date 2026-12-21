@@ -342,6 +342,23 @@ Setting `read_timeout_ms = 0` means idle connections are never reaped. This supp
 
 ---
 
+## Peer connections and replication
+
+| Symptom | What to check |
+| --- | --- |
+| A seed never connects | Check the bind address, trust roots, certificate usages, server name, both leaf pins and the wall clock. |
+| `NoRoute` after the session connects | Grant the caller on the export, check the canonical URI, and wait for `wait_available`. |
+| `Ambiguous` | Use `actor_at` for a known peer. For an ordered group use `durable_actor` with the original voters. |
+| `Denied` | Confirm the registered wire name, operation kind, caller and group identity. |
+| `Busy` or `TooLarge` | Bound concurrency and payloads. Include framing, retained replies and nesting when budgeting. |
+| Ordered request timed out | Keep the caller, sequence, command and recorded input intact. Check for a reachable majority before retrying. |
+| `Conflict` or `OutOfOrder` | Reconcile the caller’s last request. Avoid sharing one sequence between independent writers. |
+| Journal will not reopen | Check identity, schema, roster, directory permissions and the existing lock. Use `resume_replica` for existing data. |
+| Local counters disagree | A merge actor can acknowledge offline updates. Check membership, direct connectivity and the next synchronization interval. |
+
+See [Connecting nodes](/docs/distributed/connecting-nodes) and
+[Durable actors](/docs/distributed/durable-actors) for the full recovery steps.
+
 ## Testing Issues
 
 ### Tests hang

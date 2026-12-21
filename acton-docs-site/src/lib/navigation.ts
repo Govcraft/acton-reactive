@@ -30,6 +30,14 @@ export const navigation = [
     ],
   },
   {
+    title: 'Distributed Actors',
+    links: [
+      { title: 'Connecting nodes', href: '/docs/distributed/connecting-nodes' },
+      { title: 'Durable actors', href: '/docs/distributed/durable-actors' },
+      { title: 'Device links', href: '/docs/distributed/device-links' },
+    ],
+  },
+  {
     title: 'Advanced',
     links: [
       { title: 'Inter-process communication', href: '/docs/advanced/ipc' },

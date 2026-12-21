@@ -40,6 +40,8 @@ const config = {
       repositoryName: siteConfig.repositoryName,
     },
     dep: {
+      distributed: buildDep(['distributed']),
+      durable: buildDep(['durable']),
       base: `acton-reactive = "${ACTON_VERSION}"`,
       ipc: `acton-reactive = { version = "${ACTON_VERSION}", features = ["ipc"] }`,
       ipcMessagepack: `acton-reactive = { version = "${ACTON_VERSION}", features = ["ipc-messagepack"] }`,

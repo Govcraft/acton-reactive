@@ -173,6 +173,13 @@ Run the [complete example](https://github.com/Govcraft/acton-reactive/tree/main/
 from the workspace root with
 `cargo run --locked -p acton-core --no-default-features --example standalone`.
 
+For a trusted device connection, [Device links](/docs/distributed/device-links)
+shows the frame codec, alias generation and gateway export. Configure a
+network listener explicitly with `ActorRuntime::start_node` and `NodeConfig`.
+Use [ReplicaConfig or MergeConfig](/docs/distributed/durable-actors) for
+each participating durable actor. IPC socket settings do not set peer
+permissions or membership.
+
 #### Understanding Handler Limits
 
 Read-only handlers (`act_on`) can execute concurrently. The `concurrent_handlers_high_water_mark` prevents unbounded concurrency:

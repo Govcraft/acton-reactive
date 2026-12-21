@@ -107,7 +107,17 @@ Yes! Enable the `ipc` feature and use Unix Domain Sockets:
 {% $dep.ipc %}
 ```
 
-See the [IPC Setup](/docs/ipc-setup) guide for details.
+See [IPC setup](/docs/ipc-setup) for local processes. Across machines,
+enable `distributed` and [register a peer-scoped export](/docs/distributed/connecting-nodes).
+An exported actor still runs on its host.
+
+### What happens to state after a crash?
+
+A supervised blueprint starts a new incarnation. Its setup code determines
+what state it loads. Use an [ordered actor](/docs/distributed/durable-actors)
+for a majority-backed history or a `MergeActor` for independently
+persisted changes that can converge later. Neither policy persists an
+ordinary managed mailbox or guarantees an external effect happens once.
 
 ---
 
@@ -304,29 +314,17 @@ let handle = actor.start().await;
 
 ---
 
-### Gotcha: Deadlock from synchronous send
+### When does a send finish?
 
-**Problem:** Calling `send_sync` from within a handler can deadlock if the channel is full:
+`send_sync` schedules a broker request on Acton. A successful return from
+that helper does not prove mailbox admission. For ordinary messages, use
+`handle.send(message).await`. A full mailbox can suspend the sender until
+space becomes available. For confirmation from the destination, implement
+`Request` and await `handle.ask(query)`.
 
-```rust
-actor.mutate_on::<Trigger>(|actor, ctx| {
-    // DANGER: If the channel is full, this blocks forever
-    some_handle.send_sync(BlockingMessage, &address);
-    Reply::ready()
-});
-```
-
-**Solution:** Use async send inside handlers:
-
-```rust
-actor.mutate_on::<Trigger>(|actor, ctx| {
-    let handle = some_handle.clone();
-
-    Reply::pending(async move {
-        handle.send(AsyncMessage).await;  // Non-blocking
-    })
-});
-```
+Avoid a handler waiting on its own mailbox, directly or through a cycle of
+other actors. A mutable handler must finish before the actor can take the
+next message.
 
 ---
 
@@ -419,7 +417,7 @@ actor_inbox_capacity = 1000  # Default is 512
 
 ### Tip: Use MessagePack for IPC
 
-If you're using IPC heavily, MessagePack is faster and smaller than JSON:
+Enable MessagePack alongside JSON and compare the encoded size and throughput with your own messages.
 
 ```toml
 [dependencies]
@@ -436,47 +434,3 @@ If you can't find the answer here:
 2. **Read the [API Reference](/docs/reference/api-overview)** - Every type is documented
 3. **Look at the tests** in the `acton-reactive` repository - They're essentially documentation
 4. **Open an issue** on [GitHub](https://github.com/govcraft/acton-reactive) - We're happy to help
-
----
-
-## Migration Guide: v4.x to v5.0
-
-Version 5.0 renamed the handler methods for clarity:
-
-### Handler Renames
-
-| v4.x | v5.0 | Purpose |
-|------|------|---------|
-| `act_on` (mutable) | `mutate_on` | Mutable state access, sequential |
-| - | `act_on` | Read-only state access, concurrent |
-
-### Before (v4.x)
-
-```rust
-builder.act_on::<MyMessage>(|actor, _| {
-    actor.model.value += 1;  // Was mutable in v4
-    Reply::ready()
-});
-```
-
-### After (v5.0)
-
-```rust
-// For mutations, use mutate_on
-builder.mutate_on::<MyMessage>(|actor, _| {
-    actor.model.value += 1;
-    Reply::ready()
-});
-
-// act_on is now read-only and concurrent
-builder.act_on::<QueryMessage>(|actor, _| {
-    let value = actor.model.value;  // Read-only
-    Reply::ready()
-});
-```
-
-### Quick Migration
-
-1. Replace all `act_on` calls that mutate state with `mutate_on`
-2. Keep `act_on` for read-only operations (they'll now run concurrently!)
-3. Run `cargo build` - the compiler will catch any mistakes

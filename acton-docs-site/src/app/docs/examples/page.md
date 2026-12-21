@@ -45,6 +45,22 @@ exercise optional integrations.
 The [execution architecture](https://github.com/Govcraft/acton-reactive/blob/main/acton-executor/ARCHITECTURE.md)
 covers scheduler ownership, cancellation and device storage.
 
+## Distributed actors and devices
+
+Use the following commands from a workspace checkout. The network examples
+generate temporary credentials and bind to loopback. Run the two journal
+examples on Unix.
+
+| Command | Result |
+| --- | --- |
+| `cargo run -p acton-reactive --features distributed --example distributed_counter` | Send an addition over an authorized link and read back 42. |
+| `cargo run -p acton-reactive --features ordered --example ordered_failover` | Stop the primary and retry the first operation without double-counting. |
+| `cargo run -p acton-reactive --features crdt --example offline_counter` | Reopen an isolated journal and converge on a total of 7. |
+| `cargo run -p acton-core --no-default-features --example device_link` | Decode a bounded frame and route it to a portable actor. |
+
+See [Connecting nodes](/docs/distributed/connecting-nodes), [Durable actors](/docs/distributed/durable-actors)
+and [Device links](/docs/distributed/device-links) for the matching protocols.
+
 ## Basic Actor
 
 **Location:** `examples/basic/main.rs`

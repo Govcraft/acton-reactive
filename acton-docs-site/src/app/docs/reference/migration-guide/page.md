@@ -83,6 +83,15 @@ For devices, `acton-core` provides portable typed actors and
 requires `std`. The separate `acton-embassy` crate is useful for
 receiving messages from existing Embassy channels.
 
+#### Choose features for communication and recovery
+
+`ipc` still targets a Unix socket. For communication between machines, use
+`distributed`. The `ordered` and `crdt` features each include it. `durable`
+enables both policies. [Connect peers](/docs/distributed/connecting-nodes)
+and [choose a policy](/docs/distributed/durable-actors) for the actors
+whose state must survive node failures. Existing managed actors keep
+their local inboxes, handlers and lifecycle.
+
 ### 9.x → 10.0.0
 
 Update your dependency to `acton-reactive = "10"`. This release accepts Send-only
@@ -567,7 +576,11 @@ builder.act_on::<GetCount>(|actor, envelope| {
 
 **Not virtual actors**: Acton actors must be explicitly created. There's no automatic activation on first call.
 
-**Local only**: Acton is designed for single-process concurrency. For distribution, build your own layer on top.
+Keep `ActorHandle` inside one runtime. For network access use a
+[distributed export](/docs/distributed/connecting-nodes), a canonical
+`agent://` URI and a `RemoteActor`. [Ordered actors](/docs/distributed/durable-actors)
+place a primary among fixed voters and can elect a replacement. The
+application creates or resumes each participating replica explicitly.
 
 ---
 

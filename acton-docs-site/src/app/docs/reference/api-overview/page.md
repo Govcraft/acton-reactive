@@ -48,8 +48,8 @@ What `launch_async()` returns. This is where actor creation, the broker, shutdow
 | `new_actor::<T>()` | Create an actor builder (default name) |
 | `new_actor_with_name::<T>(name)` | Create a named actor builder |
 | `new_actor_with_config::<T>(config)` | Create a builder from an `ActorConfig` |
-| `spawn_actor::<T>(config, setup)` | Create, configure, and start in one call |
-| `spawn_actor_with_setup_fn::<T>(config, setup_fn)` | As above, with an async setup closure |
+| `spawn_actor::<T>(setup).await` | Use the default configuration and a closure returning a boxed future that starts the actor |
+| `spawn_actor_with_setup_fn::<T>(config, setup).await` | Supply an explicit configuration and the same kind of setup closure |
 | `broker()` | Access the message broker |
 | `actor_count()` | Number of top-level actors |
 | `shutdown_all().await` | Graceful shutdown of the whole system |
@@ -60,7 +60,28 @@ What `launch_async()` returns. This is where actor creation, the broker, shutdow
 | `start_ipc_listener().await` | Start IPC listener (default config) |
 | `start_ipc_listener_with_config(cfg).await` | Start IPC listener with custom config |
 
-IPC methods require the `ipc` feature.
+IPC methods require the `ipc` feature on Unix.
+
+### Network and durable actors
+
+Import peer types from `acton_reactive::distributed` and durable types from
+`acton_reactive::durable`. The prelude provides `RemoteRequest` when either
+`distributed` or `ipc` is enabled.
+
+| Feature | Operation | Result |
+| --- | --- | --- |
+| `distributed` | `runtime.start_node(config)` | Start a listener and its configured outbound connections. |
+| `distributed` | `node.export(export)` | Allow named operations on one URI for selected peers. |
+| `distributed` | `node.actor(&uri)` or `node.actor_at(peer, &uri)` | Resolve a `RemoteActor` on each call. |
+| `distributed` | `remote.send(message).await` or `remote.ask(request).await` | Get an admission result or a typed reply. |
+| `ordered` | `node.create_replica::<A>(settings).await` | Own one `ReplicaHandle<A>` in a fixed odd group. |
+| `ordered` | `node.durable_actor::<A>(&uri, voters)` | Bind an external client to that actor and voter set. |
+| `crdt` | `node.create_merge_actor::<A>(settings).await` | Own a `MergeHandle<A>` for local writes and state exchange. |
+| `distributed,portable` | `Export::gateway(&uri).allow(peer).device_request::<R>(link, route)` | Forward one request type to a device binding. |
+
+See [Connecting nodes](/docs/distributed/connecting-nodes) for authentication,
+[Durable actors](/docs/distributed/durable-actors) for retry and recovery,
+and [Device links](/docs/distributed/device-links) for framing and trust.
 
 ### Actor Builder
 
@@ -244,7 +265,13 @@ struct Increment;
 
 #[acton_message(ipc)]  // Enable IPC serialization
 struct GetValue;
+
+#[acton_message(wire)]
+struct Sample(u8);
 ```
+
+Both serialization options need `serde` with `derive` in your application.
+Declare the remote operation name and grant it on the receiving endpoint.
 
 ### #[acton_main]
 
@@ -275,11 +302,13 @@ use acton_reactive::prelude::*;
 | Actors | `ManagedActor`, `Idle`, `Started`, `ActorHandle` |
 | Handlers | `Reply` |
 | Request/reply | `AskError`, `DEFAULT_ASK_TIMEOUT` |
+| Timing | `TurnBudget`, `Cadence`, `Clock`, `FireAt`, `Interval`, `ManualClock`, `ScheduledSend`, `ScheduledSendOutcome`, `SystemClock`, `Timer`, `ZeroInterval` |
 | Messages | `BrokerRequest`, `BrokerRequestEnvelope`, `MessageAddress`, `OutboundEnvelope`, `ChildTerminated`, `SystemSignal`, `FlushBroadcasts`, `BroadcastsFlushed` |
 | Supervision | `SupervisedChild`, `SupervisionStatus`, `SupervisionState`, `SupervisionError`, `Escalation`, `RestartPolicy`, `TerminationReason`, `SupervisionStrategy`, `SupervisionDecision`, `RestartLimiter`, `RestartLimiterConfig`, `RestartLimitExceeded`, `RestartStats`, `RestartGeneration`, `ChildIndex`, `BackoffDelay`, `MAX_SUPERVISION_DEPTH` |
 | Supervision events | `ChildSupervised`, `ChildRestarted`, `SupervisionEscalated` |
 | Traits | `ActonMessage`, `ActorHandleInterface`, `Broadcaster`, `Request`, `Subscribable`, `Subscriber` |
 | Re-exports | everything from `acton_ern`, plus `async_trait` and `runtime` |
-| IPC (`ipc` feature) | `IpcClient`, `IpcClientConfig`, `IpcConfig`, `IpcEnvelope`, `IpcError`, `IpcResponse`, `IpcListenerHandle`, `IpcListenerStats`, `IpcTypeRegistry`, `RemoteActorRef`, `ShutdownResult`, and the `RemoteRequest` trait |
+| IPC (`ipc` feature) | `IpcClient`, `IpcClientConfig`, `IpcConfig`, `IpcEnvelope`, `IpcError`, `IpcResponse`, `IpcListenerHandle`, `IpcListenerStats`, `IpcTypeRegistry`, `RemoteActorRef`, `ShutdownResult` |
+| IPC or distributed | `RemoteRequest` |
 
 Note that `MessageContext` is deliberately **not** in the prelude; handlers receive it as an inferred closure parameter.
