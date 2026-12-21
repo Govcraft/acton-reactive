@@ -1,0 +1,290 @@
+//! Acton's standard-library host, with no external runtime.
+#![cfg(feature = "std")]
+
+use acton_executor::runtime::{
+    self, mpsc,
+    task::{self, JoinError, TaskTracker},
+    time::{interval, sleep, sleep_until, timeout, Elapsed},
+    Builder, Handle, Runtime,
+};
+use std::{
+    cell::Cell,
+    future::{pending, poll_fn, ready, Future},
+    pin::pin,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Barrier, Mutex,
+    },
+    task::{Context, Poll, Wake, Waker},
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(5);
+fn local() -> Runtime {
+    Builder::new_current_thread().build().unwrap()
+}
+
+#[test]
+fn current_thread_services_owned_tasks_and_a_borrowed_root_across_calls() {
+    let rt = local();
+    let caller = thread::current().id();
+    let result = Rc::new(Cell::new(0));
+    let mut spawned = None;
+    rt.block_on(async {
+        assert!(Handle::try_current().is_some());
+        result.set(35);
+        spawned = Some(runtime::spawn(async move {
+            assert_eq!(thread::current().id(), caller);
+            let nested = runtime::spawn(async { 7 });
+            nested.await.unwrap()
+        }));
+    });
+    let child = spawned.unwrap();
+    assert!(!child.is_finished());
+    assert!(Handle::try_current().is_none());
+    rt.block_on(async {
+        result.set(result.get() + child.await.unwrap());
+    });
+    assert_eq!(result.get(), 42);
+}
+
+#[test]
+fn two_workers_can_poll_independent_tasks_simultaneously() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    let first = rt.spawn(async move {
+        tx.send(thread::current().id()).unwrap();
+        wait.recv_timeout(LIMIT).unwrap();
+    });
+    let id = rx.recv_timeout(LIMIT).unwrap();
+    let peer = rt.spawn(async move {
+        let me = thread::current().id();
+        go.send(()).unwrap();
+        me
+    });
+    assert_ne!(id, rt.block_on(peer).unwrap());
+    rt.block_on(first).unwrap();
+}
+
+#[test]
+fn remote_spawns_wake_a_parked_current_thread_driver() {
+    let rt = local();
+    let (tx, rx) = mpsc::channel(1);
+    let handle = rt.handle().clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let go = barrier.clone();
+    let other = thread::spawn(move || {
+        go.wait();
+        drop(handle.spawn(async move { tx.send(42).await.unwrap() }));
+    });
+    let mut rx = rx;
+    rt.block_on(async move {
+        barrier.wait();
+        assert_eq!(timeout(LIMIT, rx.recv()).await, Ok(Some(42)));
+        assert_eq!(rx.recv().await, None);
+    });
+    other.join().unwrap();
+}
+
+#[test]
+fn concurrent_wakes_never_create_overlapping_polls_or_lose_the_last_wake() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Waker>(0);
+    let remote = thread::spawn(move || {
+        for _ in 0..512 {
+            let waker = rx.recv_timeout(LIMIT).unwrap();
+            waker.wake_by_ref();
+            waker.wake();
+        }
+    });
+    let mut count = 0;
+    let job = rt.spawn(poll_fn(move |cx| {
+        if count == 512 {
+            return Poll::Ready(count);
+        }
+        count += 1;
+        tx.send(cx.waker().clone()).unwrap();
+        Poll::Pending
+    }));
+    assert_eq!(rt.block_on(timeout(LIMIT, job)), Ok(Ok(512)));
+    remote.join().unwrap();
+}
+
+#[test]
+fn ready_tasks_take_turns_and_duplicate_wakes_coalesce() {
+    let rt = local();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let log = events.clone();
+    let mut polls = 0;
+    let task = rt.spawn(poll_fn(move |cx| {
+        polls += 1;
+        log.lock().unwrap().push('A');
+        if polls == 1 {
+            for _ in 0..8 {
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }));
+    let log = events.clone();
+    drop(rt.spawn(async move { log.lock().unwrap().push('B') }));
+    rt.block_on(task).unwrap();
+    assert_eq!(*events.lock().unwrap(), ['A', 'B', 'A']);
+}
+
+#[test]
+fn tracked_tasks_finish_on_abort_detach_and_panic() {
+    let rt = local();
+    let tasks = TaskTracker::default();
+    let early = tasks.spawn_on(pending::<()>(), rt.handle());
+    early.abort();
+    let late = tasks.spawn_on(pending::<()>(), rt.handle());
+    let failed = tasks.spawn_on(async { panic!("failed task") }, rt.handle());
+    let (tx, mut rx) = mpsc::channel(1);
+    drop(tasks.spawn_on(async move { tx.send(7).await.unwrap() }, rt.handle()));
+    assert_eq!(tasks.len(), 4);
+    assert!(tasks.close());
+    assert!(!tasks.close());
+    rt.block_on(async {
+        assert_eq!(rx.recv().await, Some(7));
+        assert!(!late.is_finished());
+        late.abort();
+        assert_eq!(failed.await, Err(JoinError::Panicked));
+        assert_eq!(early.await, Err(JoinError::Cancelled));
+        assert_eq!(late.await, Err(JoinError::Cancelled));
+        timeout(LIMIT, tasks.wait()).await.unwrap();
+        assert!(tasks.is_empty());
+        assert_eq!(runtime::spawn(ready(42)).await, Ok(42));
+    });
+}
+
+struct DropCount(Arc<AtomicUsize>);
+impl Drop for DropCount {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn owner_shutdown_drops_pending_futures_and_rejects_late_work() {
+    let runner = local();
+    let rt = local();
+    let handle = rt.handle().clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let token = DropCount(count.clone());
+    let task = rt.spawn(async move {
+        let _token = token;
+        pending::<()>().await;
+    });
+    rt.block_on(task::yield_now());
+    drop(rt);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert!(task.is_finished());
+    assert_eq!(runner.block_on(task), Err(JoinError::Cancelled));
+    let rejected = handle.spawn(ready(3));
+    assert_eq!(runner.block_on(rejected), Err(JoinError::Cancelled));
+}
+
+#[test]
+fn detached_worker_can_drop_its_runtime_without_joining_itself() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let handle = rt.handle().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(handle.spawn(async move {
+        drop(rt);
+        tx.send(()).unwrap();
+    }));
+    rx.recv_timeout(LIMIT).unwrap();
+    assert_eq!(
+        local().block_on(handle.spawn(ready(()))),
+        Err(JoinError::Cancelled)
+    );
+}
+
+struct Counter(AtomicUsize);
+impl Wake for Counter {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn cancelling_a_timer_drops_its_waker_and_an_earlier_timer_fires_first() {
+    let wake = Arc::new(Counter(AtomicUsize::new(0)));
+    let waker = Waker::from(wake.clone());
+    {
+        let mut long = pin!(sleep(Duration::from_secs(120)));
+        assert!(long
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(Arc::strong_count(&wake), 3);
+        let before = Instant::now();
+        local().block_on(async {
+            assert_eq!(timeout(Duration::ZERO, ready(7)).await, Ok(7));
+            let due = before + Duration::from_millis(2);
+            sleep_until(due).await;
+            assert!(Instant::now() >= due);
+            assert_eq!(
+                timeout(Duration::from_millis(1), pending::<()>()).await,
+                Err(Elapsed)
+            );
+            let mut clock = interval(Duration::from_millis(1));
+            let start = clock.tick().await;
+            assert_eq!(clock.tick().await - start, Duration::from_millis(1));
+        });
+    }
+    assert_eq!(Arc::strong_count(&wake), 2);
+    assert_eq!(wake.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn close_releases_pending_senders_and_preserves_the_backlog() {
+    let rt = local();
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(1).unwrap();
+    let peer = tx.clone();
+    let waiter = rt.spawn(async move { peer.send(2).await });
+    rt.block_on(async {
+        task::yield_now().await;
+        assert!(!waiter.is_finished());
+        rx.close();
+        assert_eq!(waiter.await.unwrap().unwrap_err().0, 2);
+        tx.closed().await;
+        assert_eq!(rx.recv().await, Some(1));
+        assert_eq!(rx.recv().await, None);
+    });
+}
+
+#[test]
+fn dropping_a_receiver_releases_messages_that_keep_their_own_sender_alive() {
+    struct Message {
+        _address: mpsc::Sender<Self>,
+        _token: DropCount,
+    }
+    let (tx, rx) = mpsc::channel(1);
+    let drops = Arc::new(AtomicUsize::new(0));
+    assert!(tx
+        .try_send(Message {
+            _address: tx.clone(),
+            _token: DropCount(drops.clone())
+        })
+        .is_ok());
+    drop(tx);
+    drop(rx);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}

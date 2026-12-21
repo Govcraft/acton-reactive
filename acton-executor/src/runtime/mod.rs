@@ -1,5 +1,267 @@
-//! Runtime-independent clocks, mailboxes and task coordination.
+//! Acton's hosted runtime for owned tasks, deadlines and actor communication.
+//!
+//! Use [`Runtime`] when the application owns the lifetime of its workers.
+//! [`block_on`] and [`spawn`] also work in synchronous programs and in
+//! foreign executors through a lazy process-wide runtime. The portable
+//! [`crate::Scheduler`] remains available without this feature.
+
+use core::cell::RefCell;
+use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::task::{Wake, Waker};
+use std::{fmt, io, thread};
 
 pub mod mpsc;
+mod pool;
 pub mod sync;
+pub mod task;
 pub mod time;
+mod tracker;
+
+use pool::Pool;
+use task::JoinHandle;
+
+/// An integration guard. Its destructor restores the caller's execution context.
+pub trait ContextGuard {}
+impl<T> ContextGuard for T {}
+
+/// An optional context installed for the duration of each worker and root poll loop.
+///
+/// Adapters use this to make foreign I/O drivers available to Acton tasks.
+pub trait ThreadContext: Send + Sync + 'static {
+    /// Enters the context on the calling thread.
+    fn enter(&self) -> Box<dyn ContextGuard + '_>;
+}
+
+/// Configures how owned tasks are scheduled.
+pub struct Builder {
+    workers: usize,
+    name: String,
+    context: Option<Arc<dyn ThreadContext>>,
+}
+
+impl Builder {
+    /// Polls owned tasks on the thread running [`Runtime::block_on`].
+    pub fn new_current_thread() -> Self {
+        Self {
+            workers: 0,
+            name: "acton".into(),
+            context: None,
+        }
+    }
+
+    /// Runs owned tasks on a worker pool sized to available parallelism.
+    pub fn new_multi_thread() -> Self {
+        Self {
+            workers: thread::available_parallelism().map_or(1, usize::from),
+            ..Self::new_current_thread()
+        }
+    }
+
+    /// Selects the number of pool threads. Use [`Self::new_current_thread`]
+    /// for a scheduler with no background workers.
+    #[must_use]
+    pub fn worker_threads(mut self, workers: usize) -> Self {
+        assert!(workers > 0, "a worker pool needs at least one worker");
+        self.workers = workers;
+        self
+    }
+
+    /// Sets the name prefix used when creating worker threads.
+    #[must_use]
+    pub fn thread_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Installs an integration context for workers and root futures.
+    #[must_use]
+    pub fn thread_context(mut self, context: impl ThreadContext) -> Self {
+        self.context = Some(Arc::new(context));
+        self
+    }
+
+    /// Starts the workers. Failure stops any threads already created.
+    pub fn build(self) -> io::Result<Runtime> {
+        let mut runtime = Runtime {
+            handle: Handle(Arc::default()),
+            threads: Vec::new(),
+            context: self.context,
+        };
+        for index in 0..self.workers {
+            let handle = runtime.handle.clone();
+            let context = runtime.context.clone();
+            let thread = thread::Builder::new()
+                .name(format!("{}-{index}", self.name))
+                .spawn(move || {
+                    let _scope = handle.enter();
+                    let _guard = context.as_ref().map(|c| c.enter());
+                    handle.0.worker();
+                })?;
+            runtime.threads.push(thread);
+        }
+        Ok(runtime)
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Handle>> = const { RefCell::new(None) };
+}
+
+static DEFAULT: LazyLock<Runtime> = LazyLock::new(|| {
+    Runtime::new().unwrap_or_else(|e| panic!("cannot start the shared Acton runtime: {e}"))
+});
+
+struct Scope(Option<Handle>);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        CURRENT.replace(self.0.take());
+    }
+}
+
+/// A clonable submission handle. Keeping it does not prevent owner shutdown.
+#[derive(Clone)]
+pub struct Handle(Arc<Pool>);
+
+impl fmt::Debug for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handle").finish_non_exhaustive()
+    }
+}
+
+impl Handle {
+    fn enter(&self) -> Scope {
+        Scope(CURRENT.replace(Some(self.clone())))
+    }
+
+    /// Returns the runtime driving the caller, if any.
+    pub fn try_current() -> Option<Self> {
+        CURRENT.with_borrow(Clone::clone)
+    }
+
+    /// Returns the active runtime or the process-wide runtime for foreign callers.
+    pub fn current() -> Self {
+        Self::try_current().unwrap_or_else(|| DEFAULT.handle.clone())
+    }
+
+    /// Queues a future on this runtime. A stopped runtime cancels it immediately.
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.0.spawn(future)
+    }
+}
+
+/// Owns the scheduler and worker threads. Drop cancels unfinished futures,
+/// wakes their joiners and stops the workers. Complete graceful actor
+/// shutdown before dropping the runtime.
+pub struct Runtime {
+    handle: Handle,
+    threads: Vec<thread::JoinHandle<()>>,
+    context: Option<Arc<dyn ThreadContext>>,
+}
+
+impl Runtime {
+    /// Constructs a worker pool with default settings.
+    pub fn new() -> io::Result<Self> {
+        Builder::new_multi_thread().build()
+    }
+
+    /// Returns a handle for submitting work from any thread.
+    pub const fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
+    /// Submits a task on this runtime.
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.handle.spawn(future)
+    }
+
+    /// Runs a borrowed, possibly non-`Send` future to completion on the caller.
+    ///
+    /// A current-thread runtime also services queued tasks while this call
+    /// runs. It accepts a single driver at a time. Blocking an existing Acton
+    /// worker or nesting this method would prevent unrelated tasks progressing.
+    pub fn block_on<F: Future>(&self, root: F) -> F::Output {
+        assert!(
+            Handle::try_current().is_none(),
+            "cannot block inside an Acton runtime"
+        );
+        let _scope = self.handle.enter();
+        let _guard = self.context.as_ref().map(|c| c.enter());
+        let pool = &self.handle.0;
+        let driver = self.threads.is_empty().then(|| pool.register_driver());
+        let signal = Arc::new(Root {
+            thread: thread::current(),
+            ready: AtomicBool::new(true),
+        });
+        let wake = Waker::from(Arc::clone(&signal));
+        let mut cx = Context::from_waker(&wake);
+        let mut root = pin!(root);
+        loop {
+            if signal.ready.swap(false, Ordering::Acquire) {
+                if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
+                    return value;
+                }
+            }
+            if driver.is_some() && pool.tick() {
+                continue;
+            }
+            if !signal.ready.load(Ordering::Acquire) {
+                thread::park();
+            }
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.handle.0.stop();
+        // The owner itself can be moved into a task. Never join that worker.
+        let current = thread::current().id();
+        for worker in self.threads.drain(..) {
+            if worker.thread().id() != current {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+struct Root {
+    thread: thread::Thread,
+    ready: AtomicBool,
+}
+
+impl Wake for Root {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
+/// Runs a borrowed future to completion using the process-wide runtime.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    DEFAULT.block_on(future)
+}
+
+/// Submits a task to the active runtime or the shared runtime for foreign callers.
+pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    Handle::current().spawn(future)
+}

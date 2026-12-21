@@ -1,0 +1,119 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use event_listener::Event;
+
+use super::{task::JoinHandle, Handle};
+
+#[derive(Default, Debug)]
+struct State {
+    closed: bool,
+    count: usize,
+}
+
+#[derive(Default, Debug)]
+struct Group {
+    state: Mutex<State>,
+    complete: Event,
+}
+
+impl Group {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change(&self, update: impl FnOnce(&mut State) -> bool) -> bool {
+        let mut state = self.lock();
+        let changed = update(&mut state);
+        let done = state.closed && state.count == 0;
+        drop(state);
+        if done {
+            self.complete.notify(usize::MAX);
+        }
+        changed
+    }
+}
+
+struct Completion(Arc<Group>);
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        self.0.change(|state| {
+            state.count -= 1;
+            true
+        });
+    }
+}
+
+/// Tracks the lifetime of a group of owned tasks.
+///
+/// Closing makes the next empty group observable. A wait completes only
+/// when the group is both closed and empty. Closing never cancels work.
+#[derive(Debug, Default, Clone)]
+pub struct TaskTracker(Arc<Group>);
+
+impl TaskTracker {
+    /// Creates an open group with no registered tasks.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers work before submitting it to the calling runtime.
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawn_on(future, &Handle::current())
+    }
+
+    /// Registers work on a specific runtime, including from another thread.
+    pub fn spawn_on<F>(&self, future: F, handle: &Handle) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.0.lock().count += 1;
+        // Capture the guard before submission so even an unpolled cancellation counts.
+        let completion = Completion(self.0.clone());
+        handle.spawn(async move {
+            let _completion = completion;
+            future.await
+        })
+    }
+
+    /// Returns true if this call changed the group from open to closed.
+    pub fn close(&self) -> bool {
+        self.0
+            .change(|state| !core::mem::replace(&mut state.closed, true))
+    }
+
+    /// Whether the group has been closed.
+    pub fn is_closed(&self) -> bool {
+        self.0.lock().closed
+    }
+
+    /// The number of unfinished tasks.
+    pub fn len(&self) -> usize {
+        self.0.lock().count
+    }
+
+    /// Whether the group has no unfinished tasks.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Waits for all tasks to have left a closed group.
+    pub async fn wait(&self) {
+        loop {
+            let listener = self.0.complete.listen();
+            {
+                let state = self.0.lock();
+                if state.closed && state.count == 0 {
+                    return;
+                }
+            }
+            listener.await;
+        }
+    }
+}
