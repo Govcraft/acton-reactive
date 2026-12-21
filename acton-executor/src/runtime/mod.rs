@@ -4,6 +4,10 @@
 //! [`block_on`] and [`spawn`] also work in synchronous programs and in
 //! foreign executors through a lazy process-wide runtime. The portable
 //! [`crate::Scheduler`] remains available without this feature.
+//!
+//! A WebAssembly module without threads has no workers and no timer thread.
+//! Its tasks and timers make progress only while a thread drives the
+//! runtime, for example inside [`block_on`].
 
 use core::cell::{Cell, RefCell};
 use core::future::Future;
@@ -24,6 +28,13 @@ mod tracker;
 
 use pool::Pool;
 use task::JoinHandle;
+
+/// Whether this target can start threads. A WebAssembly module cannot
+/// unless it is built for a threaded WASI target.
+const THREADS: bool = !cfg!(all(
+    target_family = "wasm",
+    any(target_os = "unknown", not(target_feature = "atomics"))
+));
 
 /// An integration guard. Its destructor restores the caller's execution context.
 pub trait ContextGuard {}
@@ -55,6 +66,9 @@ impl Builder {
     }
 
     /// Runs owned tasks on a worker pool sized to available parallelism.
+    ///
+    /// A target without threads cannot start a pool. The runtime then polls
+    /// tasks on the thread that drives it, as [`Self::new_current_thread`] does.
     pub fn new_multi_thread() -> Self {
         Self {
             workers: thread::available_parallelism().map_or(1, usize::from),
@@ -63,7 +77,8 @@ impl Builder {
     }
 
     /// Selects the number of pool threads. Use [`Self::new_current_thread`]
-    /// for a scheduler with no background workers.
+    /// for a scheduler with no background workers. A target without threads
+    /// ignores the count.
     #[must_use]
     pub fn worker_threads(mut self, workers: usize) -> Self {
         assert!(workers > 0, "a worker pool needs at least one worker");
@@ -87,12 +102,13 @@ impl Builder {
 
     /// Starts the workers. Failure stops any threads already created.
     pub fn build(self) -> io::Result<Runtime> {
+        let workers = pool_size(self.workers, THREADS);
         let mut runtime = Runtime {
-            handle: Handle(Arc::new(Pool::new(self.workers))),
+            handle: Handle(Arc::new(Pool::new(workers))),
             threads: Vec::new(),
             context: self.context,
         };
-        for index in 0..self.workers {
+        for index in 0..workers {
             let handle = runtime.handle.clone();
             let context = runtime.context.clone();
             let thread = thread::Builder::new()
@@ -105,6 +121,16 @@ impl Builder {
             runtime.threads.push(thread);
         }
         Ok(runtime)
+    }
+}
+
+/// Returns how many workers to start. Without threads the driving thread
+/// is the only one that can poll a task.
+const fn pool_size(requested: usize, threads: bool) -> usize {
+    if threads {
+        requested
+    } else {
+        0
     }
 }
 
@@ -172,7 +198,8 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Constructs a worker pool with default settings.
+    /// Constructs a worker pool with default settings. A target without
+    /// threads has no pool. See [`Builder::new_multi_thread`].
     pub fn new() -> io::Result<Self> {
         Builder::new_multi_thread().build()
     }
@@ -196,6 +223,12 @@ impl Runtime {
     /// A current-thread runtime also services queued tasks while this call
     /// runs. It accepts a single driver at a time. Blocking an existing Acton
     /// worker or nesting this method would prevent unrelated tasks progressing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from inside an Acton runtime. On a target without
+    /// threads it also panics when no task is ready and no timer is armed,
+    /// because nothing could wake the caller.
     pub fn block_on<F: Future>(&self, root: F) -> F::Output {
         assert!(
             Handle::try_current().is_none(),
@@ -226,7 +259,12 @@ impl Runtime {
                 continue;
             }
             if !signal.ready.load(Ordering::Acquire) {
-                thread::park();
+                if THREADS {
+                    thread::park();
+                } else {
+                    // No timer thread or peer exists to unpark this one.
+                    time::sleep_until_alarm();
+                }
             }
         }
     }
@@ -325,6 +363,14 @@ where
 mod tests {
     use super::{mpsc, Burst, Context, Duration, Future, Instant, Poll, Waker};
     use core::pin::pin;
+
+    #[test]
+    fn a_pool_keeps_its_requested_size_only_where_threads_can_start() {
+        assert_eq!(super::pool_size(4, true), 4);
+        assert_eq!(super::pool_size(0, true), 0);
+        assert_eq!(super::pool_size(4, false), 0);
+        assert_eq!(super::pool_size(0, false), 0);
+    }
 
     #[test]
     fn handoff_hints_follow_one_poll_and_only_a_waiting_reader() {

@@ -187,6 +187,10 @@ pub async fn yield_now() {
 
 /// Runs a synchronous operation on a separate shared pool. Once a call
 /// starts it must return on its own, even if the join handle is cancelled.
+///
+/// A target without threads has no separate pool. The operation then runs
+/// as a task on the caller's runtime and holds its driving thread until
+/// it returns.
 pub fn spawn_blocking<F, T>(operation: F) -> JoinHandle<T>
 where
     F: FnOnce() -> T + Send + 'static,
@@ -198,5 +202,9 @@ where
             .build()
             .unwrap_or_else(|e| panic!("cannot start blocking workers: {e}"))
     });
-    BLOCKING.spawn(async move { operation() })
+    if super::THREADS {
+        BLOCKING.spawn(async move { operation() })
+    } else {
+        super::spawn(async move { operation() })
+    }
 }

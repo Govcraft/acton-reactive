@@ -2,6 +2,9 @@
 //!
 //! One timer thread parks until the first deadline. Only timers actually
 //! waiting for a wake occupy a slot. Dropping one removes it immediately.
+//!
+//! A target that cannot start threads has no timer thread. There the
+//! thread driving the runtime fires the alarms that are due.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -31,12 +34,85 @@ struct Clock {
 }
 
 static CLOCK: LazyLock<Clock> = LazyLock::new(|| {
-    thread::Builder::new()
-        .name("acton-timer".into())
-        .spawn(|| CLOCK.drive())
-        .unwrap_or_else(|e| panic!("cannot start the Acton timer thread: {e}"));
+    if super::THREADS {
+        thread::Builder::new()
+            .name("acton-timer".into())
+            .spawn(|| CLOCK.drive())
+            .unwrap_or_else(|e| panic!("cannot start the Acton timer thread: {e}"));
+    }
     Clock::default()
 });
+
+impl Deadlines {
+    /// Removes every alarm due at `now`, earliest first.
+    fn take_due(&mut self, now: Instant) -> Vec<Waker> {
+        let mut due = Vec::new();
+        while let Some(entry) = self.pending.first_entry() {
+            if entry.key().0 > now {
+                break;
+            }
+            due.push(entry.remove());
+        }
+        due
+    }
+
+    /// Returns how long the first remaining alarm is from `now`.
+    fn next_delay(&self, now: Instant) -> Option<Duration> {
+        let (&Alarm(deadline, _), _) = self.pending.first_key_value()?;
+        Some(deadline.saturating_duration_since(now))
+    }
+}
+
+/// What the thread driving a runtime found on the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Alarms {
+    /// At least one alarm woke its task. Poll again before waiting.
+    Fired,
+    /// Nothing is due. The first alarm is this far away.
+    Wait(Duration),
+    /// No alarm is armed.
+    Idle,
+}
+
+/// Wakes every task whose deadline has passed. A runtime calls this from
+/// its driving thread on a target that has no timer thread.
+pub(super) fn fire_due() -> Alarms {
+    let now = Instant::now();
+    let mut queue = CLOCK
+        .deadlines
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let due = queue.take_due(now);
+    let next = queue.next_delay(now);
+    // A waker may arm or cancel a timer. Release the queue first.
+    drop(queue);
+    if due.is_empty() {
+        return next.map_or(Alarms::Idle, Alarms::Wait);
+    }
+    for wake in due {
+        wake.wake();
+    }
+    Alarms::Fired
+}
+
+/// Sleeps the driving thread until an alarm fires.
+///
+/// # Panics
+///
+/// Panics if no alarm is armed. The caller has no ready task, and with
+/// no other thread nothing else could ever wake it.
+pub(super) fn sleep_until_alarm() {
+    loop {
+        match fire_due() {
+            Alarms::Fired => return,
+            Alarms::Wait(remaining) => thread::sleep(remaining),
+            Alarms::Idle => panic!(
+                "this runtime has no ready task and no armed timer, \
+                 and the target has no other thread that could wake it"
+            ),
+        }
+    }
+}
 
 impl Clock {
     fn next_wake(&self) -> Waker {
@@ -264,5 +340,71 @@ pub fn interval(period: Duration) -> Interval {
     Interval {
         next: Some(Instant::now()),
         period,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Alarm, Deadlines, Duration, Instant};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::task::{Wake, Waker};
+
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn queue(start: Instant, delays: &[u64]) -> (Deadlines, Vec<Arc<Count>>) {
+        let mut queue = Deadlines::default();
+        let mut counts = Vec::new();
+        for (index, &delay) in (0..).zip(delays) {
+            let count = Arc::new(Count(AtomicUsize::new(0)));
+            let alarm = Alarm(start + Duration::from_millis(delay), index);
+            queue.pending.insert(alarm, Waker::from(Arc::clone(&count)));
+            counts.push(count);
+        }
+        (queue, counts)
+    }
+
+    fn woken(counts: &[Arc<Count>]) -> Vec<usize> {
+        counts
+            .iter()
+            .map(|count| count.0.load(Ordering::Relaxed))
+            .collect()
+    }
+
+    #[test]
+    fn only_alarms_at_or_before_now_are_taken_and_the_rest_keep_their_delay() {
+        let start = Instant::now();
+        let (mut queue, counts) = queue(start, &[30, 10, 20, 20]);
+        assert_eq!(queue.next_delay(start), Some(Duration::from_millis(10)));
+        assert!(queue.take_due(start).is_empty());
+        assert_eq!(queue.pending.len(), 4);
+
+        let now = start + Duration::from_millis(20);
+        let due = queue.take_due(now);
+        assert_eq!(due.len(), 3);
+        assert_eq!(queue.pending.len(), 1);
+        assert_eq!(queue.next_delay(now), Some(Duration::from_millis(10)));
+        for wake in due {
+            wake.wake();
+        }
+        assert_eq!(woken(&counts), [0, 1, 1, 1]);
+    }
+
+    #[test]
+    fn an_overdue_alarm_reports_no_delay_and_an_empty_queue_reports_none() {
+        let start = Instant::now();
+        let (mut queue, counts) = queue(start, &[5]);
+        let late = start + Duration::from_secs(1);
+        assert_eq!(queue.next_delay(late), Some(Duration::ZERO));
+        assert_eq!(queue.take_due(late).len(), 1);
+        assert_eq!(queue.next_delay(late), None);
+        assert!(queue.take_due(late).is_empty());
+        assert_eq!(woken(&counts), [0]);
     }
 }

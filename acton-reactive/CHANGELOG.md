@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Managed actors, timers and supervision run in a WebAssembly module on
+  `wasm32-wasip1` with the default features or `portable`. The thread
+  inside `#[acton_main]` or `runtime::block_on` polls every actor and
+  fires timers, because the target has no worker pool or timer thread.
+  `make check-wasi` runs the checks in wasmtime.
+
+### Changed
+
+- On a target without threads, `runtime::Builder::build` starts no
+  workers and `spawn_blocking` runs on the driving thread. Both used to
+  fail. Native targets behave as before.
+
 ## [11.1.0] - 2026-12-21
 
 Use `acton-core` 11.1 on the device. On the host, enable
