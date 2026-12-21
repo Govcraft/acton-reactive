@@ -56,6 +56,8 @@ examples on Unix.
 | `cargo run -p acton-reactive --features distributed --example distributed_counter` | A reporter sends to a remote counter and reads back 42. Use [two hosts](/docs/distributed/connecting-nodes#run-the-actors-on-separate-machines) with `serve` and `report`. |
 | `cargo run -p acton-reactive --features ordered --example ordered_failover` | Stop the primary and retry the first operation without double-counting. |
 | `cargo run -p acton-reactive --features crdt --example offline_counter` | Reopen an isolated journal and converge on a total of 7. |
+| `cargo run -p acton-reactive --features wasm --example mobile_counter` | [Deploy a Wasm counter](/docs/distributed/wasm-actors) and recover its value on a second worker. |
+| `make emulate-esp32c6` | [Boot an ESP32-C6 in emulation](/docs/distributed/esp32-monitor) and verify queued readings after Wi-Fi loss. |
 | `cargo run -p acton-core --no-default-features --example device_link` | Decode a bounded frame and route it to a portable actor. |
 
 See [Connecting nodes](/docs/distributed/connecting-nodes), [Durable actors](/docs/distributed/durable-actors)

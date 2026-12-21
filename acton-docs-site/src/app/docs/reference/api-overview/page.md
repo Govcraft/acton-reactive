@@ -51,7 +51,7 @@ What `launch_async()` returns. This is where actor creation, the broker, shutdow
 | `spawn_actor::<T>(setup).await` | Use the default configuration and a closure returning a boxed future that starts the actor |
 | `spawn_actor_with_setup_fn::<T>(config, setup).await` | Supply an explicit configuration and the same kind of setup closure |
 | `broker()` | Access the message broker |
-| `actor_count()` | Number of top-level actors |
+| `actor_count()` | Registered idle builders and live roots across all runtime clones |
 | `shutdown_all().await` | Graceful shutdown of the whole system |
 | `ipc_registry()` | Access IPC type registry |
 | `ipc_expose(name, handle)` | Expose actor for IPC. Returns `Result<(), IpcNameInUse>`; it no longer replaces an existing registration |
@@ -65,23 +65,34 @@ IPC methods require the `ipc` feature on Unix.
 ### Network and durable actors
 
 Import peer types from `acton_reactive::distributed` and durable types from
-`acton_reactive::durable`. The prelude provides `RemoteRequest` when either
+`acton_reactive::durable`. Placement and Wasm types live under
+`acton_reactive::fleet`. The prelude provides `RemoteRequest` when either
 `distributed` or `ipc` is enabled.
 
 | Feature | Operation | Result |
 | --- | --- | --- |
 | `distributed` | `runtime.start_node(config)` | Start a listener and its configured outbound connections. |
+| `distributed` | `NodeConfig::discover`, `introduce` and `multicast` | Select pinned peers and learn how to reach them. |
 | `distributed` | `node.export(export)` | Allow named operations on one URI for selected peers. |
 | `distributed` | `node.actor(&uri)` or `node.actor_at(peer, &uri)` | Resolve a `RemoteActor` on each call. |
 | `distributed` | `remote.send(message).await` or `remote.ask(request).await` | Get an admission result or a typed reply. |
 | `ordered` | `node.create_replica::<A>(settings).await` | Own one `ReplicaHandle<A>` in a fixed odd group. |
 | `ordered` | `node.durable_actor::<A>(&uri, voters)` | Bind an external client to that actor and voter set. |
+| `ordered` | `client.create_inbox(path).await` or `client.resume_inbox(path).await` | Persist a request locally and consume its saved reply. |
+| `ordered` | `DurableActor::emit` and `Outbox::send` | Commit an outgoing command with a state update. |
+| `fleet` | `node.create_placement(&plan, path).await` | Start a placement voter with its own journal. |
+| `fleet` | `node.offer(&plan, factory)` | Make a native actor implementation available on a worker. |
+| `fleet` | `node.placed_actor(&plan)` | Resolve the current owner through the voters. |
+| `wasm` | `node.offer_wasm(&plan)` and `deployment.deploy(bytes).await` | Offer a Wasm worker and install a binary with administrator rights. |
 | `crdt` | `node.create_merge_actor::<A>(settings).await` | Own a `MergeHandle<A>` for local writes and state exchange. |
 | `distributed,portable` | `Export::gateway(&uri).allow(peer).device_request::<R>(link, route)` | Forward one request type to a device binding. |
 
 See [Connecting nodes](/docs/distributed/connecting-nodes) for authentication,
 [Durable actors](/docs/distributed/durable-actors) for retry and recovery,
-and [Device links](/docs/distributed/device-links) for framing and trust.
+[Transactional delivery](/docs/distributed/transactions) for queued work,
+[Distributed supervision](/docs/distributed/placement) for worker changes,
+[Wasm actors](/docs/distributed/wasm-actors) for deployments and
+[Device links](/docs/distributed/device-links) for framing and trust.
 
 ### Actor Builder
 

@@ -34,7 +34,11 @@ export const navigation = [
     links: [
       { title: 'Connecting nodes', href: '/docs/distributed/connecting-nodes' },
       { title: 'Durable actors', href: '/docs/distributed/durable-actors' },
+      { title: 'Transactional delivery', href: '/docs/distributed/transactions' },
+      { title: 'Distributed supervision', href: '/docs/distributed/placement' },
+      { title: 'Wasm actors', href: '/docs/distributed/wasm-actors' },
       { title: 'Device links', href: '/docs/distributed/device-links' },
+      { title: 'ESP32 Wi-Fi monitor', href: '/docs/distributed/esp32-monitor' },
     ],
   },
   {

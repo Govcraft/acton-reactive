@@ -177,8 +177,12 @@ For a trusted device connection, [Device links](/docs/distributed/device-links)
 shows the frame codec, alias generation and gateway export. Configure a
 network listener explicitly with `ActorRuntime::start_node` and `NodeConfig`.
 Use [ReplicaConfig or MergeConfig](/docs/distributed/durable-actors) for
-each participating durable actor. IPC socket settings do not set peer
-permissions or membership.
+each participating durable actor. Configure the voter roster, eligible
+workers, grants and checkpoint in a shared [placement contract](/docs/distributed/placement).
+For [transactional delivery](/docs/distributed/transactions), configure
+both ends of an outbox route before opening the journals. Choose seeds,
+introductions or multicast on [NodeConfig](/docs/distributed/connecting-nodes#discover-a-peer-when-its-address-changes).
+IPC socket settings do not set peer permissions or membership.
 
 #### Understanding Handler Limits
 

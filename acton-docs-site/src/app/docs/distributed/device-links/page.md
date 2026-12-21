@@ -27,6 +27,29 @@ or an independently secured stream. Never forward an untrusted network
 socket straight to the device codec.
 {% /callout %}
 
+## Choose a transport
+
+Use `DeviceLink` for a trusted byte stream that carries compact requests
+from the gateway. For device-initiated UDP exchanges, the `secure-link`
+feature of `acton-core` adds `link::datagram::Channel`. The
+[ESP32 monitor](/docs/distributed/esp32-monitor) demonstrates a gateway
+that sends control decisions in authenticated replies to readings.
+
+```shell
+cargo add acton-core@11 --no-default-features --features secure-link
+```
+
+Create one channel with `Role::Device` and one with `Role::Gateway`
+using the same fresh 32-byte session key. `seal` writes an authenticated
+packet into caller-provided storage. `open` checks the direction,
+authenticity and packet counter before returning a frame. Late or replayed
+packets are rejected. Retry a logical request by sealing it again.
+
+Retain channel counters across reconnects, even as the route session
+changes. A reboot that loses either counter requires a fresh key. Provision
+that key separately through a trusted path and never reuse it for a new
+pair of channels. The gateway still owns authorization of the URI.
+
 ## Define the gateway codec
 
 This gateway sends a one-byte reading to a sensor actor and expects one

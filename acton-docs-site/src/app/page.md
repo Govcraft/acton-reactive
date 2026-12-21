@@ -14,9 +14,13 @@ fixed-capacity scheduler on devices without a heap.
 
 Start with the [execution model](/docs/core-concepts/the-actor-system).
 [Connect nodes](/docs/distributed/connecting-nodes) to send typed messages
-between machines, choose a [durability policy](/docs/distributed/durable-actors)
-for replicated state, or [link a device](/docs/distributed/device-links)
-to a trusted gateway.
+between machines. Choose a [durability policy](/docs/distributed/durable-actors)
+for replicated state and [commit outgoing messages](/docs/distributed/transactions)
+with the state change.
+
+[Place an actor](/docs/distributed/placement) on an eligible worker,
+[deploy a Wasm module](/docs/distributed/wasm-actors), or run the
+[ESP32 Wi-Fi monitor](/docs/distributed/esp32-monitor) through a gateway.
 
 {% quick-links %}
 

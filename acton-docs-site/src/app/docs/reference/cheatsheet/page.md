@@ -484,6 +484,26 @@ See [IPC Setup](/docs/ipc-setup) and [IPC Patterns](/docs/ipc-patterns) for the 
 
 ---
 
+## Remote operations
+
+For calls across machines, [authenticate both peers](/docs/distributed/connecting-nodes)
+and register each operation on a URI. Use `#[acton_message(wire)]` with
+`RemoteMessage` for sends or `Request` and `RemoteRequest` for asks.
+The table assumes the caller has a grant and the types match the export.
+
+| Goal | Entry point | Completion |
+| --- | --- | --- |
+| Send to a specific peer | `node.actor_at(peer, &uri).send(message).await?` | The managed mailbox admitted the message. |
+| Ask a routed actor | `node.actor(&uri).ask(request).await?` | The caller decoded the reply. |
+| [Queue a request](/docs/distributed/transactions) | `inbox.enqueue(&request).await?` | The client journal has the request. |
+| [Recover a reply](/docs/distributed/transactions) | `inbox.next(timeout).await?` | Consume a saved reply and then acknowledge its sequence. |
+| [Follow a worker move](/docs/distributed/placement) | `node.placed_actor(&plan)?` | Reuse this reference and wait for availability before calling. |
+| [Deploy a Wasm actor](/docs/distributed/wasm-actors) | `node.deployment(&plan)?.deploy(bytes).await?` | Wait for the deployment to reach `Running`. |
+
+An interrupted remote call can leave the outcome unknown. Preserve
+the caller, sequence, command and recorded input when retrying an
+[ordered write](/docs/distributed/durable-actors).
+
 ## Quick Imports
 
 ```rust

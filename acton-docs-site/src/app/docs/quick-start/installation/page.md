@@ -54,12 +54,17 @@ and the prelude exposes `runtime`. For `no_std` firmware, start with
 | Ordered writes with majority acknowledgement | [`ordered`](/docs/distributed/durable-actors) |
 | Local writes that merge after reconnecting | [`crdt`](/docs/distributed/durable-actors) |
 | Both replication policies | `durable` |
+| Persist requests and outgoing commands | [`ordered`](/docs/distributed/transactions) |
+| Restart a managed actor on another worker | [`fleet`](/docs/distributed/placement) |
+| Deploy a module with portable state | [`wasm`](/docs/distributed/wasm-actors) |
 | A hosted gateway to a bounded device mailbox | [`distributed,portable`](/docs/distributed/device-links) |
+| Authenticated device datagrams | [`acton-core` with `secure-link`](/docs/distributed/esp32-monitor) |
 | Firmware without `std` | `acton-core` with default features disabled |
 | Only a future scheduler | `acton-executor` with fixed storage, or with `std` for a hosted runtime |
 
 Add a feature with `cargo add acton-reactive@11 --features ordered`, for
-example. Both replication policies include `distributed`. The built-in
+example. Both replication policies include `distributed`. The `fleet` feature
+includes `ordered` and `wasm` includes `fleet`. The built-in
 journal needs a Unix host. For `#[acton_message(wire)]` or
 `#[acton_message(ipc)]`, also run `cargo add serde --features derive`.
 See [Integration](/docs/advanced/integration) for optional adapters.

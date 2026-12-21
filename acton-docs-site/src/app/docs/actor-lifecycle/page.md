@@ -84,7 +84,7 @@ sequenceDiagram
 | `before_start` | Inside `start().await`, before the actor task is spawned | Logging, sync validation (cannot send messages yet) |
 | `after_start` | As the actor task begins, immediately before the message loop | Async init, send messages, notify others, start timers |
 | `before_stop` | When a graceful stop is requested (skipped on forced shutdown) | Cleanup, save state, flush buffers |
-| `after_stop` | After the loop exits and children have stopped (always runs) | Final logging, assertions in tests |
+| `after_stop` | During cleanup after the loop exits and child shutdown is attempted | Final logging, assertions in tests |
 
 {% callout type="warning" title="before_start cannot send messages" %}
 The message loop isn't active during `before_start`. If you need to send initialization messages (including to yourself), use `after_start` instead.
@@ -292,9 +292,9 @@ sequenceDiagram
 
 **Key points:**
 - `before_stop` runs first, then the inbox closes and the loop drains and exits
-- Children are stopped after the loop exits, before `after_stop` — so children finish before the parent completes
+- After the loop exits the parent asks its children to stop, subject to the child shutdown timeout.
 - `before_stop` only runs on a graceful stop (`stop()` / terminate signal); on a forced shutdown (cancellation) or an unexpectedly closed inbox, it is skipped
-- `after_stop` always runs, last
+- `after_stop` runs during task cleanup. An abrupt process exit can bypass hooks.
 
 ---
 
@@ -304,10 +304,22 @@ sequenceDiagram
 
 ```rust
 let handle = actor.start().await;
-
-// Later...
-handle.stop().await;
+// After the caller has observed the required work, stop the actor.
+handle.stop().await?;
 ```
+
+A v11 runtime tracks each idle root builder and each running root.
+Dropping an idle builder or stopping it before startup retires the
+registration. After startup, dropping your handle alone leaves the actor
+running. Await `stop` from outside the actor. Its task releases the
+registration when it exits, even if you retain a handle or the task
+unwinds. Built-in broker subscriptions and IPC names owned by that
+incarnation are retired with it.
+
+In an isolated test, record `runtime.actor_count()` before creating a
+temporary root. Start it, verify a reply, await its stop and check that a
+runtime clone reports the original count. A supervised child's status
+comes from [SupervisedChild](/docs/core-concepts/supervision-basics).
 
 ### Stopping All Actors
 

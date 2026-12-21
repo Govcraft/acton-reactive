@@ -109,7 +109,10 @@ Yes! Enable the `ipc` feature and use Unix Domain Sockets:
 
 See [IPC setup](/docs/ipc-setup) for local processes. Across machines,
 enable `distributed` and [register a peer-scoped export](/docs/distributed/connecting-nodes).
-An exported actor still runs on its host.
+A direct export still runs on its host. To recover the actor on another
+machine, use [distributed supervision](/docs/distributed/placement) with
+a checkpoint and offers from eligible workers. A [Wasm deployment](/docs/distributed/wasm-actors)
+also makes the binary available to a replacement worker.
 
 ### What happens to state after a crash?
 
@@ -118,6 +121,16 @@ what state it loads. Use an [ordered actor](/docs/distributed/durable-actors)
 for a majority-backed history or a `MergeActor` for independently
 persisted changes that can converge later. Neither policy persists an
 ordinary managed mailbox or guarantees an external effect happens once.
+For queued requests and outgoing messages between ordered actors, see
+[transactional delivery](/docs/distributed/transactions).
+
+### Does a temporary actor stay registered forever?
+
+A v11 root leaves the runtime when its task exits. Await `handle.stop().await?`
+from outside the actor when the work is finished. Dropping a live handle
+alone leaves the actor running. Idle builders unregister on drop. Use
+`actor_count()` on a runtime clone to check that a series of temporary
+roots returns to the starting count. See [actor lifetime](/docs/actor-lifecycle#graceful-shutdown).
 
 ---
 

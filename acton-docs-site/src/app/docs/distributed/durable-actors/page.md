@@ -124,6 +124,16 @@ use `wait_for` to follow the view, primary and committed log position.
 The protocol tolerates crash failures. It assumes all voters run trusted,
 compatible code and each voting identity has one live writer.
 
+Use `handle.checkpoint()?` to read local committed state, status and the
+local caller's last sequence at the same log position. A recovering or
+partitioned voter can lag the primary. Submit a new command through the
+primary when the read needs a fresh majority decision.
+
+For a group accepting only local submissions by voters, configure
+`ReplicaConfig::local_only()` and submit through the primary's
+`ReplicaHandle`. This mode excludes `allow` and `receive_from`. The
+replication traffic still uses authenticated sessions and a majority.
+
 ## Retry across a primary change
 
 ```rust
@@ -160,6 +170,10 @@ isolated former primary still advertises the address.
 A reply proves a committed actor transition. It gives no delivery guarantee
 for effects in another system. A generic `RemoteActor::ask` makes one
 attempt and can encounter ambiguous advertisements.
+
+A client that can restart mid-request can use a [durable inbox](/docs/distributed/transactions)
+to persist its input and pending reply. An ordered actor can also commit
+outgoing work with its state using `emit` and `Outbox`.
 
 ## Restore a member
 
@@ -225,9 +239,10 @@ with representative values before using a custom type.
 ## Plan capacity and test failures
 
 - Ordered actors keep one speculative command at a time. Each serialized
-  change, including its proof, can use 8 KiB. The state and retained replies
-  share 32 KiB for up to 128 callers. Snapshots compact every eight commits.
-  Each replica reserves a public address and a replication address.
+  change, including its proof, can use 8 KiB. State, retained replies and
+  pending deliveries share 32 KiB for up to 128 callers, including incoming
+  actor routes. Snapshots compact every eight commits. Local-only groups
+  restrict submissions to the voters.
 - Merge groups support 2 to 128 members and 64 KiB of encoded state.
   One private replication endpoint carries state exchange.
 - Keep actor data JSON-compatible, with finite numbers and at most 96 nested
@@ -243,5 +258,5 @@ Run them without a separate deployment.
 
 ```shell
 ACTON_SIMULATION_SEEDS=1024 cargo nextest run --locked -p acton-reactive --features durable --lib durable::simulation
-cargo nextest run --locked -p acton-reactive --features durable --test durable_tests --test merge_tests
+cargo nextest run --locked -p acton-reactive --features durable --test durable_tests --test merge_tests --test transaction_tests
 ```

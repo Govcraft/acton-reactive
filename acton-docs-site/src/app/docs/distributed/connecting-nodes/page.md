@@ -66,9 +66,31 @@ Keep private keys and journals in application-owned storage.
 - `Export::allow(id)` authorizes that peer for one export. An authenticated
   session alone gives no access to actors.
 
-Use at least one seed per desired connection. Peers exchange only the
-addresses each is allowed to use. Discovery is direct. A third node does
-not relay another peer’s exports.
+## Discover a peer when its address changes
+
+A fixed `seed` is enough when the listener address is known. For a moving
+endpoint, declare `discover(peer_id, server_name)` on the dialing node and
+choose where it receives address hints. Configure the other end to allow
+the dialer. A seed takes precedence over discovered addresses.
+
+| How peers meet | What to configure |
+| --- | --- |
+| Shared rendezvous node | Each worker seeds the rendezvous node and calls `introduce(hub_id)`. On the hub, call `introduce(worker_id)` for each consenting worker. Select the intended remote workers with `discover`. |
+| Same IPv4 LAN | Use `multicast(group, interface)` on participating nodes. Pick one IPv4 group in `239.0.0.0/8` and a nonzero UDP port. Select peers with `discover`. |
+
+For example, to connect west to east through a hub, west can chain
+`.seed(hub_id, hub_addr, hub_name).introduce(hub_id).discover(east_id, east_name)`.
+East connects to the hub the same way, allows west and can opt into
+discovery of west. The hub calls `.introduce(west_id).introduce(east_id)`.
+Workers need mutually reachable listener addresses. A hub may introduce
+up to 256 peers.
+
+Multicast announces the certificate fingerprint and listening port to
+other devices on that link. Treat announcements and introductions as
+hints. Direct connections still verify the expected leaf and server name.
+Peers exchange only exports the caller is allowed to use. A rendezvous
+node never relays the actor's traffic. Keep a `Node` or a remote handle
+alive for as long as you need its listener.
 
 ## Run the actors on separate machines
 
@@ -256,6 +278,10 @@ An `Export::actor` names one incarnation. Use `Export::supervised` with a
 `SupervisedChild` to follow replacements and expect `Unavailable` during
 restart. Each registration gets a fresh grant, so a delayed call for an
 old registration cannot silently reach its replacement.
+
+To restart on an eligible machine, use [distributed supervision](/docs/distributed/placement).
+Call `client.placed_actor(&plan)?` for a reference restricted to the
+placement voters.
 
 A stored `RemoteActor` resolves the address on each call. `NoRoute` means
 no authorized offer is available. `Ambiguous` means multiple peers offer it.

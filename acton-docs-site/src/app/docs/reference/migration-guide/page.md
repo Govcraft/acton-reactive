@@ -156,6 +156,11 @@ stops them all. Code that accidentally relied on an actor surviving shutdown
 through a different clone must use a separate runtime for that independent
 lifecycle.
 
+In v11 the count includes idle builders and live roots. Dropping a builder,
+stopping it before startup or completing its task removes the registration.
+Dropping a handle alone leaves a running actor alive. Await its stop when
+using [temporary actors](/docs/actor-lifecycle#graceful-shutdown).
+
 ### 9.3.x → 9.4.0
 
 Existing listener APIs and wire formats remain compatible. To enable authentication and authorization, implement `IpcSecurityPolicy` and start the listener with `start_ipc_listener_with_policy(config, policy)`. The application decides which peer credentials to accept and what admitted identities may do. See [IPC security policies](/docs/advanced/ipc) for trusted handler context, delivery authorization, and revocation.

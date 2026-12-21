@@ -42,6 +42,9 @@ const config = {
     dep: {
       distributed: buildDep(['distributed']),
       durable: buildDep(['durable']),
+      ordered: buildDep(['ordered']),
+      fleet: buildDep(['fleet']),
+      wasm: buildDep(['wasm']),
       base: `acton-reactive = "${ACTON_VERSION}"`,
       ipc: `acton-reactive = { version = "${ACTON_VERSION}", features = ["ipc"] }`,
       ipcMessagepack: `acton-reactive = { version = "${ACTON_VERSION}", features = ["ipc-messagepack"] }`,

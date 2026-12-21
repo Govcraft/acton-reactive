@@ -249,9 +249,15 @@ builder.act_on::<HeavyWork>(|actor, envelope| {
 
 ### Memory growing over time
 
-**Problem**: Actor state accumulating without cleanup.
+First check whether `runtime.actor_count()` grows across repeated work.
+It includes idle builders and running roots across clones. Drop unused
+builders and await `handle.stop().await?` from outside each temporary
+actor. A finished v11 root unregisters even with a handle retained. If
+the count returns to its baseline, check application caches, retained
+handles and queues separately.
 
-**Solution**: Implement periodic cleanup:
+For a cache with expiring entries, register a cleanup message and arrange
+to send it periodically.
 
 ```rust
 #[acton_message]
@@ -355,9 +361,17 @@ Setting `read_timeout_ms = 0` means idle connections are never reaped. This supp
 | `Conflict` or `OutOfOrder` | Reconcile the caller’s last request. Avoid sharing one sequence between independent writers. |
 | Journal will not reopen | Check identity, schema, roster, directory permissions and the existing lock. Use `resume_replica` for existing data. |
 | Local counters disagree | A merge actor can acknowledge offline updates. Check membership, direct connectivity and the next synchronization interval. |
+| A queued reply repeats | Process it idempotently. Check `inbox.status().await?` and acknowledge only after consumption. |
+| Pending outgoing commands grow | Check both route bindings, each voter roster and connectivity between the two groups. |
+| No eligible worker | Check the plan, majority, offer handles and the worker ID. A seed alone does not offer an implementation. |
+| `AwaitingModule` | Have an administrator deploy the binary and await a running worker. |
+| `GuestTrap` | Check the guest ABI, fuel, bounds and input. The proposed turn was discarded. |
 
-See [Connecting nodes](/docs/distributed/connecting-nodes) and
-[Durable actors](/docs/distributed/durable-actors) for the full recovery steps.
+See [Connecting nodes](/docs/distributed/connecting-nodes),
+[Durable actors](/docs/distributed/durable-actors),
+[Transactional delivery](/docs/distributed/transactions),
+[Distributed supervision](/docs/distributed/placement) and
+[Wasm actors](/docs/distributed/wasm-actors) for recovery steps.
 
 ## Testing Issues
 

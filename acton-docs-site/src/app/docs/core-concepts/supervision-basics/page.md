@@ -96,6 +96,12 @@ let restarted = worker.wait_generation(RestartGeneration::FIRST.next()).await?;
 
 ## What happens when a child fails
 
+A replacement can stop before the supervisor receives its start report.
+In v11 the supervisor holds that early notice and applies it to the matching
+incarnation. The restart policy and limit still apply. When readiness
+depends on a connection, verify a successful operation after the restart.
+A generation change only confirms a new incarnation.
+
 1. **The child stops** processing messages.
 2. **The supervisor records the termination** and consults the child's `RestartPolicy` and its own `SupervisionStrategy`.
 3. **If a restart is warranted**, the child is rebuilt from its blueprint after an exponential backoff, keeping its identifier. Its IPC names follow it.
