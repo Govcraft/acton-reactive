@@ -53,7 +53,7 @@ examples on Unix.
 
 | Command | Result |
 | --- | --- |
-| `cargo run -p acton-reactive --features distributed --example distributed_counter` | Send an addition over an authorized link and read back 42. |
+| `cargo run -p acton-reactive --features distributed --example distributed_counter` | A reporter sends to a remote counter and reads back 42. Use [two hosts](/docs/distributed/connecting-nodes#run-the-actors-on-separate-machines) with `serve` and `report`. |
 | `cargo run -p acton-reactive --features ordered --example ordered_failover` | Stop the primary and retry the first operation without double-counting. |
 | `cargo run -p acton-reactive --features crdt --example offline_counter` | Reopen an isolated journal and converge on a total of 7. |
 | `cargo run -p acton-core --no-default-features --example device_link` | Decode a bounded frame and route it to a portable actor. |

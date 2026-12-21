@@ -23,7 +23,7 @@ for local socket clients. For the runnable two-node workspace example use
    Give each operation a stable versioned name. Register `RemoteMessage`
    for one-way messages and `Request` plus `RemoteRequest` for queries.
 
-## Send and query
+## Send and query from another actor
 
 Call `exchange` with two provisioned identities, a loopback address on
 port zero and a server name covered by the host certificate. Each node
@@ -31,10 +31,15 @@ gets a separate listener. The enclosing function shuts down both nodes.
 
 ```rust
 use acton_reactive::{
-    distributed::{AgentUri, Export, Identity, NodeConfig, RemoteMessage, ServerName},
+    distributed::{
+        AgentUri, DeliveryError, Export, Identity, Node, NodeConfig, PeerId, RemoteActor,
+        RemoteMessage, ServerName,
+    },
     prelude::*,
 };
 use std::{net::SocketAddr, time::Duration};
+
+const ADDRESS: &str = "agent://lab.example/counters/count_01h455vb4pex5vsknk084sn02q";
 
 #[acton_actor]
 struct Counter {
@@ -59,17 +64,12 @@ impl RemoteRequest for Read {
     const MESSAGE_TYPE: &'static str = "demo.counter.read.v1";
 }
 
-async fn exchange(
-    server: Identity,
-    reader: Identity,
-    bind: SocketAddr,
-    name: ServerName<'static>,
+async fn publish(
+    app: &mut ActorRuntime,
+    host: &Node,
+    caller: PeerId,
+    uri: &AgentUri,
 ) -> anyhow::Result<()> {
-    let mut app = ActonApp::launch_async().await;
-    let host = app.start_node(NodeConfig::new(bind, server).allow(reader.id()))?;
-    let client =
-        app.start_node(NodeConfig::new(bind, reader).seed(host.id(), host.local_addr(), name))?;
-    let uri = AgentUri::parse("agent://lab.example/counters/count_01h455vb4pex5vsknk084sn02q")?;
     let mut counter = app.new_actor::<Counter>();
     counter
         .mutate_on_sync::<Add>(|actor, ctx| {
@@ -81,21 +81,76 @@ async fn exchange(
             Reply::pending(async move { reply.send(total).await })
         });
 
-    let export = Export::actor(&uri, counter.start().await)
-        .allow(client.id())
+    let export = Export::actor(uri, counter.start().await)
+        .allow(caller)
         .message::<Add>()?
         .request::<Read>()?;
     host.export(export)?;
+    Ok(())
+}
 
+#[acton_actor]
+struct Reporter;
+
+#[acton_message]
+struct Record(u64);
+
+impl Request for Record {
+    type Response = Result<u64, DeliveryError>;
+}
+
+async fn start_reporter(app: &mut ActorRuntime, remote: RemoteActor) -> ActorHandle {
+    let mut reporter = app.new_actor::<Reporter>();
+    reporter.mutate_on::<Record>(move |_, ctx| {
+        let remote = remote.clone();
+        let amount = ctx.message().0;
+        let reply = ctx.reply_envelope();
+        Reply::pending(async move {
+            let result = match remote.send(Add(amount)).await {
+                Ok(()) => remote.ask(Read).await,
+                Err(error) => Err(error),
+            };
+            reply.send(result).await;
+        })
+    });
+    reporter.start().await
+}
+
+async fn exchange(
+    server: Identity,
+    reader: Identity,
+    bind: SocketAddr,
+    name: ServerName<'static>,
+) -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(bind, server).allow(reader.id()))?;
+    let client =
+        app.start_node(NodeConfig::new(bind, reader).seed(host.id(), host.local_addr(), name))?;
+    let uri = AgentUri::parse(ADDRESS)?;
+    publish(&mut app, &host, client.id(), &uri).await?;
     let remote = client.actor(&uri);
     remote.wait_available(Duration::from_secs(5)).await?;
-    remote.send(Add(42)).await?;
-    let total = remote.ask(Read).await?;
+    let reporter = start_reporter(&mut app, remote).await;
+    let total = reporter.ask(Record(42)).await??;
     assert_eq!(total, 42);
     println!("The remote counter returned {total}.");
     app.shutdown_all().await
 }
 ```
+
+The local `Record` request never leaves the reporter. The first `?` in
+`.await??` checks the local request and the second checks the remote
+delivery result. `mutate_on` waits for the network work, so this reporter
+processes one request at a time. The remote read and addition are separate
+operations. Use one mutating request if concurrent writers need the value
+produced by their own update.
+
+To run on two hosts, append `-- serve BIND DIR` on the counter machine
+and `-- report ADDRESS SERVER_NAME DIR AMOUNT` on the reporter machine
+to the workspace example command. Use a reachable TCP socket and a name
+on the host certificate. Each private directory contains `ca.der`, its
+own `cert.der` and `key.der`, and a trusted copy of the other leaf in
+`peer.der`. The example expects leaves signed directly by the root.
 
 ## Review failure handling
 

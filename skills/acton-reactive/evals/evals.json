@@ -70,6 +70,13 @@
       "prompt": "I need a no_std sensor actor and a host gateway. RAM is tight and the UART may reconnect. Show how a stale request is rejected and where to put authentication.",
       "expected_output": "Run a typed bounded acton-core mailbox on Acton's fixed-capacity scheduler without an allocator. Use a trusted stream, a fresh session and generation, a nonzero correlation, a payload of at most 64 bytes and a validated Binding. Authorize callers on the distributed,portable host gateway. Respect the one-exchange limit.",
       "files": []
+    },
+    {
+      "id": 10,
+      "name": "cross-host-actor-send",
+      "prompt": "My Reporter actor on one machine needs to send a measurement to a counter actor on another machine. Can I do that inside its handler? Show the code and tell me what I can safely retry.",
+      "expected_output": "Use a distributed RemoteActor in the local handler, clone it before Reply::pending, send an authorized wire message and ask for a typed reply. Propagate delivery errors. Explain mailbox admission, separate operations, possible blocking of the sending actor and the risk of duplicate effects if a reply is lost.",
+      "files": []
     }
   ]
 }

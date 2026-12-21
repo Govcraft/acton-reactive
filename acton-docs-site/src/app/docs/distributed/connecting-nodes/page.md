@@ -6,9 +6,10 @@ nextjs:
     description: Connect two Acton runtimes with mutual TLS and expose a typed actor at a stable agent URI.
 ---
 
-Use `distributed` to address an actor on a trusted peer. The host chooses
-which operations to export. A caller can add to this counter and read its
-total. Other actors on the host stay private.
+An actor on one machine can send typed messages to an actor on another
+machine. Enable `distributed` on both hosts. The receiving node exposes
+specific operations at an `agent://` URI. The sending actor uses a
+`RemoteActor` to call them. All other actors stay private.
 
 ```toml
 [dependencies]
@@ -18,8 +19,9 @@ anyhow = "1"
 ```
 
 Try the complete example from the workspace root. It opens two local TCP
-listeners, generates temporary certificates, sends `Add(42)` and checks
-the reply to `Read`.
+listeners and generates temporary certificates. A `Reporter` actor
+sends `Add(42)` to a `Counter` actor, asks it for the current total and
+forwards the reply to its own caller.
 
 ```shell
 cargo run --locked -p acton-reactive --no-default-features --features distributed --example distributed_counter
@@ -68,21 +70,60 @@ Use at least one seed per desired connection. Peers exchange only the
 addresses each is allowed to use. Discovery is direct. A third node does
 not relay another peer’s exports.
 
-## Send a message and ask for a reply
+## Run the actors on separate machines
 
-This is the counter from `examples/distributed_counter/main.rs`. Its
-`exchange` function accepts two provisioned identities, a loopback bind
-address with port zero and a server name covered by the host certificate.
-The example runs both endpoints on one scheduler. In separate processes,
-give each node its own runtime and configure the host’s actual socket
-address on the client.
+The same example has two command modes. On each machine, prepare a private
+directory with four DER files. The example expects each leaf to be signed
+directly by the trusted root.
+
+| File | Contents |
+| --- | --- |
+| `ca.der` | The trusted root certificate |
+| `cert.der` | This machine’s leaf certificate |
+| `key.der` | This machine’s private key, kept on this machine |
+| `peer.der` | A trusted copy of the other machine’s public leaf certificate |
+
+Replace `192.0.2.1:7400` with a reachable address on the counter host.
+Replace `counter.example` with a name on the server certificate. Keep
+the first terminal open. Press Enter to stop the server.
+
+```shell
+# On the counter host
+cargo run --locked -p acton-reactive --features distributed --example distributed_counter -- serve 192.0.2.1:7400 ./counter
+```
+
+```shell
+# On the reporter host
+cargo run --locked -p acton-reactive --features distributed --example distributed_counter -- report 192.0.2.1:7400 counter.example ./sender 21
+```
+
+Run the reporter twice against a fresh counter. The first process prints
+`The remote counter returned 21.` and the second prints
+`The remote counter returned 42.` The managed counter holds its state in
+memory. For recovery across server restarts see [Durable actors](/docs/distributed/durable-actors).
+
+## Send from an actor handler
+
+In `examples/distributed_counter/main.rs`, `publish` grants two operations
+on the receiving actor. The `Reporter` handler clones the remote handle
+before starting its asynchronous work. It forwards the result, including a
+possible `DeliveryError`, to its local caller.
+
+The local `exchange` demonstration runs both nodes on the same scheduler
+using an ephemeral port for each listener. The separate commands use
+the same `publish` and `start_reporter` functions on different runtimes.
 
 ```rust
 use acton_reactive::{
-    distributed::{AgentUri, Export, Identity, NodeConfig, RemoteMessage, ServerName},
+    distributed::{
+        AgentUri, DeliveryError, Export, Identity, Node, NodeConfig, PeerId, RemoteActor,
+        RemoteMessage, ServerName,
+    },
     prelude::*,
 };
 use std::{net::SocketAddr, time::Duration};
+
+const ADDRESS: &str = "agent://lab.example/counters/count_01h455vb4pex5vsknk084sn02q";
 
 #[acton_actor]
 struct Counter {
@@ -107,17 +148,12 @@ impl RemoteRequest for Read {
     const MESSAGE_TYPE: &'static str = "demo.counter.read.v1";
 }
 
-async fn exchange(
-    server: Identity,
-    reader: Identity,
-    bind: SocketAddr,
-    name: ServerName<'static>,
+async fn publish(
+    app: &mut ActorRuntime,
+    host: &Node,
+    caller: PeerId,
+    uri: &AgentUri,
 ) -> anyhow::Result<()> {
-    let mut app = ActonApp::launch_async().await;
-    let host = app.start_node(NodeConfig::new(bind, server).allow(reader.id()))?;
-    let client =
-        app.start_node(NodeConfig::new(bind, reader).seed(host.id(), host.local_addr(), name))?;
-    let uri = AgentUri::parse("agent://lab.example/counters/count_01h455vb4pex5vsknk084sn02q")?;
     let mut counter = app.new_actor::<Counter>();
     counter
         .mutate_on_sync::<Add>(|actor, ctx| {
@@ -129,21 +165,72 @@ async fn exchange(
             Reply::pending(async move { reply.send(total).await })
         });
 
-    let export = Export::actor(&uri, counter.start().await)
-        .allow(client.id())
+    let export = Export::actor(uri, counter.start().await)
+        .allow(caller)
         .message::<Add>()?
         .request::<Read>()?;
     host.export(export)?;
+    Ok(())
+}
 
+#[acton_actor]
+struct Reporter;
+
+#[acton_message]
+struct Record(u64);
+
+impl Request for Record {
+    type Response = Result<u64, DeliveryError>;
+}
+
+async fn start_reporter(app: &mut ActorRuntime, remote: RemoteActor) -> ActorHandle {
+    let mut reporter = app.new_actor::<Reporter>();
+    reporter.mutate_on::<Record>(move |_, ctx| {
+        let remote = remote.clone();
+        let amount = ctx.message().0;
+        let reply = ctx.reply_envelope();
+        Reply::pending(async move {
+            let result = match remote.send(Add(amount)).await {
+                Ok(()) => remote.ask(Read).await,
+                Err(error) => Err(error),
+            };
+            reply.send(result).await;
+        })
+    });
+    reporter.start().await
+}
+
+async fn exchange(
+    server: Identity,
+    reader: Identity,
+    bind: SocketAddr,
+    name: ServerName<'static>,
+) -> anyhow::Result<()> {
+    let mut app = ActonApp::launch_async().await;
+    let host = app.start_node(NodeConfig::new(bind, server).allow(reader.id()))?;
+    let client =
+        app.start_node(NodeConfig::new(bind, reader).seed(host.id(), host.local_addr(), name))?;
+    let uri = AgentUri::parse(ADDRESS)?;
+    publish(&mut app, &host, client.id(), &uri).await?;
     let remote = client.actor(&uri);
     remote.wait_available(Duration::from_secs(5)).await?;
-    remote.send(Add(42)).await?;
-    let total = remote.ask(Read).await?;
+    let reporter = start_reporter(&mut app, remote).await;
+    let total = reporter.ask(Record(42)).await??;
     assert_eq!(total, 42);
     println!("The remote counter returned {total}.");
     app.shutdown_all().await
 }
 ```
+
+`reporter.ask(Record(42)).await??` first handles a local `AskError` and
+then the network result. `Record` stays local. Only `Add` and `Read` cross
+the connection. They are two separate operations, so other writers may
+change the total between them. Use a single request with a mutating handler
+when you need the total produced by one specific addition.
+
+This reporter handles one measurement at a time. Its mutable handler
+waits for both network exchanges. Avoid cyclic requests when the remote
+handler needs another turn of the sending actor to make progress.
 
 `#[acton_message(wire)]` derives serialization. `RemoteMessage` identifies
 a one-way operation. A query implements both `Request` and `RemoteRequest`.
