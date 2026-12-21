@@ -23,7 +23,7 @@ tokio = ["dep:tokio"]
 embassy-sync = ["dep:embassy-sync"]
 
 [dev-dependencies]
-acton-macro.workspace = true
+acton-macro = { path = "../acton-macro" }
 static_cell = "2.1.1"
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]

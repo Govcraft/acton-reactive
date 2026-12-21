@@ -11,7 +11,7 @@ keywords = ["actor", "async", "testing"]
 categories = ["asynchronous", "development-tools::testing"]
 
 [dependencies]
-acton_test_macro.workspace = true
+acton_test_macro = { version = "11.0.0", path = "../acton-test-macro" }
 parking_lot.workspace = true
 tokio.workspace = true
 tracing.workspace = true
