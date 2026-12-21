@@ -112,7 +112,7 @@ impl Pool {
     }
 
     fn notify(&self, mut queue: MutexGuard<'_, Queue>) {
-        if queue.waking.is_some() {
+        if queue.ready.is_empty() || queue.waking.is_some() {
             return;
         }
         if let Some(worker) = queue.sleepers.pop() {
@@ -223,30 +223,28 @@ impl Pool {
     }
 
     pub(super) fn worker(&self, index: usize) {
+        while let Some(turn) = self.next_turn(index) {
+            self.run(turn);
+        }
+    }
+
+    fn next_turn(&self, index: usize) -> Option<Turn> {
+        let mut queue = self.lock();
         loop {
-            let mut queue = self.lock();
-            // The wake destination and idle stack change under the same lock.
-            // A selected worker may lose the job to a busy peer. In that
-            // case it registers afresh on the next trip around the loop.
-            if queue.ready.is_empty() && !queue.stopped {
-                queue.sleepers.push(index);
-                queue = self.work[index]
-                    .wait_while(queue, |q| !q.stopped && q.waking != Some(index))
-                    .unwrap_or_else(PoisonError::into_inner);
-                queue.waking = None;
-            }
             if queue.stopped {
-                return;
+                return None;
             }
-            let turn = queue.take();
-            if queue.ready.is_empty() {
-                drop(queue);
-            } else {
+            if let Some(turn) = queue.take() {
                 self.notify(queue);
+                return Some(turn);
             }
-            if let Some(turn) = turn {
-                self.run(turn);
-            }
+            // A selected worker may lose the job to an active peer. The
+            // same mutex protects its next registration and the wake target.
+            queue.sleepers.push(index);
+            queue = self.work[index]
+                .wait_while(queue, |q| !q.stopped && q.waking != Some(index))
+                .unwrap_or_else(PoisonError::into_inner);
+            queue.waking = None;
         }
     }
 
