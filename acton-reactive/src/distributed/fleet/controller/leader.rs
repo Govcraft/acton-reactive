@@ -373,6 +373,14 @@ impl Controller {
                 {
                     return Err(DeliveryError::Unavailable);
                 }
+                if !self.plan.contract.workers.contains(&worker) {
+                    return Err(DeliveryError::Denied);
+                }
+                // An offer may just have been published on a different socket.
+                self.node
+                    .actor_at(worker, &self.plan.offer)
+                    .wait_available(POLL * 4)
+                    .await?;
                 let (token, _) = self.probe(worker, None).await?;
                 self.assign(&point, worker, token).await?;
             }

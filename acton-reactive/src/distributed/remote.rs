@@ -18,12 +18,31 @@ use super::{
 
 const DEFAULT_WAIT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Debug)]
+enum Selection {
+    Any,
+    One(PeerId),
+    #[cfg(feature = "fleet")]
+    Voters(std::sync::Arc<[PeerId]>),
+}
+
+impl Selection {
+    fn accepts(&self, peer: PeerId) -> bool {
+        match self {
+            Self::Any => true,
+            Self::One(id) => *id == peer,
+            #[cfg(feature = "fleet")]
+            Self::Voters(voters) => voters.contains(&peer),
+        }
+    }
+}
+
 /// An address resolved against the current authenticated peer directory.
 /// Requests can run concurrently. A connection failure never replays one.
 #[derive(Clone, Debug)]
 pub struct RemoteActor {
     node: Node,
-    selected: Option<PeerId>,
+    selected: Selection,
     address: String,
 }
 
@@ -31,7 +50,16 @@ impl RemoteActor {
     pub(super) fn new(node: Node, selected: Option<PeerId>, address: &AgentUri) -> Self {
         Self {
             node,
-            selected,
+            selected: selected.map_or(Selection::Any, Selection::One),
+            address: address.canonical(),
+        }
+    }
+
+    #[cfg(feature = "fleet")]
+    pub(super) fn voters(node: Node, voters: &[PeerId], address: &AgentUri) -> Self {
+        Self {
+            node,
+            selected: Selection::Voters(voters.into()),
             address: address.canonical(),
         }
     }
@@ -45,7 +73,7 @@ impl RemoteActor {
     pub fn peer(&self) -> Result<PeerId, DeliveryError> {
         self.node
             .shared()
-            .resolve(self.selected, &self.address)
+            .resolve(&self.address, |peer| self.selected.accepts(peer))
             .map(|route| route.peer)
     }
 
@@ -126,7 +154,7 @@ impl RemoteActor {
             return Err(DeliveryError::Timeout);
         }
         let shared = self.node.shared();
-        let route = shared.resolve(self.selected, &self.address)?;
+        let route = shared.resolve(&self.address, |peer| self.selected.accepts(peer))?;
         let call = Invocation {
             address: self.address.clone(),
             grant: route.grant,

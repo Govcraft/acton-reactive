@@ -264,7 +264,14 @@ async fn factory_failure_actor_loss_and_worker_exit_have_separate_recovery_paths
     let dir = tempfile::tempdir()?;
     let group = controllers(&sites.voters, &plan, dir.path(), false).await?;
     let control = sites.caller.deployment(&plan)?;
-    let remote = sites.caller.actor(&address());
+    let remote = sites.caller.placed_actor(&plan)?;
+    assert!(sites.workers[0].placed_actor(&plan).is_err());
+    let duplicate = acton_reactive::distributed::Export::gateway(&address())
+        .allow(admin)
+        .forward::<Add, _, _>(|_, _| async { Ok(9999) })?;
+    sites.caller.export(duplicate)?;
+    assert_eq!(sites.caller.actor(&address()).peer(), Ok(admin));
+    assert_eq!(remote.peer(), Err(DeliveryError::NoRoute));
     let attempts = Arc::new(AtomicUsize::new(0));
     let current = Arc::new(Mutex::new(None));
     let offer = sites.workers[0].offer(&plan, {
@@ -284,6 +291,10 @@ async fn factory_failure_actor_loss_and_worker_exit_have_separate_recovery_paths
     assert_eq!(sites.hosts[0].actor_count(), 1);
     assert_eq!(sites.app.actor_count(), 0);
     remote.wait_available(WAIT).await?;
+    assert_eq!(
+        sites.caller.actor(&address()).peer(),
+        Err(DeliveryError::Ambiguous)
+    );
     assert_eq!(remote.ask(Add(11)).await?, 11);
     let spare = sites.workers[1].offer(&plan, configure)?;
     let actor = current.lock().unwrap().take().unwrap();

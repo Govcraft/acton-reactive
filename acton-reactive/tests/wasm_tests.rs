@@ -81,7 +81,7 @@ async fn upload_move_trap_upgrade_and_cold_restart_without_local_code() -> anyho
     let [a, b] = sites.workers.each_ref().map(Node::id);
     let first = sites.workers[0].offer_wasm(&plan)?;
     let control = sites.caller.deployment(&plan)?;
-    let remote = sites.caller.actor(plan.address());
+    let remote = sites.caller.placed_actor(&plan)?;
     assert!(sites.workers[0].deployment(&plan).is_err());
     control
         .wait_for(WAIT, |s| s.phase == Phase::AwaitingModule)
@@ -171,7 +171,7 @@ async fn a_fresh_voter_recovers_code_and_state_before_the_old_nodes_leave() -> a
     let mut group = open(&sites, &plan, dir.path(), false).await?;
     let first = sites.workers[0].offer_wasm(&plan)?;
     let control = sites.caller.deployment(&plan)?;
-    let remote = sites.caller.actor(plan.address());
+    let remote = sites.caller.placed_actor(&plan)?;
     control
         .wait_for(WAIT, |s| s.phase == Phase::AwaitingModule)
         .await?;

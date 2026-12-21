@@ -538,8 +538,8 @@ impl Shared {
 
     pub fn resolve(
         &self,
-        selected: Option<PeerId>,
         address: &str,
+        accepts: impl Fn(PeerId) -> bool,
     ) -> Result<Resolved, DeliveryError> {
         let state = self.state();
         self.ensure_running()?;
@@ -548,14 +548,14 @@ impl Shared {
             .exports
             .get(address)
             .and_then(|slot| slot.export.as_ref())
-            .filter(|export| selected.is_none_or(|peer| peer == id) && export.peers.contains(&id))
+            .filter(|export| accepts(id) && export.peers.contains(&id))
             .map(|export| Resolved {
                 peer: id,
                 session: None,
                 grant: export.grant.clone(),
             });
         let remote = state.connected.iter().filter_map(|(&peer, link)| {
-            if selected.is_some_and(|expected| expected != peer) {
+            if !accepts(peer) {
                 return None;
             }
             link.offers.get(address).map(|grant| Resolved {

@@ -55,42 +55,29 @@ impl PlacementHandle {
 #[derive(Clone)]
 pub struct Deployment {
     node: Node,
-    plan: Arc<Plan>,
+    admin: RemoteActor,
+    #[cfg(feature = "wasm")]
+    portable: bool,
 }
 
 impl Deployment {
-    fn primary(&self) -> Result<RemoteActor, DeliveryError> {
-        let mut voters = self
-            .plan
-            .contract
-            .voters
-            .iter()
-            .map(|&id| self.node.actor_at(id, &self.plan.admin))
-            .filter(|remote| remote.peer().is_ok());
-        let first = voters.next().ok_or(DeliveryError::NoRoute)?;
-        if voters.next().is_some() {
-            return Err(DeliveryError::Ambiguous);
-        }
-        Ok(first)
-    }
-
     /// Deploy a Wasm binary to a durable majority, keeping the actor's
     /// last checkpoint. Upgrades must accept the previous state schema.
     /// A stopped deployment stays stopped. Workers fetch code on demand.
     #[cfg(feature = "wasm")]
     pub async fn deploy(&self, binary: &[u8]) -> Result<PlacementStatus, DeliveryError> {
-        if !self.plan.contract.portable {
+        if !self.portable {
             return Err(DeliveryError::Denied);
         }
         let package = super::library::Package::new(binary)?;
-        self.primary()?
+        self.admin
             .ask_with_timeout(Manage::Deploy(package), Duration::from_secs(15))
             .await
     }
 
     /// Ask the current primary for the active assignment.
     pub async fn status(&self) -> Result<PlacementStatus, DeliveryError> {
-        self.primary()?.ask(Manage::Inspect).await
+        self.admin.ask(Manage::Inspect).await
     }
 
     /// Wait through elections and worker changes for a matching status.
@@ -123,29 +110,47 @@ impl Deployment {
 
     /// Move the actor to an eligible worker and restore its checkpoint.
     pub async fn relocate(&self, peer: PeerId) -> Result<PlacementStatus, DeliveryError> {
-        self.primary()?.ask(Manage::Relocate(peer)).await
+        self.admin.ask(Manage::Relocate(peer)).await
     }
 
     /// Withdraw the actor and durably suspend automatic placement.
     pub async fn stop(&self) -> Result<PlacementStatus, DeliveryError> {
-        self.primary()?.ask(Manage::Stop).await
+        self.admin.ask(Manage::Stop).await
     }
 
     /// Re-enable automatic placement using the last committed checkpoint.
     pub async fn start(&self) -> Result<PlacementStatus, DeliveryError> {
-        self.primary()?.ask(Manage::Start).await
+        self.admin.ask(Manage::Start).await
     }
 }
 
 impl Node {
+    /// Follow a placed actor across elections. Only voters in the provided
+    /// contract can supply a route, even if a different trusted peer exports
+    /// the same URI. An ambiguous election still fails closed.
+    pub fn placed_actor(&self, placement: &Placement) -> io::Result<RemoteActor> {
+        if !placement.callers.contains(&self.id()) {
+            return Err(invalid("actor access not granted to this identity"));
+        }
+        let plan = placement.bind()?;
+        Ok(RemoteActor::voters(
+            self.clone(),
+            &plan.contract.voters,
+            placement.address(),
+        ))
+    }
+
     /// Get a management handle as an authorized administrator.
     pub fn deployment(&self, placement: &Placement) -> io::Result<Deployment> {
         if !placement.admins.contains(&self.id()) {
             return Err(invalid("management access not granted to this identity"));
         }
+        let plan = placement.bind()?;
         Ok(Deployment {
             node: self.clone(),
-            plan: placement.bind()?,
+            admin: RemoteActor::voters(self.clone(), &plan.contract.voters, &plan.admin),
+            #[cfg(feature = "wasm")]
+            portable: plan.contract.portable,
         })
     }
 
