@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code, missing_docs)]
 
 //! A standalone future scheduler and cooperative actor loop for embedded and hosted Rust.
@@ -18,6 +18,8 @@ use core::pin::pin;
 use core::task::Poll;
 
 mod mailbox;
+#[cfg(feature = "std")]
+pub mod runtime;
 mod scheduler;
 
 pub use mailbox::{run_mailbox, Inbox};
