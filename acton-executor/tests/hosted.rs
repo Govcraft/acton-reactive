@@ -106,6 +106,41 @@ fn repeated_bursts_use_all_workers_and_resume_yielding_jobs() {
 }
 
 #[test]
+fn two_drivers_can_share_one_worker_across_bursts_and_idle_wakes() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        let rt = &rt;
+        let start = &start;
+        for id in 0..2 {
+            scope.spawn(move || {
+                start.wait();
+                rt.block_on(timeout(LIMIT, async {
+                    for round in 0..512 {
+                        let value = (id, round);
+                        assert_eq!(rt.spawn(ready(value)).await, Ok(value));
+                        if round % 32 == 0 {
+                            let (tx, mut rx) = mpsc::channel(1);
+                            let receiver = rt.spawn(async move { rx.recv().await });
+                            task::yield_now().await;
+                            tx.send(value).await.unwrap();
+                            assert_eq!(receiver.await, Ok(Some(value)));
+                            let cancelled = rt.spawn(pending::<()>());
+                            cancelled.abort();
+                            assert_eq!(cancelled.await, Err(JoinError::Cancelled));
+                        }
+                    }
+                }))
+                .unwrap();
+            });
+        }
+    });
+}
+
+#[test]
 fn remote_spawns_wake_a_parked_current_thread_driver() {
     let rt = local();
     let (tx, rx) = mpsc::channel(1);

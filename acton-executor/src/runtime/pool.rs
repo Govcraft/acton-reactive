@@ -1,11 +1,14 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
+use std::time::Instant;
 
 use super::task::{self, JoinError, JoinHandle, Runnable};
+use super::{wait_for_handoff, Burst};
 
 // Reuse storage, never an identity. A handle or waker can outlive the job
 // and must not signal the next occupant of its slot.
@@ -82,6 +85,8 @@ struct Queue {
     // At most one idle worker is already on its way to the queue. It
     // brings up the next one before polling if parallel work remains.
     waking: Option<usize>,
+    // Only the sole worker can be between finishing a task and parking.
+    searching: bool,
 }
 
 impl Queue {
@@ -138,6 +143,9 @@ impl Queue {
 pub(super) struct Pool {
     queue: Mutex<Queue>,
     work: Box<[Condvar]>,
+    can_handoff: bool,
+    submitted: AtomicBool,
+    available: AtomicBool,
 }
 
 impl Pool {
@@ -147,6 +155,12 @@ impl Pool {
                 sleepers: Vec::with_capacity(workers),
                 ..Queue::default()
             }),
+            // A single worker can hand work back to its driver directly. With
+            // peers the next job may run elsewhere. On one CPU only sleeping
+            // lets the other side make progress.
+            can_handoff: workers == 1 && thread::available_parallelism().is_ok_and(|n| n.get() > 1),
+            submitted: AtomicBool::new(false),
+            available: AtomicBool::new(false),
             work: (0..workers).map(|_| Condvar::new()).collect(),
         }
     }
@@ -159,7 +173,9 @@ impl Pool {
         if queue.ready.is_empty() || queue.waking.is_some() {
             return;
         }
-        if let Some(worker) = queue.sleepers.pop() {
+        if queue.searching {
+            self.available.store(true, Ordering::Relaxed);
+        } else if let Some(worker) = queue.sleepers.pop() {
             queue.waking = Some(worker);
             drop(queue);
             self.work[worker].notify_one();
@@ -190,9 +206,18 @@ impl Pool {
             job.finish(Err(JoinError::Cancelled));
         } else {
             queue.insert(key, job);
+            if self.can_handoff {
+                self.submitted.store(true, Ordering::Relaxed);
+            }
             self.notify(queue);
         }
         handle
+    }
+
+    // This hint can be consumed by any driver. Correctness always rests
+    // on the root waker. Channel traffic alone does not set the hint.
+    pub(super) fn take_submission_hint(&self) -> bool {
+        self.can_handoff && self.submitted.swap(false, Ordering::Relaxed)
     }
 
     fn signal(&self, key: Key, abort: bool) {
@@ -213,7 +238,8 @@ impl Pool {
 
     // A worker exclusively owns the job until it is released or requeued.
     // No user polling, waking or destruction is done under the queue lock.
-    fn run(&self, mut turn: Turn) {
+    // Returns true when this turn finished the job.
+    fn run(&self, mut turn: Turn) -> bool {
         let result = if turn.cancelled {
             Err(JoinError::Cancelled)
         } else {
@@ -233,7 +259,7 @@ impl Pool {
                         self.notify(queue);
                     }
                 }
-                return;
+                return false;
             }
         }
         // Shutdown can remove a task while its worker is polling.
@@ -244,6 +270,7 @@ impl Pool {
             Ok(Poll::Pending) => Err(JoinError::Cancelled),
             Err(err) => Err(err),
         });
+        true
     }
 
     pub(super) fn tick(&self) -> bool {
@@ -255,13 +282,31 @@ impl Pool {
     }
 
     pub(super) fn worker(&self, index: usize) {
-        while let Some(turn) = self.next_turn(index) {
-            self.run(turn);
+        let mut burst = Burst::default();
+        let mut completed = false;
+        while let Some(turn) = self.next_turn(index, &mut burst, completed) {
+            completed = self.run(turn);
         }
     }
 
-    fn next_turn(&self, index: usize) -> Option<Turn> {
+    fn next_turn(&self, index: usize, burst: &mut Burst, completed: bool) -> Option<Turn> {
         let mut queue = self.lock();
+        // In a single-worker pool only this thread can take the next
+        // job. Advertise that we are looking before releasing the lock.
+        // Recheck the actual queue under the lock before committing to park.
+        if self.can_handoff
+            && completed
+            && queue.ready.is_empty()
+            && !queue.stopped
+            && burst.is_active(Instant::now())
+        {
+            queue.searching = true;
+            self.available.store(false, Ordering::Relaxed);
+            drop(queue);
+            wait_for_handoff(&self.available);
+            queue = self.lock();
+            queue.searching = false;
+        }
         loop {
             if queue.stopped {
                 return None;

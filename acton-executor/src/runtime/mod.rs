@@ -12,6 +12,7 @@ use core::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::task::{Wake, Waker};
+use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
 pub mod mpsc;
@@ -208,10 +209,14 @@ impl Runtime {
         let wake = Waker::from(Arc::clone(&signal));
         let mut cx = Context::from_waker(&wake);
         let mut root = pin!(root);
+        let mut burst = Burst::default();
         loop {
             if signal.ready.swap(false, Ordering::Acquire) {
                 if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
                     return value;
+                }
+                if pool.take_submission_hint() && burst.is_active(Instant::now()) {
+                    wait_for_handoff(&signal.ready);
                 }
             }
             if driver.is_some() && pool.tick() {
@@ -234,6 +239,33 @@ impl Drop for Runtime {
                 let _ = worker.join();
             }
         }
+    }
+}
+
+// Skip the kernel round trip when a peer is about to hand work back.
+// The first idle wait and isolated I/O wakes go straight to sleep.
+#[derive(Default)]
+struct Burst {
+    last: Option<Instant>,
+}
+
+impl Burst {
+    fn is_active(&mut self, now: Instant) -> bool {
+        self.last
+            .replace(now)
+            .is_some_and(|last| now.duration_since(last) < Duration::from_micros(32))
+    }
+}
+
+fn wait_for_handoff(ready: &AtomicBool) {
+    // This is only a hint. The caller always checks its authoritative
+    // predicate again with acquire ordering or under the queue lock.
+    // Bound the CPU cost even if the other thread is descheduled.
+    for _ in 0..96 {
+        if ready.load(Ordering::Relaxed) {
+            return;
+        }
+        core::hint::spin_loop();
     }
 }
 
@@ -264,4 +296,19 @@ where
     F::Output: Send + 'static,
 {
     Handle::current().spawn(future)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Burst, Duration, Instant};
+
+    #[test]
+    fn the_first_idle_wait_and_the_first_after_a_pause_park_immediately() {
+        let start = Instant::now();
+        let mut burst = Burst::default();
+        assert!(!burst.is_active(start));
+        assert!(burst.is_active(start + Duration::from_micros(1)));
+        assert!(!burst.is_active(start + Duration::from_millis(1)));
+        assert!(burst.is_active(start + Duration::from_micros(1_001)));
+    }
 }
