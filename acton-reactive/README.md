@@ -1,5 +1,9 @@
 # Acton Reactive
 
+Run `cargo add acton-reactive@11` to get started. For tests, run
+`cargo add --dev acton_test@11`. Upgrading from v10? Read the
+[migration guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide).
+
 Acton 11 runs managed actors and ordinary Rust futures on its own scheduler.
 The prelude provides `#[acton_main]`, `runtime`, actor types and message macros.
 

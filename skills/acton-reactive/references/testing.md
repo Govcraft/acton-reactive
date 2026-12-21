@@ -16,8 +16,9 @@ acton_test = "11"
 `#[acton_test]` from `acton_test::prelude` drives each test on an
 isolated Acton runtime with two workers by default. Select
 `#[acton_test(flavor = "current_thread")]` for one driver or use
-`#[acton_test(worker_threads = 4)]` for an explicit pool. Run with
-`cargo nextest run`.
+`#[acton_test(worker_threads = 4)]` for an explicit pool. A test must be
+an `async fn`. Return `()` or a type accepted by Rust's test harness,
+such as `anyhow::Result<()>`. Run with `cargo nextest run`.
 
 ## Using `ask` as a barrier
 

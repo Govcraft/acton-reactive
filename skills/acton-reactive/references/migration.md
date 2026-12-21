@@ -22,6 +22,19 @@ exports `runtime`. Update explicitly named types too.
 | `tokio_util::sync::CancellationToken` | `runtime::sync::CancellationToken` |
 | `tokio_util::task::TaskTracker` | `runtime::task::TaskTracker` |
 
+Custom `ActorHandleInterface::tracker` implementations must return
+`runtime::task::TaskTracker`. Use `runtime::Handle::try_current()` for an
+`Option`. Outside Acton, `runtime::Handle::current()` and `runtime::spawn`
+use a shared runtime.
+
+Check both runtime attributes for unknown or duplicate options. Choose
+`flavor = "current_thread"` alone or pass a positive `worker_threads` count
+for a pool. A test uses two workers by default. Keep `acton_test` as a
+dev dependency because the macro generates absolute `::acton_test` paths.
+Put `#[acton_test]` on an `async fn` returning `()` or a type implementing
+`std::process::Termination`. Rust checks the result. Reserve
+`#[acton_test(allow_panics)]` for tests that intentionally catch panics.
+
 Check runtime-specific I/O separately. A library can require its original
 drivers even if a future is `Send`. For an existing Tokio service keep its
 runtime alive and install `acton_tokio::TokioContext` on the Acton builder.

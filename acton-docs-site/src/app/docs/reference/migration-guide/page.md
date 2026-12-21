@@ -19,10 +19,10 @@ uses of Tokio in the application, its clients and its tests.
 
 #### Update dependencies and imports
 
-Use version 11 of `acton-reactive` and the `acton_test` dev dependency.
-During development, use [local paths](/docs/quick-start/installation) to
-the matching checkout. If your API exchanges ERNs or typed IDs, align direct
-dependencies with `acton-ern` 4 and `mti` 2. For public addresses use `agent-uri` 0.7 or the `distributed::AgentUri` re-export.
+Run `cargo add acton-reactive@11` and `cargo add --dev acton_test@11` in
+the application. If your API exchanges ERNs or typed IDs, align direct
+dependencies with `acton-ern` 4 and `mti` 2. For public addresses use
+`agent-uri` 0.7 or the `distributed::AgentUri` re-export.
 
 The prelude exports `acton_reactive::runtime`. The following operations
 cover common migrations. Recheck signatures when you name concrete types.
@@ -39,6 +39,12 @@ cover common migrations. Recheck signatures when you name concrete types.
 | `tokio::sync::watch::channel(value)` | `runtime::sync::watch::channel(value)` |
 | `tokio_util::sync::CancellationToken` | `runtime::sync::CancellationToken` |
 | `tokio_util::task::TaskTracker` | `runtime::task::TaskTracker` |
+
+If you implement `ActorHandleInterface`, return
+`runtime::task::TaskTracker` from `tracker()`. The active runtime is
+available through `runtime::Handle::try_current()`, which returns an
+`Option`. Outside Acton, `runtime::Handle::current()` and `runtime::spawn`
+use a shared process-wide runtime.
 
 #### Choose who drives the application
 
@@ -61,6 +67,22 @@ Omit `worker_threads` to use available parallelism. For a single driver,
 choose `#[acton_main(flavor = "current_thread")]`. Synchronous callers can
 use `ActonApp::launch()` and `runtime::block_on`. Call `shutdown_all`
 before dropping the runtime so the actors can drain.
+
+#### Update runtime attributes and tests
+
+Both `#[acton_main]` and `#[acton_test]` reject unknown or repeated options.
+Use a positive `worker_threads` count for a pool. Omit it when selecting
+`flavor = "current_thread"`.
+
+Import `acton_test::prelude::acton_test` and keep `acton_test` in your dev
+dependencies, even if you previously imported the macro directly. Its
+generated code refers to `::acton_test`. Write an `async fn` that returns
+`()` or another type implementing `std::process::Termination`, such as
+`Result<(), E>` with `E: Debug`. Rust now checks that return value.
+
+Each test starts two workers by default. If the test deliberately catches
+a panic, `#[acton_test(allow_panics)]` lets it inspect the failure. A panic
+that escapes the test body still reaches Rust's test harness.
 
 #### Check services that need a foreign runtime
 

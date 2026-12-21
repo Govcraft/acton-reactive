@@ -119,6 +119,13 @@
       "prompt": "How do I check whether v11 on its native runtime costs more time per delivered message than v10 on Tokio? Averages have hidden stalls for me before.",
       "expected_output": "Run the matched Criterion script with the v10 tag and consistent affinity. Count completed work, compare both runtime modes, inspect every pair and use a per-workload threshold. Distinguish time reductions from throughput and use per-request traces for tail latency.",
       "files": []
+    },
+    {
+      "id": 17,
+      "name": "test-runtime-migration",
+      "prompt": "Our v10 suite imported acton_test_macro directly. After the upgrade, #[acton_test(flavor = \"current_thread\", worker_threads = 1)] fails and another test returns a custom status. What should I change?",
+      "expected_output": "Add acton_test 11 as a dev dependency, import its prelude macro and choose either current_thread alone or a positive worker count for a pool. Each async test must return () or a Termination type. Explain the two-worker default and how to handle intentional caught panics.",
+      "files": []
     }
   ]
 }

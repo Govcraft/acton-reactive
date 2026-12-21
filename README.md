@@ -33,7 +33,10 @@ async fn main() {
 
 ## Try Acton 11
 
-This checkout targets v11. Run these examples from the workspace root.
+Run `cargo add acton-reactive@11` in your project. For actor tests, add
+`cargo add --dev acton_test@11`.
+
+Run these examples from the Acton workspace root.
 The first supervises a sensor, schedules a reading and asks for the peak.
 The second runs two actors and a client twice with the same fixed storage.
 
@@ -42,10 +45,12 @@ cargo run --locked -p acton-reactive --example standalone_managed
 cargo run --locked -p acton-core --no-default-features --example standalone
 ```
 
-To try the unreleased code in another project, run
-`cargo add --path /path/to/acton-reactive/acton-reactive` from that project.
-See the [v10 to v11 migration guide](acton-docs-site/src/app/docs/reference/migration-guide/page.md)
+Upgrading an application? See the [v10 to v11 migration guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide)
 for changes to the runtime, test harness and IPC.
+
+The [Acton skill](skills/acton-reactive/SKILL.md) ships in the crate under
+`skills/acton-reactive`. You can also [download the 11.0.0 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v11.0.0/acton-reactive-11.0.0.skill)
+from the GitHub release.
 
 ## Choose a scheduler
 
@@ -121,7 +126,7 @@ each workload and flag any slower pair.
 
 ## Getting Started
 
-Here's a complete example showing the core patterns:
+This greeter handles two writes before it reads the total.
 
 ```rust
 use acton_reactive::prelude::*;
@@ -198,8 +203,8 @@ Total greetings: 2
 
 ### Handler Types
 
-- **`mutate_on<M>`** — Use when the handler needs to modify `actor.model`. Runs sequentially to ensure state consistency.
-- **`act_on<M>`** — Use for read-only operations on `actor.model`. Can run concurrently for better performance.
+- `mutate_on<M>` gives the handler mutable access to `actor.model`. The actor waits for the handler's future before taking the next message.
+- `act_on<M>` gives shared access. The actor can poll several read-only futures concurrently. It drains them before the next mutation.
 
 ---
 
@@ -220,10 +225,10 @@ Total greetings: 2
 
 ## Learn More
 
-- **[Documentation Site](https://govcraft.github.io/acton-reactive/)** — Guides, tutorials, and reference
-- **[API Documentation](https://docs.rs/acton-reactive)** — Complete reference
-- **[Examples](acton-reactive/examples/)** — Working code for common patterns
-- **[Configuration Guide](https://govcraft.github.io/acton-reactive/docs/configuration)** — Customize timeouts, limits, and tracing
+- [Read the documentation](https://govcraft.github.io/acton-reactive/)
+- [Browse the API reference](https://docs.rs/acton-reactive)
+- [Run the examples](acton-reactive/examples/)
+- [Configure timeouts, limits and tracing](https://govcraft.github.io/acton-reactive/docs/configuration)
 
 ---
 
@@ -235,7 +240,7 @@ Contributions welcome! Open an issue to discuss changes, then submit a pull requ
 
 ## Sponsor
 
-Govcraft is a one-person shop—no corporate backing, no investors, just me building useful tools. If this project helps you, [sponsoring](https://github.com/sponsors/Govcraft) keeps the work going.
+I run Govcraft on my own, without corporate backing or investors. If this project helps you, [sponsoring](https://github.com/sponsors/Govcraft) keeps the work going.
 
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-%E2%9D%A4-%23db61a2?logo=GitHub)](https://github.com/sponsors/Govcraft)
 

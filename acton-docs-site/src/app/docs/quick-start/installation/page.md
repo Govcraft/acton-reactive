@@ -6,10 +6,8 @@ nextjs:
     description: Install Acton 11, select features for your application and start the native runtime.
 ---
 
-This guide covers Acton 11. For the development checkout, run
-`cargo add --path /path/to/acton-reactive/acton-reactive` from your application.
-The registry commands below apply once v11 has been published. For an
-existing v10 app, see the [migration guide](/docs/reference/migration-guide).
+Install Acton 11 from crates.io. If your application already uses Acton 10,
+start with the [migration guide](/docs/reference/migration-guide).
 
 ## Prerequisites
 
@@ -26,7 +24,7 @@ Acton Reactive is designed to make concurrent programming approachable. We expla
 
 ## Add Acton Reactive to Your Project
 
-Starting a new project:
+To create a new project, run
 
 ```shell
 cargo new my-first-actor
@@ -34,13 +32,17 @@ cd my-first-actor
 cargo add acton-reactive@11
 ```
 
-Adding to an existing project:
+In an existing project, run
 
 ```shell
 cargo add acton-reactive@11
 ```
 
-The managed runtime is part of this dependency. `#[acton_main]` starts it
+For asynchronous actor tests, run `cargo add --dev acton_test@11`.
+The [testing guide](/docs/building-apps/testing-actors) shows how to
+set up an isolated Acton runtime for each test.
+
+The managed runtime is part of the `acton-reactive` dependency. `#[acton_main]` starts it
 and the prelude exposes `runtime`. For `no_std` firmware, start with
 [portable actors](/docs/configuration) and depend on `acton-core` directly.
 
@@ -114,4 +116,4 @@ These concepts will make more sense as you build your first actor.
 
 You're set up. Let's build something.
 
-[Your First Actor](/docs/quick-start/your-first-actor) — Build a working actor in about 5 minutes.
+Build [your first actor](/docs/quick-start/your-first-actor).
