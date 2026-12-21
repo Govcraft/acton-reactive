@@ -217,6 +217,37 @@ async fn reordered_or_changed_fragments_cannot_mix_or_repeat_work() -> anyhow::R
 }
 
 #[acton_test]
+async fn a_lost_expiration_notice_can_be_replayed_before_dispatch() -> anyhow::Result<()> {
+    let mut gateway = DeviceGateway::<256>::new();
+    gateway.register::<Echo, _, _>(URI, |e| ready(Ok(e.0)))?;
+    let route = discover(&mut gateway, 1).await;
+    gateway.withdraw::<Echo>(URI)?;
+    gateway.register::<Echo, _, _>(URI, |_| async { panic!("expired grant dispatched") })?;
+
+    let mut buf = [0; MAX_FRAME_LEN];
+    let mut offset = 0;
+    loop {
+        let fragment = Fragment::at(&[1; 180], offset)?;
+        let part = Part::Invoke(fragment);
+        if fragment.is_last() {
+            for _ in 0..2 {
+                assert_eq!(
+                    send(&mut gateway, route, 2, part, &mut buf).await,
+                    Part::Expired
+                );
+            }
+            break;
+        }
+        offset = fragment.end();
+        assert_eq!(
+            send(&mut gateway, route, 2, part, &mut buf).await,
+            Part::Continue(offset)
+        );
+    }
+    Ok(())
+}
+
+#[acton_test]
 async fn cancellation_after_dispatch_preserves_an_uncertain_outcome() -> anyhow::Result<()> {
     let count = Arc::new(AtomicUsize::new(0));
     let calls = count.clone();

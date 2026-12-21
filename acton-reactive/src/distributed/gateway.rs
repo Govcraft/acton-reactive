@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 
 use self::{
     directory::{encode, Directory},
-    transactions::{Action, Transactions, Verb},
+    transactions::{Action, Outcome, Transactions, Verb},
 };
 use super::{AgentUri, DeliveryError, RemoteActor, RemoteMessage, RemoteRequest};
 use crate::traits::Request;
@@ -223,12 +223,12 @@ impl<const MAX: usize> DeviceGateway<MAX> {
             Action::Respond(part) => return Ok(part),
             Action::Execute(tx) => tx,
         };
-        tx.result = Some(match tx.verb {
+        tx.outcome = Outcome::Finished(match tx.verb {
             Verb::Resolve => self.directory.resolve(tx.route.session(), &tx.input),
             Verb::Invoke | Verb::Deliver => {
                 let Some(grant) = self.directory.granted(tx.route) else {
-                    tx.result = Some(Err(Error::Stale));
-                    return Ok(Part::Expired);
+                    tx.outcome = Outcome::Expired;
+                    return tx.output(0);
                 };
                 if tx.verb == grant.verb {
                     match (grant.handler)(&tx.input) {

@@ -15,6 +15,14 @@ pub(super) enum Verb {
     Deliver,
 }
 
+/// Only a pre-dispatch rejection authorizes re-resolution. A handler can
+/// itself return Stale after doing work, which must remain a terminal error.
+pub(super) enum Outcome {
+    Receiving,
+    Expired,
+    Finished(Result<Vec<u8>, Error>),
+}
+
 /// A directory answer is at most 3 bytes. Application replies are bounded
 /// by the gateway. Keep the previous input until a new operation begins so
 /// that retries can only read a result for the exact same command.
@@ -24,7 +32,7 @@ pub(super) struct Transaction {
     pub verb: Verb,
     total: u16,
     pub input: Vec<u8>,
-    pub result: Option<Result<Vec<u8>, Error>>,
+    pub outcome: Outcome,
 }
 
 #[derive(Default)]
@@ -39,7 +47,7 @@ impl Transactions {
     pub fn revoke(&mut self, alias: u8) {
         if let Some(tx) = self.0.as_mut() {
             if matches!(tx.route.alias(), DIRECTORY) || tx.route.alias() == alias {
-                tx.result = Some(Err(Error::Stale));
+                tx.outcome = Outcome::Finished(Err(Error::Stale));
                 tx.input.clear();
             }
         }
@@ -86,7 +94,7 @@ impl Transactions {
                 verb,
                 total: fragment.total(),
                 input: Vec::with_capacity(usize::from(fragment.total())),
-                result: None,
+                outcome: Outcome::Receiving,
             });
         }
         let tx = self.0.as_mut().ok_or(Error::Stale)?;
@@ -112,7 +120,7 @@ impl Transaction {
         if start > self.input.len() {
             return Err(Error::OutOfOrder);
         }
-        if start < self.input.len() || self.result.is_some() {
+        if start < self.input.len() || !matches!(self.outcome, Outcome::Receiving) {
             if self.input.get(start..end) != Some(fragment.bytes()) {
                 return Err(Error::Conflict);
             }
@@ -122,22 +130,21 @@ impl Transaction {
         if !fragment.is_last() {
             return Ok(Action::Respond(Part::Continue(fragment.end())));
         }
-        if self.result.is_some() {
+        if !matches!(self.outcome, Outcome::Receiving) {
             return self.output(0).map(Action::Respond);
         }
         // Set the terminal outcome before entering application code. A
         // cancelled or unwound handler must never be entered a second time.
-        self.result = Some(Err(Error::Uncertain));
+        self.outcome = Outcome::Finished(Err(Error::Uncertain));
         Ok(Action::Execute(self))
     }
 
     pub fn output(&self, offset: u16) -> Result<Part<'_>, Error> {
-        let bytes = self
-            .result
-            .as_ref()
-            .ok_or(Error::OutOfOrder)?
-            .as_ref()
-            .map_err(|e| *e)?;
-        Fragment::at(bytes, offset).map(Part::Output)
+        match &self.outcome {
+            Outcome::Expired if offset == 0 => Ok(Part::Expired),
+            Outcome::Receiving | Outcome::Expired => Err(Error::OutOfOrder),
+            Outcome::Finished(Err(error)) => Err(*error),
+            Outcome::Finished(Ok(bytes)) => Fragment::at(bytes, offset).map(Part::Output),
+        }
     }
 }
