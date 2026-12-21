@@ -33,6 +33,7 @@ logs/
 
 # Ignore potentially sensitive file types by default
 *.sh
+!/scripts/check-standalone.sh
 *.txt
 *.old
 *.log

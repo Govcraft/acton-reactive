@@ -8,16 +8,13 @@ has_changes = $(shell git diff --quiet HEAD -- $(1) || echo "changed")
 prepare-release: check-scheduler
 	cargo package --workspace --locked --allow-dirty
 
-# Both release paths must exercise the native scheduler without a host runtime.
-# The dependency check excludes test-only Tokio and Embassy integrations.
+# Verify both native schedulers and a separate, single-dependency application.
 check-scheduler:
-	@deps="$$(cargo tree --color never --locked --no-default-features -p acton-core -p acton-executor --edges normal,build --prefix none --format '{p}')" || exit 1; \
-	if printf '%s\n' "$$deps" | grep -E '^(tokio|embassy-executor|embassy-futures|futures-executor|async-std|smol) '; then \
-		echo "Standalone actor execution pulled in an external runtime." >&2; \
-		exit 1; \
-	fi
+	scripts/check-standalone.sh
 	cargo nextest run --locked -p acton-executor --no-default-features --test scheduler
+	cargo nextest run --locked -p acton-executor --features std --test hosted --test native_sync
 	cargo nextest run --locked -p acton-core --no-default-features --test standalone
+	cargo nextest run --locked -p acton-reactive --test runtime_ownership_tests
 	cargo run --locked -p acton-core --no-default-features --example standalone
 
 # Command to check, bump, and publish acton-test if there are changes
