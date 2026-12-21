@@ -15,3 +15,5 @@ mod store;
 pub use actor::{DurableActor, DurableRequest, RecordedInput, ReplicaConfig};
 pub use machine::{ReplicaRole, ReplicaStatus};
 pub use service::ReplicaHandle;
+#[cfg(test)]
+mod simulation;
