@@ -1,12 +1,14 @@
-.PHONY: publish-all publish-test publish-macro publish-reactive publish-force prepare-release check-scheduler check-distributed
+.PHONY: prepare-release package-release check-scheduler check-distributed
+.PHONY: publish-all publish-test publish-macro publish-reactive publish-force
 
-# Check if a directory has changes since the last commit or tag
-has_changes = $(shell git diff --quiet HEAD -- $(1) || echo "changed")
+# The default target only builds and verifies local release artifacts.
+prepare-release: check-scheduler check-distributed package-release
 
 # Cargo resolves versioned paths such as acton-executor in the packaged
-# manifests. Verify the whole workspace without rewriting the source files.
-prepare-release: check-scheduler check-distributed
-	cargo package --workspace --locked --allow-dirty
+# manifests. Compare the shipped skill with the checked-in sources.
+package-release:
+	cargo package --workspace --locked
+	python3 scripts/package-skill.py
 
 # Verify both native schedulers and a separate, single-dependency application.
 check-scheduler:
@@ -28,39 +30,17 @@ check-distributed:
 	cargo run --locked -p acton-reactive --no-default-features --features ordered --example ordered_failover
 	cargo run --locked -p acton-reactive --no-default-features --features crdt --example offline_counter
 
-# Command to check, bump, and publish acton-test if there are changes
-publish-test: check-scheduler check-distributed
-	@if [ "$(call has_changes, acton_test)" = "changed" ]; then \
-		echo "Changes detected in acton-test, publishing..."; \
-		cd acton_test && cargo release beta --dependent-version upgrade --no-push --quiet; \
-	else \
-		echo "No changes in acton-test, skipping publish."; \
-	fi
+# Publish the verified workspace versions in dependency order. These targets
+# are explicit so preparing a release never changes versions or uploads crates.
+publish-all publish-force: prepare-release
+	cargo publish --workspace --locked
 
-# Command to check, bump, and publish acton-macro if there are changes
-publish-macro: publish-test
-	@if [ "$(call has_changes, acton-macro)" = "changed" ]; then \
-		echo "Changes detected in acton-macro, publishing..."; \
-		cd acton-macro && cargo release beta --dependent-version upgrade --no-push --quiet --execute; \
-	else \
-		echo "No changes in acton-macro, skipping publish."; \
-	fi
+# Keep the historical test target a preview, including its new scheduler.
+publish-test: prepare-release
+	cargo publish --dry-run --locked -p acton-executor -p acton_test_macro -p acton_test
 
-# Command to check, bump, and publish acton-reactive if there are changes
-publish-reactive: publish-macro
-	@if [ "$(call has_changes, acton-reactive)" = "changed" ]; then \
-		echo "Changes detected in acton-reactive, publishing..."; \
-		cd acton-reactive && cargo release beta --dependent-version upgrade --no-push --quiet --execute; \
-	else \
-		echo "No changes in acton-reactive, skipping publish."; \
-	fi
+publish-macro: prepare-release
+	cargo publish --locked -p acton-macro
 
-# Command to publish all components in the correct order
-publish-all: publish-test publish-macro publish-reactive
-
-# Command to force publish all components regardless of changes
-publish-force: prepare-release
-	@echo "Force publishing all components..."; \
-	cd acton_test && cargo release beta --dependent-version upgrade --no-push --quiet --execute; \
-	cd ../acton-macro && cargo release beta --dependent-version upgrade --no-push --quiet --execute; \
-	cd ../acton-reactive && cargo release beta --dependent-version upgrade --no-push --quiet --execute;
+publish-reactive: prepare-release
+	cargo publish --locked -p acton-reactive

@@ -36,6 +36,16 @@ jobs:
       env:
         ACTON_SIMULATION_SEEDS: 64
       run: make check-distributed
+    - name: Check release packages and the embedded skill
+      run: make package-release
+    - name: Save the Acton crates and installable skill
+      uses: actions/upload-artifact@v4
+      with:
+        name: acton-release
+        path: |
+          target/package/*.crate
+          target/package/*.skill
+        if-no-files-found: error
 
   windows:
 
