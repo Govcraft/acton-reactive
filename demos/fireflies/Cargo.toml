@@ -1,0 +1,56 @@
+[package]
+name = "fireflies"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "A meadow of supervised Acton actors that synchronize their flashes in a browser tab."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# This demo builds on its own so that wasm-pack and its lockfile stay out of
+# the main workspace.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[dependencies]
+acton-reactive = { version = "11.1.0", path = "../../acton-reactive", default-features = false, features = ["web"] }
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+
+[dev-dependencies]
+acton_test = { path = "../../acton-test" }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+acton-web = { version = "11.1.0", path = "../../acton-web" }
+wasm-bindgen = "0.2.130"
+
+# Rust emits these WebAssembly features by default, and every current
+# browser has them. The optimizer has to be told.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "-O",
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+]
