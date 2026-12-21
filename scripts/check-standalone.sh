@@ -25,6 +25,14 @@ if printf '%s\n' "$merge_graph" | grep -E '^acton-consensus '; then
     exit 1
 fi
 
+# Native placement must keep the WebAssembly interpreter optional.
+fleet_graph=$(cargo tree --locked --color never --target all --edges normal,build \
+    --prefix none --format '{p}' -p acton-reactive --no-default-features --features fleet)
+if printf '%s\n' "$fleet_graph" | grep -E '^(wasmi|wasmparser|wat) '; then
+    echo "The native placement dependency graph includes a Wasm engine." >&2
+    exit 1
+fi
+
 # Compile the exact example users can copy into their own crate. No dev
 # dependencies, implicit imports, or features from this workspace can help it.
 root=$(pwd -P)
@@ -40,7 +48,7 @@ cargo run --locked --manifest-path "$app/Cargo.toml"
 cargo run --locked --manifest-path "$app/Cargo.toml" --features acton-reactive/default
 if rustc --print cfg | grep -qx unix; then
     check_graph --manifest-path "$app/Cargo.toml" \
-        --features acton-reactive/default,acton-reactive/portable,acton-reactive/durable,acton-reactive/ipc-messagepack
+        --features acton-reactive/default,acton-reactive/portable,acton-reactive/durable,acton-reactive/wasm,acton-reactive/ipc-messagepack
     cargo run --locked --manifest-path "$app/Cargo.toml" \
-        --features acton-reactive/default,acton-reactive/portable,acton-reactive/durable,acton-reactive/ipc-messagepack
+        --features acton-reactive/default,acton-reactive/portable,acton-reactive/durable,acton-reactive/wasm,acton-reactive/ipc-messagepack
 fi

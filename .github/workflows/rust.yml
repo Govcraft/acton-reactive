@@ -32,10 +32,12 @@ jobs:
         cargo nextest run --locked -p acton-reactive --no-default-features
         RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps --all-features
         cargo test --doc --workspace --locked --all-features
-    - name: Verify authenticated delivery, quorum recovery and offline merges
+    - name: Verify delivery, transactions, placement, Wasm recovery and offline merges
       env:
         ACTON_SIMULATION_SEEDS: 64
       run: make check-distributed
+    - name: Exercise guest execution limits in the optimized profile
+      run: cargo nextest run --release --locked -p acton-reactive --no-default-features --features wasm --lib -E 'test(fleet::guest::)'
     - name: Check release packages and the embedded skill
       run: make package-release
     - name: Save the Acton crates and installable skill
@@ -103,6 +105,8 @@ jobs:
         for target in riscv32imac-unknown-none-elf thumbv6m-none-eabi thumbv7em-none-eabi; do
           cargo check --locked -p acton-embassy --lib --no-default-features --target "$target"
         done
+    - name: Test disconnected operation and build the ESP32-C6 monitor
+      run: make check-edge check-esp32c6
     - name: Run standalone and Embassy examples on an emulated Cortex-M4
       run: |
         sudo apt-get update -qq
