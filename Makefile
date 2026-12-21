@@ -27,7 +27,8 @@ check-distributed:
 	cargo clippy --locked -p acton-reactive --no-default-features --features fleet --all-targets -- -D warnings
 	cargo clippy --locked -p acton-reactive --no-default-features --features wasm --all-targets -- -D warnings
 	cargo nextest run --locked -p acton-reactive --no-default-features --features durable,portable,wasm \
-		--lib --test distributed_tests --test device_gateway_tests --test durable_tests --test merge_tests \
+		--lib --test distributed_tests --test device_gateway_tests --test device_client_tests --test device_durable_tests \
+		--test durable_tests --test merge_tests \
 		--test transaction_tests --test fleet_tests --test wasm_tests
 	cargo nextest run --locked -p acton-reactive --no-default-features --features distributed --example distributed_counter
 	cargo run --locked -p acton-reactive --no-default-features --features distributed --example distributed_counter
