@@ -1321,7 +1321,7 @@ mod tests {
         let (msg_type, _format, payload) = read_frame(&mut reader, 1024).await.unwrap();
 
         assert!(is_heartbeat(msg_type));
-        assert!(payload.is_empty());
+        assert_eq!(payload.len(), 0);
     }
 
     #[tokio::test]
@@ -1452,6 +1452,6 @@ mod tests {
         assert!(is_unsubscribe(msg_type));
         assert_eq!(format, Format::Json);
         let parsed: IpcUnsubscribeRequest = serde_json::from_slice(&payload).unwrap();
-        assert!(parsed.message_types.is_empty());
+        assert_eq!(parsed.message_types.len(), 0);
     }
 }

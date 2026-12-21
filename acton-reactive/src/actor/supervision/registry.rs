@@ -1546,8 +1546,8 @@ mod tests {
         let registry = SupervisionRegistry::default();
         assert!(registry.is_empty());
         assert_eq!(registry.len(), 0);
-        assert!(registry.views().is_empty());
-        assert!(registry.live_handles().is_empty());
+        assert_eq!(registry.views().len(), 0);
+        assert_eq!(registry.live_handles().len(), 0);
         assert!(!registry.is_shutting_down());
     }
 
@@ -1876,7 +1876,7 @@ mod tests {
         // A released child is excluded even though it has a blueprint: it may
         // still be running, and is not this supervisor's to speak for.
         registry.retire(&engine).expect("the child is supervised");
-        assert!(registry.engine_managed_children().is_empty());
+        assert_eq!(registry.engine_managed_children().len(), 0);
     }
 
     #[test]

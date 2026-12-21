@@ -1739,7 +1739,7 @@ mod tests {
         let request = IpcUnsubscribeRequest::unsubscribe_all();
 
         assert!(request.correlation_id.starts_with("unsub_"));
-        assert!(request.message_types.is_empty());
+        assert_eq!(request.message_types.len(), 0);
     }
 
     #[test]
@@ -1749,7 +1749,7 @@ mod tests {
         let json = serde_json::to_string(&request).unwrap();
         let deserialized: IpcUnsubscribeRequest = serde_json::from_str(&json).unwrap();
 
-        assert!(deserialized.message_types.is_empty());
+        assert_eq!(deserialized.message_types.len(), 0);
     }
 
     #[test]
@@ -1817,7 +1817,7 @@ mod tests {
             response.error,
             Some("Connection not registered".to_string())
         );
-        assert!(response.subscribed_types.is_empty());
+        assert_eq!(response.subscribed_types.len(), 0);
     }
 
     #[test]

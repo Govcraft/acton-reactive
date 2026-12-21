@@ -263,7 +263,7 @@ async fn a_parent_that_stops_before_recording_never_reports_success() -> anyhow:
     // Either outcome is legitimate — the race is real — but a hang is not, and
     // neither is a success the supervisor never recorded.
     if let Ok(ref child) = result {
-        assert!(!child.ern().to_string().is_empty());
+        assert_ne!(child.ern().to_string(), "");
     }
 
     runtime.shutdown_all().await?;

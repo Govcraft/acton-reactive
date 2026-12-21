@@ -110,7 +110,6 @@ impl Reply {
     /// });
     /// ```
     #[inline]
-    #[must_use]
     pub fn ready() -> Pin<Box<impl Future<Output = ()> + Sized>> {
         Box::pin(async move {})
     }
@@ -186,7 +185,6 @@ impl Reply {
     /// });
     /// ```
     #[inline]
-    #[must_use]
     pub fn try_ok<T, E>(value: T) -> Pin<Box<impl Future<Output = Result<T, E>> + Send + Sync>>
     where
         T: ActonMessageReply + Send + Sync + 'static,
@@ -208,7 +206,6 @@ impl Reply {
     /// });
     /// ```
     #[inline]
-    #[must_use]
     pub fn try_err<T, E>(error: E) -> Pin<Box<impl Future<Output = Result<T, E>> + Send + Sync>>
     where
         T: ActonMessageReply + Send + Sync + 'static,
@@ -227,7 +224,6 @@ impl Reply {
     ///
     /// Use [`Reply::ready()`] instead.
     #[inline]
-    #[must_use]
     #[deprecated(since = "7.1.0", note = "Use Reply::ready() instead")]
     pub fn immediate() -> Pin<Box<impl Future<Output = ()> + Sized>> {
         Self::ready()

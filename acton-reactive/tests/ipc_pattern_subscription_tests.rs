@@ -55,7 +55,7 @@ async fn pattern_frames_round_trip_in_both_formats() {
         assert_eq!(tag, MSG_TYPE_UNSUBSCRIBE_PATTERNS);
         let decoded: IpcPatternUnsubscribeRequest = format.deserialize(&bytes).unwrap();
         assert_eq!(decoded.correlation_id, "clear_patterns");
-        assert!(decoded.patterns.is_empty());
+        assert_eq!(decoded.patterns.len(), 0);
 
         let response = IpcPatternSubscriptionResponse::error("pattern_request", "invalid pattern");
         write_pattern_subscription_response_with_format(&mut writer, &response, format)
@@ -112,7 +112,7 @@ async fn client_patterns_deliver_once_and_mutate_atomically_in_both_formats() {
             .await
             .unwrap();
         assert!(response.success);
-        assert!(!response.correlation_id.is_empty());
+        assert_ne!(response.correlation_id, "");
         assert_eq!(response.subscribed_patterns, vec!["*", "Order*"]);
         let manager = handle.subscription_manager();
         let notification = IpcPushNotification::new("OrderCreated", None, serde_json::json!({}));
@@ -161,7 +161,7 @@ async fn verify_subscription_mutations(
         .unwrap();
     assert!(!rejected.success);
     assert!(rejected.error.is_some());
-    assert!(!rejected.correlation_id.is_empty());
+    assert_ne!(rejected.correlation_id, "");
     assert_eq!(manager.get_pattern_subscriptions(1), vec!["*", "Order*"]);
     for invalid in [vec!["x".repeat(256) + "*"], vec!["A*".into(); 129]] {
         assert!(!client.subscribe_patterns(invalid).await.unwrap().success);
@@ -195,7 +195,7 @@ async fn verify_subscription_mutations(
         .await
         .unwrap()
         .is_some());
-    assert!(manager.get_subscriptions(1).is_empty());
+    assert_eq!(manager.get_subscriptions(1).len(), 0);
     assert!(manager.has_subscriptions(1));
 
     assert!(
@@ -212,7 +212,7 @@ async fn verify_subscription_mutations(
             .unwrap()
             .success
     );
-    assert!(manager.get_pattern_subscriptions(1).is_empty());
+    assert_eq!(manager.get_pattern_subscriptions(1).len(), 0);
     assert_eq!(manager.get_subscriptions(1), vec!["OrderCreated"]);
     assert!(
         client
@@ -263,7 +263,7 @@ async fn pattern_rate_limits_are_correlated_counted_and_leave_state_unchanged() 
     let rejected = client.unsubscribe_patterns(Vec::new()).await.unwrap();
     assert!(!rejected.success);
     assert!(rejected.error.unwrap().contains("rate limit"));
-    assert!(!rejected.correlation_id.is_empty());
+    assert_ne!(rejected.correlation_id, "");
     assert_eq!(handle.stats.rate_limited(), 1);
     assert_eq!(
         handle.subscription_manager().get_pattern_subscriptions(1),

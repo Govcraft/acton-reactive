@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn the_zero_interval_error_describes_itself() {
-        assert!(!ZeroInterval.to_string().is_empty());
+        assert_ne!(ZeroInterval.to_string(), "");
     }
 
     // --- next_fixed_rate --------------------------------------------------

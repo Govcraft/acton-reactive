@@ -644,8 +644,9 @@ impl SubscriptionManager {
             .read()
             .connections
             .get(&conn_id)
-            .map(|info| info.subscribed_types.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |info| {
+                info.subscribed_types.iter().cloned().collect()
+            })
     }
 
     /// Returns the connection's pattern selectors in sorted order.
@@ -655,8 +656,7 @@ impl SubscriptionManager {
             .read()
             .connections
             .get(&conn_id)
-            .map(|info| sorted_patterns(&info.subscribed_patterns))
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |info| sorted_patterns(&info.subscribed_patterns))
     }
 
     /// Returns whether a connection has any exact or pattern subscriptions.
@@ -1020,7 +1020,7 @@ mod tests {
 
         // Unsubscribe from all
         let subscribed = manager.unsubscribe(1, &[]);
-        assert!(subscribed.is_empty());
+        assert_eq!(subscribed.len(), 0);
         assert_eq!(manager.subscribed_types_count(), 0);
     }
 
