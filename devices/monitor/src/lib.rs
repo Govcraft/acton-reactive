@@ -5,10 +5,12 @@
 
 mod actors;
 mod link;
+mod radio_calls;
 mod thermostat;
 
 pub use actors::{Tick, drive};
 pub use link::{Backlog, Decision, Incoming, Observation, Packet, Response, Transport};
+pub use radio_calls::RadioCalls;
 pub use thermostat::{Check, THERMOSTAT};
 
 pub const CAPACITY: usize = 32;
