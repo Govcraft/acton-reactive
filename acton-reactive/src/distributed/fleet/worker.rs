@@ -48,8 +48,10 @@ impl WorkerHandle {
     }
 }
 
+#[cfg(feature = "wasm")]
+mod portable;
 type Factory =
-    Box<dyn Fn(Activation) -> BoxFuture<'static, Result<Native, DeliveryError>> + Send + Sync>;
+    Box<dyn Fn(Activation) -> BoxFuture<'static, Result<Instance, DeliveryError>> + Send + Sync>;
 
 impl Node {
     /// Offer a native actor factory on this node. The runtime builds
@@ -63,6 +65,9 @@ impl Node {
             + Sync
             + 'static,
     {
+        if placement.portable {
+            return Err(invalid("use offer_wasm for a Wasm placement"));
+        }
         let runtime = self.shared().runtime.clone();
         let configure = Arc::new(configure);
         let plan = placement.bind()?;
@@ -79,10 +84,10 @@ impl Node {
                 for route in plan.contract.routes.values() {
                     export = (route.bind)(export)?;
                 }
-                Ok(Native {
+                Ok(Instance::Native(Box::new(Native {
                     actor: actor.start().await,
                     export,
-                })
+                })))
             })
         });
         start(self, plan, factory)
@@ -182,10 +187,50 @@ impl Drop for Native {
     }
 }
 
+enum Instance {
+    Native(Box<Native>),
+    #[cfg(feature = "wasm")]
+    Wasm(Box<portable::Guest>),
+}
+
+impl Instance {
+    fn live(&self) -> bool {
+        match self {
+            Self::Native(native) => native.live(),
+            #[cfg(feature = "wasm")]
+            Self::Wasm(_) => true,
+        }
+    }
+
+    async fn handle(
+        &mut self,
+        call: Call,
+        plan: &Plan,
+    ) -> Result<(Response, Image), DeliveryError> {
+        match self {
+            Self::Native(native) => native.handle(call, plan).await,
+            #[cfg(feature = "wasm")]
+            Self::Wasm(guest) => guest.handle(call, plan).await,
+        }
+    }
+
+    async fn stop(&self) -> Result<(), DeliveryError> {
+        match self {
+            Self::Native(native) => native
+                .actor
+                .stop()
+                .await
+                .map_err(|_| DeliveryError::Unavailable),
+            #[cfg(feature = "wasm")]
+            Self::Wasm(_) => Ok(()),
+        }
+    }
+}
+
 struct Running {
     owner: Owner,
     last: u64,
-    native: Native,
+    instance: Instance,
 }
 
 struct Worker {
@@ -217,7 +262,7 @@ impl Worker {
             if job.reply.is_canceled() {
                 continue;
             }
-            if self.current.as_ref().is_some_and(|r| !r.native.live()) {
+            if self.current.as_ref().is_some_and(|r| !r.instance.live()) {
                 self.retire().await;
             }
             let result = self.process(job.from, job.work).await;
@@ -230,7 +275,7 @@ impl Worker {
         let check = Check::Own {
             owner: running.owner.clone(),
         };
-        if !running.native.live()
+        if !running.instance.live()
             || self.node.clock().now() >= self.expiry
             || !check.majority(&self.node, &self.plan).await
         {
@@ -274,25 +319,27 @@ impl Worker {
                     address: self.plan.contract.address.clone(),
                     worker: owner.worker,
                     epoch: owner.epoch,
+                    #[cfg(feature = "wasm")]
+                    code: owner.code,
                     snapshot: match image {
                         Image::Saved(value) => Some(value),
                         Image::Empty => None,
                     },
                 };
-                let native = within(clock.as_ref(), RPC, async {
+                let instance = within(clock.as_ref(), RPC, async {
                     AssertUnwindSafe(async { (self.factory)(activation).await })
                         .catch_unwind()
                         .await
                         .map_err(|_| DeliveryError::Unavailable)?
                 })
                 .await?;
-                if !native.live() {
+                if !instance.live() {
                     return Err(DeliveryError::Unavailable);
                 }
                 self.current = Some(Running {
                     owner,
                     last: self.latest,
-                    native,
+                    instance,
                 });
                 self.progress.send_replace(Some(self.latest));
                 self.expiry = clock.now() + EXPIRY;
@@ -320,8 +367,12 @@ impl Worker {
                 running.last = serial;
                 let clock = self.node.clock();
                 self.expiry = clock.now() + EXPIRY;
-                let (result, image) =
-                    within(clock.as_ref(), RPC, running.native.handle(call, &self.plan)).await?;
+                let (result, image) = within(
+                    clock.as_ref(),
+                    RPC,
+                    running.instance.handle(call, &self.plan),
+                )
+                .await?;
                 Ok(Answer::Finished { result, image })
             }
             Work::Retire { epoch } => {
@@ -340,15 +391,7 @@ impl Worker {
     async fn retire(&mut self) {
         if let Some(running) = self.current.take() {
             self.progress.send_replace(None);
-            let _ = within(self.node.clock().as_ref(), RPC, async {
-                running
-                    .native
-                    .actor
-                    .stop()
-                    .await
-                    .map_err(|_| DeliveryError::Unavailable)
-            })
-            .await;
+            let _ = within(self.node.clock().as_ref(), RPC, running.instance.stop()).await;
         }
     }
 }

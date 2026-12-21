@@ -5,7 +5,7 @@
 //! own changes while disconnected and merges state when peers return.
 //! The `durable` feature enables both policies.
 
-mod journal;
+pub(crate) mod journal;
 pub(crate) mod shared;
 #[cfg(feature = "fleet")]
 pub(crate) use shared::{bytes, digest, endpoint, invalid, rejected, Lease};

@@ -17,7 +17,7 @@ const IMAGE: [u8; 8] = *b"ACTONJ\x01\x01";
 const HEADER: usize = 8 + 32;
 
 #[derive(Debug)]
-pub(super) struct Journal {
+pub struct Journal {
     path: PathBuf,
     directory: File,
     // Locking the data inode would release exclusion on the first rename.
@@ -27,7 +27,7 @@ pub(super) struct Journal {
 
 impl Journal {
     /// Reserve the image and its .lock and .tmp siblings for this writer.
-    pub(super) fn open(path: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
+    pub fn open(path: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
         let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
         let parent = path
             .parent()
@@ -82,7 +82,7 @@ impl Journal {
 
     /// A failed write or sync can leave the commit outcome uncertain.
     /// Reopen and recover from disk before accepting any more writes.
-    pub(super) fn commit(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub fn commit(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.poisoned {
             return Err(io::Error::other(
                 "journal requires recovery after a failed commit",

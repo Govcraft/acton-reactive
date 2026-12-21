@@ -74,6 +74,20 @@ impl Deployment {
         Ok(first)
     }
 
+    /// Deploy a Wasm binary to a durable majority, keeping the actor's
+    /// last checkpoint. Upgrades must accept the previous state schema.
+    /// A stopped deployment stays stopped. Workers fetch code on demand.
+    #[cfg(feature = "wasm")]
+    pub async fn deploy(&self, binary: &[u8]) -> Result<PlacementStatus, DeliveryError> {
+        if !self.plan.contract.portable {
+            return Err(DeliveryError::Denied);
+        }
+        let package = super::library::Package::new(binary)?;
+        self.primary()?
+            .ask_with_timeout(Manage::Deploy(package), Duration::from_secs(15))
+            .await
+    }
+
     /// Ask the current primary for the active assignment.
     pub async fn status(&self) -> Result<PlacementStatus, DeliveryError> {
         self.primary()?.ask(Manage::Inspect).await
@@ -278,7 +292,7 @@ async fn start(
         sender,
     };
     let mut observation = node.reserve(&plan.witness).map_err(invalid)?;
-    let config = ReplicaConfig::new(plan.log.clone(), placement.voters.clone(), path)
+    let config = ReplicaConfig::new(plan.log.clone(), placement.voters.clone(), &path)
         .local_only()
         .with_pulse(PULSE);
     let replica = match mode {
@@ -289,6 +303,8 @@ async fn start(
                 .await?
         }
     };
+    #[cfg(feature = "wasm")]
+    let library = super::library::Library::open(node, &plan, &path, replica.clone()).await?;
     witness::publish(&mut observation, &plan, replica.clone()).map_err(invalid)?;
     let stop = node.service_token();
     let (complete, done) = watch::channel(());
@@ -297,7 +313,14 @@ async fn start(
         done,
         replica: replica.clone(),
     };
-    let mut service = leader::Controller::new(node.clone(), plan, replica.clone(), routes);
+    let mut service = leader::Controller::new(
+        node.clone(),
+        plan,
+        replica.clone(),
+        routes,
+        #[cfg(feature = "wasm")]
+        library,
+    );
     node.start_service(async move {
         if AssertUnwindSafe(service.run(rx, stop))
             .catch_unwind()

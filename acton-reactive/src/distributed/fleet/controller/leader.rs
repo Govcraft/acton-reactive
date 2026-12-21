@@ -1,5 +1,7 @@
 //! The primary orders one transition at a time. Every admission and
 //! completion is independently voted. A failed call is never resubmitted.
+#[cfg(feature = "wasm")]
+use super::super::library::{self, Library, Package};
 use super::super::{
     super::export::Response,
     bytes,
@@ -25,6 +27,8 @@ pub(super) struct Controller {
     plan: Arc<Plan>,
     replica: ReplicaHandle<Directory>,
     routes: Routes,
+    #[cfg(feature = "wasm")]
+    library: Option<Library>,
     view: Option<u64>,
     active: Option<Owner>,
     candidates: Vec<PeerId>,
@@ -37,6 +41,7 @@ impl Controller {
         plan: Arc<Plan>,
         replica: ReplicaHandle<Directory>,
         routes: Routes,
+        #[cfg(feature = "wasm")] library: Option<Library>,
     ) -> Self {
         let mut candidates = plan.contract.workers.iter().copied().collect::<Vec<_>>();
         let label = plan.contract.address.canonical();
@@ -46,6 +51,8 @@ impl Controller {
             plan,
             replica,
             routes,
+            #[cfg(feature = "wasm")]
+            library,
             view: None,
             active: None,
             candidates,
@@ -176,6 +183,12 @@ impl Controller {
     }
 
     async fn refresh(&mut self) -> Result<(), DeliveryError> {
+        #[cfg(feature = "wasm")]
+        if let Some(cache) = &self.library {
+            if let Err(reason) = cache.repair(&self.node, &self.plan).await {
+                tracing::trace!(%reason,"awaiting module repair");
+            }
+        }
         let status = self.replica.status();
         if status.role != ReplicaRole::Primary
             || !Check::connected(&self.node, &self.plan, status.view).await
@@ -193,7 +206,7 @@ impl Controller {
     }
 
     async fn reconcile(&mut self, point: &Point) -> Result<(), DeliveryError> {
-        if point.state.paused {
+        if point.state.paused || (self.plan.contract.portable && point.state.code.is_none()) {
             self.unpublish().await;
             return Ok(());
         }
@@ -312,6 +325,32 @@ impl Controller {
         result
     }
 
+    #[cfg(feature = "wasm")]
+    async fn deploy(&mut self, point: &Point, package: Package) -> Result<(), DeliveryError> {
+        if self.library.is_none() {
+            return Err(DeliveryError::Denied);
+        }
+        // Complete validation on a blocking worker before changing the journal.
+        let hash = package.compile().await?.digest();
+        let staged = self.commit(point, Order::Stage(hash)).await?;
+        library::distribute(
+            &self.node,
+            &self.plan,
+            staged.status.view,
+            staged.status.committed,
+            package,
+        )
+        .await?;
+        let installed = self.commit(&staged, Order::Install(hash)).await?;
+        self.unpublish().await;
+        self.retry.clear();
+        // Deployment has committed even if a worker is still joining.
+        if let Err(reason) = self.reconcile(&installed).await {
+            tracing::debug!(%reason,"module installed, waiting for a worker");
+        }
+        Ok(())
+    }
+
     async fn manage(
         &mut self,
         view: u64,
@@ -327,8 +366,11 @@ impl Controller {
         let point = self.point()?;
         match command {
             Manage::Inspect => {}
+            #[cfg(feature = "wasm")]
+            Manage::Deploy(package) => self.deploy(&point, package).await?,
             Manage::Relocate(worker) => {
-                if point.state.paused {
+                if point.state.paused || (self.plan.contract.portable && point.state.code.is_none())
+                {
                     return Err(DeliveryError::Unavailable);
                 }
                 let (token, _) = self.probe(worker, None).await?;
@@ -357,7 +399,16 @@ impl Controller {
         } else {
             Phase::Waiting
         };
+        #[cfg(feature = "wasm")]
+        let phase =
+            if phase == Phase::Waiting && self.plan.contract.portable && point.state.code.is_none()
+            {
+                Phase::AwaitingModule
+            } else {
+                phase
+            };
         Ok(PlacementStatus {
+            module: point.state.code,
             primary: self.node.id(),
             view,
             worker,

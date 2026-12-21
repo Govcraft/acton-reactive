@@ -10,6 +10,8 @@ mod contract;
 mod controller;
 #[cfg(feature = "wasm")]
 mod guest;
+#[cfg(feature = "wasm")]
+mod library;
 mod protocol;
 mod state;
 mod witness;

@@ -32,13 +32,14 @@ fn check<T: DeserializeOwned>(payload: Value) -> Result<(), DeliveryError> {
 
 /// A versioned contract for one stable actor.
 ///
-/// Share it across workers,
-/// controllers and administrators. Sign in each node with its own identity.
+/// Share it across workers, controllers and administrators. Sign in each
+/// node with its own identity.
 /// Changing an operation, eligible peer, grant or label defines a new group.
 #[derive(Clone)]
 pub struct Placement {
     pub(super) address: AgentUri,
     label: String,
+    pub(super) portable: bool,
     pub(super) voters: Vec<PeerId>,
     pub(super) workers: BTreeSet<PeerId>,
     pub(super) callers: BTreeSet<PeerId>,
@@ -59,6 +60,7 @@ impl Placement {
         Self {
             address,
             label: label.into(),
+            portable: false,
             voters,
             workers: BTreeSet::new(),
             callers: BTreeSet::new(),
@@ -66,6 +68,15 @@ impl Placement {
             routes: BTreeMap::new(),
             snapshot: None,
         }
+    }
+
+    /// Have eligible workers load a WebAssembly module supplied by an
+    /// administrator. The guest returns a checkpoint with each reply.
+    #[cfg(feature = "wasm")]
+    #[must_use]
+    pub const fn wasm(mut self) -> Self {
+        self.portable = true;
+        self
     }
 
     /// Allow a node to host an instance. It also needs to offer a factory.
@@ -186,10 +197,19 @@ impl Placement {
                 "placement needs a versioned label, workers, callers and operations",
             ));
         }
+        if self.portable && (self.admins.is_empty() || self.snapshot.is_some()) {
+            return Err(invalid(
+                "Wasm requires an administrator and uses its own checkpoint",
+            ));
+        }
         let ops = self.routes.keys().collect::<Vec<_>>();
         let scope = digest(
             &bytes(&(
-                "acton.placement.v1",
+                if self.portable {
+                    "acton.wasm.v1"
+                } else {
+                    "acton.placement.v1"
+                },
                 self.address.canonical(),
                 &self.label,
                 &self.voters,
@@ -208,6 +228,8 @@ impl Placement {
             offer: path("offer")?,
             admin: path("management")?,
             witness: path("witness")?,
+            #[cfg(feature = "wasm")]
+            library: path("modules")?,
         }))
     }
 }
@@ -218,6 +240,8 @@ pub(super) struct Plan {
     pub offer: AgentUri,
     pub admin: AgentUri,
     pub witness: AgentUri,
+    #[cfg(feature = "wasm")]
+    pub library: AgentUri,
 }
 
 /// Identity and last committed checkpoint for a fresh actor instance.
@@ -229,6 +253,8 @@ pub struct Activation {
     /// Increasing assignment number. Use this to fence external resources.
     pub epoch: u64,
     pub(super) snapshot: Option<Value>,
+    #[cfg(feature = "wasm")]
+    pub(super) code: Option<[u8; 32]>,
 }
 
 impl Activation {

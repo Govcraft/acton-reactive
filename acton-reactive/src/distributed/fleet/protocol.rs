@@ -23,6 +23,9 @@ pub(super) use wire;
 /// The state of a logical actor on the current primary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
+    /// An administrator must deploy a module before the first assignment.
+    #[cfg(feature = "wasm")]
+    AwaitingModule,
     /// Enabled, awaiting a working host.
     Waiting,
     /// The primary has verified a live worker for this assignment.
@@ -44,11 +47,16 @@ pub struct PlacementStatus {
     pub worker: Option<PeerId>,
     /// Whether the public address can accept calls.
     pub phase: Phase,
+    /// Digest of the installed Wasm module, when this is a portable actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) enum Manage {
     Inspect,
+    #[cfg(feature = "wasm")]
+    Deploy(super::library::Package),
     Relocate(PeerId),
     Stop,
     Start,
@@ -62,6 +70,8 @@ pub(super) struct Owner {
     pub epoch: u64,
     pub view: u64,
     pub primary: PeerId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

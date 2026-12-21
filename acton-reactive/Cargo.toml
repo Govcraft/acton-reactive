@@ -33,6 +33,7 @@ futures-rustls = { version = "0.26.0", default-features = false, features = ["aw
 acton-consensus = { version = "11.0.0", path = "../acton-consensus", optional = true }
 socket2 = { version = "0.6.7", optional = true }
 wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "deterministic", "prefer-btree-collections", "portable-dispatch"], optional = true }
+base64 = { version = "0.23.1", optional = true }
 
 [dev-dependencies]
 crossterm.workspace = true
@@ -89,7 +90,7 @@ fleet = ["ordered"]
 ## Mergeable actors that can commit locally while disconnected.
 crdt = ["distributed"]
 ## Sandboxed, deployable Wasm actors on fleet workers.
-wasm = ["fleet", "dep:wasmi"]
+wasm = ["fleet", "dep:wasmi", "dep:base64"]
 
 [dependencies.parking_lot]
 workspace = true

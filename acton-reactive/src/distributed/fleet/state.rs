@@ -17,6 +17,11 @@ pub(super) struct Directory {
     pub pending: Option<[u8; 32]>,
     pub paused: bool,
     pub image: Image,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<[u8; 32]>,
+    #[cfg(feature = "wasm")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,6 +32,10 @@ pub(super) enum Order {
         primary: PeerId,
     },
     Pause(bool),
+    #[cfg(feature = "wasm")]
+    Stage([u8; 32]),
+    #[cfg(feature = "wasm")]
+    Install([u8; 32]),
     Admit {
         epoch: u64,
         hash: [u8; 32],
@@ -59,7 +68,17 @@ impl DurableActor for Directory {
                     primary,
                     epoch: self.epoch,
                     view: input.seed,
+                    code: self.code,
                 });
+            }
+            #[cfg(feature = "wasm")]
+            Order::Stage(hash) if self.pending.is_none() => {
+                self.staged = Some(hash);
+            }
+            #[cfg(feature = "wasm")]
+            Order::Install(hash) if self.staged == Some(hash) && self.pending.is_none() => {
+                self.code = self.staged.take();
+                self.owner = None;
             }
             Order::Pause(paused) => {
                 self.paused = paused;
