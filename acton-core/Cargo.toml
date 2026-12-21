@@ -9,6 +9,9 @@ description = "Typed actors, bounded mailboxes and request/reply for embedded an
 keywords = ["actor", "async", "no-std", "embedded", "mailbox"]
 categories = ["asynchronous", "embedded", "no-std"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 acton-executor = { version = "11.0.0", path = "../acton-executor" }
 acton-macro = { version = "11.0.0", path = "../acton-macro" }

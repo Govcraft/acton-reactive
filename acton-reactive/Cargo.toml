@@ -5,7 +5,14 @@ edition.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-description = "Acton Reactive is the main crate of the Acton framework, designed for building reactive, event-driven, and asynchronous systems. It provides intuitive abstractions to make working with distributed actors seamless and efficient."
+description = "Rust actors with a standalone scheduler, supervision, typed remote messaging and replicated state."
+keywords = ["actor", "async", "supervision", "distributed", "messaging"]
+categories = ["asynchronous", "concurrency", "network-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+# The IPC feature requires a Unix target.
+targets = []
 
 [dependencies]
 dashmap.workspace = true

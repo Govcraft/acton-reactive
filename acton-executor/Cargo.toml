@@ -9,6 +9,9 @@ description = "Standalone future scheduling and actor execution with a heap-free
 keywords = ["actor", "async", "no-std", "embedded", "executor"]
 categories = ["asynchronous", "embedded", "no-std::no-alloc"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 cocorico = { version = "0.1.0", default-features = false }
 event-listener = { version = "5.4.2", optional = true }

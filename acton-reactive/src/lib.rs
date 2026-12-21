@@ -63,7 +63,7 @@ compile_error!(
      `default-features = false` or a `[target.'cfg(unix)'.dependencies]` entry."
 );
 
-/// Internal utilities and structures used throughout the Acton framework.
+/// Acton's hosted scheduler, task handles, clocks and channels.
 pub use acton_executor::runtime;
 
 pub(crate) mod common;
