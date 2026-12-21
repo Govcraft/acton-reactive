@@ -63,6 +63,7 @@ dependencies = [
 name = "acton-reactive"
 version = "10.1.0"
 dependencies = [
+ "acton-core",
  "acton-ern",
  "acton-executor",
  "acton-macro",

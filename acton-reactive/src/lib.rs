@@ -75,6 +75,12 @@ pub(crate) mod message;
 /// Defines core traits used throughout the Acton framework.
 pub(crate) mod traits;
 
+/// Portable, typed actors with bounded mailboxes. Enable the `portable`
+/// feature and import `acton_reactive::portable::prelude` in portable modules.
+/// The existing managed actor prelude is unchanged.
+#[cfg(feature = "portable")]
+pub use acton_core as portable;
+
 /// IPC (Inter-Process Communication) module for external process integration.
 ///
 /// This module provides Unix Domain Socket communication infrastructure for
