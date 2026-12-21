@@ -1,0 +1,21 @@
+[package]
+name = "acton-tokio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Tokio channels and I/O drivers for Acton actors and futures."
+keywords = ["actor", "async", "tokio", "executor", "mailbox"]
+categories = ["asynchronous", "concurrency"]
+
+[dependencies]
+acton-executor = { version = "11.0.0", path = "../acton-executor", default-features = false, features = ["std"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "sync"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+acton-core = { version = "11.0.0", path = "../acton-core", default-features = false }
+tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "macros", "net", "time"] }
