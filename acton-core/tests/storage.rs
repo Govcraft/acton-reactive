@@ -213,3 +213,297 @@ fn a_queue_cannot_resume_a_checkpoint_or_another_delivery_stream() {
         Err(Error::WrongFormat)
     ));
 }
+
+// A driver can make a change durable before reporting success, lose the
+// current batch on a failed barrier, or stop partway through an erase/program.
+const BANK_BYTES: usize = 160;
+type Banks = [[u8; BANK_BYTES]; 2];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PowerLoss;
+
+#[derive(Debug, Clone, Copy)]
+enum Cut {
+    Prefix(usize),
+    Suffix(usize),
+    LoseBatch,
+}
+
+struct TestFlash {
+    banks: Banks,
+    synced: Banks,
+    operations: Vec<usize>,
+    fault: Option<(usize, Cut)>,
+}
+
+impl TestFlash {
+    const fn boot(banks: &Banks) -> Self {
+        Self {
+            banks: *banks,
+            synced: *banks,
+            operations: Vec::new(),
+            fault: None,
+        }
+    }
+
+    fn step(&mut self, bits: usize) -> Result<(), Cut> {
+        let index = self.operations.len();
+        self.operations.push(bits);
+        if let Some((target, cut)) = self.fault {
+            if target == index {
+                if matches!(cut, Cut::LoseBatch) {
+                    self.banks = self.synced;
+                }
+                return Err(cut);
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, bank: Bank, offset: usize, data: &[u8]) -> Result<(), PowerLoss> {
+        let bits = data.len() * 8;
+        let result = self.step(bits);
+        let target = &mut self.banks[bank.index()][offset..offset + data.len()];
+        let torn = match result {
+            Ok(()) => {
+                target.copy_from_slice(data);
+                return Ok(());
+            }
+            Err(Cut::LoseBatch) => return Err(PowerLoss),
+            Err(Cut::Prefix(n)) => 0..n,
+            Err(Cut::Suffix(n)) => (bits - n)..bits,
+        };
+        for bit in torn {
+            let byte = &mut target[bit / 8];
+            *byte ^= (*byte ^ data[bit / 8]) & (1 << (bit % 8));
+        }
+        Err(PowerLoss)
+    }
+}
+
+impl Flash for TestFlash {
+    type Error = PowerLoss;
+
+    fn bank_size(&self) -> usize {
+        BANK_BYTES
+    }
+
+    fn read(&mut self, bank: Bank, offset: usize, out: &mut [u8]) -> Result<(), Self::Error> {
+        self.step(0).map_err(|_| PowerLoss)?;
+        assert!(offset.is_multiple_of(WORD_SIZE));
+        assert_eq!(out.len(), WORD_SIZE);
+        out.copy_from_slice(&self.banks[bank.index()][offset..offset + WORD_SIZE]);
+        Ok(())
+    }
+
+    fn erase(&mut self, bank: Bank) -> Result<(), Self::Error> {
+        self.write(bank, 0, &[0xff; BANK_BYTES])
+    }
+
+    fn program(&mut self, bank: Bank, offset: usize, data: &[u8]) -> Result<(), Self::Error> {
+        assert!(offset.is_multiple_of(WORD_SIZE));
+        assert_eq!(data.len(), WORD_SIZE);
+        assert_eq!(
+            self.banks[bank.index()][offset..offset + WORD_SIZE],
+            [0xff; WORD_SIZE]
+        );
+        self.write(bank, offset, data)
+    }
+
+    fn sync(&mut self) -> Result<(), Self::Error> {
+        self.step(0).map_err(|_| PowerLoss)?;
+        self.synced = self.banks;
+        Ok(())
+    }
+}
+
+// Measure the successful operation trace. Repeat it with a power failure
+// at every driver call, including every possible cut bit in either direction.
+fn interrupt_every_step(
+    banks: &Banks,
+    run: impl Fn(&mut TestFlash) -> Result<(), Error<PowerLoss>>,
+    recover: impl Fn(&mut TestFlash),
+) -> Banks {
+    let mut baseline = TestFlash::boot(banks);
+    run(&mut baseline).unwrap();
+    assert_eq!(baseline.banks, baseline.synced);
+    assert_ne!(baseline.operations.len(), 0);
+    for (step, bits) in baseline.operations.into_iter().enumerate() {
+        let cuts = (0..=bits).flat_map(|n| [Cut::Prefix(n), Cut::Suffix(n)]);
+        for cut in cuts.chain([Cut::LoseBatch]) {
+            let mut flash = TestFlash::boot(banks);
+            flash.fault = Some((step, cut));
+            assert_eq!(
+                run(&mut flash),
+                Err(Error::Flash(PowerLoss)),
+                "step {step} {cut:?}"
+            );
+            recover(&mut TestFlash::boot(&flash.banks));
+        }
+    }
+    baseline.banks
+}
+
+const EMPTY: Banks = [[0xff; BANK_BYTES]; 2];
+type State<'a> = Journal<&'a mut TestFlash, 32>;
+
+#[test]
+fn interrupted_provisioning_never_exposes_an_uncommitted_value() {
+    interrupt_every_step(
+        &EMPTY,
+        |flash| State::create(flash, SCOPE, b"initial").map(drop),
+        |flash| match State::resume(flash, SCOPE) {
+            Ok(state) => assert_eq!(state.load().unwrap(), b"initial"),
+            Err(Error::Uninitialized) => assert_eq!(flash.banks, EMPTY),
+            Err(Error::Corrupt) => {
+                assert_ne!(flash.banks, EMPTY);
+                assert!(matches!(
+                    State::create(flash, SCOPE, b"replacement"),
+                    Err(Error::Occupied)
+                ));
+            }
+            Err(error) => panic!("unexpected error {error:?}"),
+        },
+    );
+}
+
+#[test]
+fn interrupted_checkpoint_returns_one_complete_state_and_allows_progress() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut state = State::create(&mut flash, SCOPE, b"first").unwrap();
+    state.store(b"second").unwrap();
+    interrupt_every_step(
+        &flash.banks,
+        |flash| {
+            let mut state = State::resume(flash, SCOPE)?;
+            let result = state.store(&[22; 31]);
+            if result.is_err() {
+                assert_eq!(state.load(), Err(Error::Poisoned));
+                assert_eq!(state.store(b"more"), Err(Error::Poisoned));
+            }
+            result
+        },
+        |flash| {
+            let mut state = State::resume(flash, SCOPE).unwrap();
+            let bytes = state.load().unwrap();
+            assert!(bytes == b"second" || bytes == [22; 31]);
+            state.store(b"next").unwrap();
+            let state = State::resume(flash, SCOPE).unwrap();
+            assert_eq!(state.load().unwrap(), b"next");
+        },
+    );
+}
+
+type TestQueue<'a> = Outbox<&'a mut TestFlash, 2, 24>;
+
+fn same_queue(actual: &TestQueue<'_>, expected: &TestQueue<'_>) -> bool {
+    actual.status() == expected.status() && actual.front() == expected.front()
+}
+
+fn interrupt_queue_change(
+    banks: &Banks,
+    apply: impl Fn(&mut TestQueue<'_>) -> Result<(), Error<PowerLoss>>,
+) -> Banks {
+    let mut original = TestFlash::boot(banks);
+    let before = TestQueue::resume(&mut original, SCOPE).unwrap();
+    let mut updated = TestFlash::boot(banks);
+    let mut after = TestQueue::resume(&mut updated, SCOPE).unwrap();
+    apply(&mut after).unwrap();
+    interrupt_every_step(
+        banks,
+        |flash| {
+            let mut queue = TestQueue::resume(flash, SCOPE)?;
+            let result = apply(&mut queue);
+            if result.is_err() {
+                assert_eq!(queue.front(), Err(Error::Poisoned));
+                assert_eq!(queue.status(), Err(Error::Poisoned));
+                assert_eq!(queue.enqueue(b"more"), Err(Error::Poisoned));
+            }
+            result
+        },
+        |flash| {
+            let mut queue = TestQueue::resume(flash, SCOPE).unwrap();
+            assert!(same_queue(&queue, &before) || same_queue(&queue, &after));
+            apply(&mut queue).unwrap();
+            assert!(same_queue(&queue, &after));
+            let mut queue = TestQueue::resume(flash, SCOPE).unwrap();
+            assert!(same_queue(&queue, &after));
+            // Check the tail even when the first entry is still pending.
+            queue.enqueue_at(2, &[22; 24]).unwrap();
+        },
+    )
+}
+
+#[test]
+fn interrupted_enqueue_response_and_consumption_retry_without_gaps_or_duplicates() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut queue = TestQueue::create(&mut flash, SCOPE).unwrap();
+    queue.enqueue(&[11; 24]).unwrap();
+    let banks = interrupt_queue_change(&flash.banks, |queue| queue.enqueue_at(2, &[22; 24]));
+    let banks = interrupt_queue_change(&banks, |queue| queue.record_reply(1, &[33; 24]));
+    let banks = interrupt_queue_change(&banks, |queue| queue.acknowledge(1));
+    let mut flash = TestFlash::boot(&banks);
+    let mut queue = TestQueue::resume(&mut flash, SCOPE).unwrap();
+    assert_eq!(queue.front().unwrap().unwrap().sequence, 2);
+    assert_eq!(queue.enqueue(b"third"), Ok(3));
+}
+
+#[test]
+fn interrupted_recovery_always_preserves_the_newer_commit() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut state = State::create(&mut flash, SCOPE, b"before").unwrap();
+    state.store(b"after").unwrap();
+    // Model a reset just after the commit barrier and before retirement.
+    flash.banks[Bank::A.index()][WORD_SIZE..2 * WORD_SIZE].fill(0xff);
+    interrupt_every_step(
+        &flash.banks,
+        |flash| State::resume(flash, SCOPE).map(drop),
+        |flash| {
+            let mut state = State::resume(flash, SCOPE).unwrap();
+            assert_eq!(state.load().unwrap(), b"after");
+            state.store(b"next").unwrap();
+            assert_eq!(
+                State::resume(flash, SCOPE).unwrap().load().unwrap(),
+                b"next"
+            );
+        },
+    );
+}
+
+#[test]
+fn damaged_latest_queue_does_not_fall_back_to_retired_state() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut queue = TestQueue::create(&mut flash, SCOPE).unwrap();
+    queue.enqueue(&[11; 24]).unwrap();
+    queue.enqueue(&[22; 24]).unwrap();
+    queue.record_reply(1, &[33; 24]).unwrap();
+    // This full image uses every byte of bank B, including the retirement word.
+    for bit in 0..BANK_BYTES * 8 {
+        let mut damaged = TestFlash::boot(&flash.banks);
+        damaged.banks[Bank::B.index()][bit / 8] ^= 1 << (bit % 8);
+        assert!(TestQueue::resume(&mut damaged, SCOPE).is_err(), "bit {bit}");
+    }
+    // Damage confined to the retired payload does not affect the committed data.
+    flash.banks[Bank::A.index()][4 * WORD_SIZE] ^= 1;
+    let queue = TestQueue::resume(&mut flash, SCOPE).unwrap();
+    assert_eq!(
+        queue.front().unwrap().unwrap().reply,
+        Some([33; 24].as_slice())
+    );
+}
+
+#[test]
+fn inconsistent_generation_pairs_cannot_choose_a_winner() {
+    let mut flash = TestFlash::boot(&EMPTY);
+    let mut state = State::create(&mut flash, SCOPE, b"first").unwrap();
+    state.store(b"next").unwrap();
+    for invalid in [1_u64, 3, 4, u64::MAX - 1] {
+        let marker = &mut flash.banks[Bank::B.index()][..WORD_SIZE];
+        marker[..8].copy_from_slice(&invalid.to_le_bytes());
+        marker[8..].copy_from_slice(&(!invalid).to_le_bytes());
+        assert!(matches!(
+            State::resume(&mut flash, SCOPE),
+            Err(Error::Ambiguous)
+        ));
+    }
+}

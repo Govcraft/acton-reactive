@@ -302,3 +302,60 @@ fn read_value<const MAX: usize, F: Flash>(
     input.take(&mut data)?;
     Ok(data)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Outbox, Queue, Scope, Vec};
+    use crate::storage::{image::save, RamFlash};
+
+    type TestOutbox = Outbox<RamFlash<160>, 2, 24>;
+    const SCOPE: Scope = Scope::new([19; 16]);
+
+    fn seeded(through: u64, generation: u64) -> TestOutbox {
+        let queue = Queue::<2, 24> {
+            through,
+            commands: Vec::new(),
+            reply: None,
+        };
+        let mut flash = RamFlash::new();
+        save(&mut flash, SCOPE, generation, &queue).unwrap();
+        TestOutbox::resume(flash, SCOPE).unwrap()
+    }
+
+    #[test]
+    fn sequence_never_wraps_or_becomes_reusable() {
+        let mut queue = seeded(u64::MAX - 1, 1);
+        assert_eq!(queue.enqueue(b"last"), Ok(u64::MAX));
+        assert_eq!(queue.enqueue(b"overflow"), Err(Error::Exhausted));
+        let mut queue = TestOutbox::resume(queue.into_flash(), SCOPE).unwrap();
+        assert_eq!(queue.front().unwrap().unwrap().sequence, u64::MAX);
+        queue.record_reply(u64::MAX, b"saved").unwrap();
+        queue.acknowledge(u64::MAX).unwrap();
+        let mut queue = TestOutbox::resume(queue.into_flash(), SCOPE).unwrap();
+        assert_eq!(queue.front(), Ok(None));
+        assert_eq!(queue.status().unwrap().acknowledged, u64::MAX);
+        assert_eq!(queue.enqueue(b"overflow"), Err(Error::Exhausted));
+    }
+
+    #[test]
+    fn enqueue_reserves_writes_for_every_reply_and_acknowledgement() {
+        let mut queue = seeded(0, u64::MAX - 3);
+        assert_eq!(queue.enqueue(b"one"), Ok(1));
+        assert_eq!(queue.enqueue(b"two"), Err(Error::Exhausted));
+        queue.record_reply(1, b"done").unwrap();
+        queue.acknowledge(1).unwrap();
+        let mut queue = TestOutbox::resume(queue.into_flash(), SCOPE).unwrap();
+        assert_eq!(queue.enqueue(b"two"), Err(Error::Exhausted));
+        assert_eq!(queue.status().unwrap().acknowledged, 1);
+
+        let mut queue = seeded(0, u64::MAX - 6);
+        assert_eq!(queue.enqueue(b"one"), Ok(1));
+        queue.record_reply(1, b"done").unwrap();
+        assert_eq!(queue.enqueue(b"two"), Ok(2));
+        queue.acknowledge(1).unwrap();
+        queue.record_reply(2, b"done").unwrap();
+        queue.acknowledge(2).unwrap();
+        let queue = TestOutbox::resume(queue.into_flash(), SCOPE).unwrap();
+        assert_eq!(queue.status().unwrap().acknowledged, 2);
+    }
+}

@@ -59,7 +59,9 @@ impl<F: Flash, T: Image> Store<F, T> {
         // both copies live. Finish that commit before exposing its state.
         if let Some(previous) = previous {
             if word(&mut flash, previous, RETIRED)? == BLANK {
-                retire(&mut flash, previous)?;
+                // An interrupted erase or program can leave a word looking
+                // blank. Avoid a second program on the same flash cells.
+                erase(&mut flash, previous)?;
             }
         }
         Ok(Self {
@@ -162,6 +164,11 @@ fn latest<F: Flash>(flash: &mut F) -> Result<(Bank, u64, Option<Bank>), Error<F:
     Ok(state)
 }
 
+fn erase<F: Flash>(flash: &mut F, bank: Bank) -> Result<(), Error<F::Error>> {
+    flash.erase(bank).map_err(Error::Flash)?;
+    flash.sync().map_err(Error::Flash)
+}
+
 fn retire<F: Flash>(flash: &mut F, bank: Bank) -> Result<(), Error<F::Error>> {
     flash
         .program(bank, RETIRED, &[0; WORD_SIZE])
@@ -169,7 +176,7 @@ fn retire<F: Flash>(flash: &mut F, bank: Bank) -> Result<(), Error<F::Error>> {
     flash.sync().map_err(Error::Flash)
 }
 
-fn save<F: Flash, T: Image>(
+pub(super) fn save<F: Flash, T: Image>(
     flash: &mut F,
     scope: Scope,
     generation: u64,
@@ -180,10 +187,9 @@ fn save<F: Flash, T: Image>(
     } else {
         (Bank::B, Bank::A)
     };
-    if generation > 1 {
-        flash.erase(bank).map_err(Error::Flash)?;
-        flash.sync().map_err(Error::Flash)?;
-    }
+    // Even during first provisioning, a failed prior attempt may have
+    // left an apparently blank word that is unsafe to program again.
+    erase(flash, bank)?;
     let mut output = Writer {
         flash,
         bank,
@@ -359,7 +365,24 @@ impl Checksum {
 
 #[cfg(test)]
 mod tests {
-    use super::Checksum;
+    use heapless::Vec;
+
+    use super::{save, Checksum};
+    use crate::storage::{Error, Journal, RamFlash, Scope};
+
+    #[test]
+    fn generation_never_wraps_or_discards_the_last_checkpoint() {
+        let mut flash = RamFlash::<80>::new();
+        let scope = Scope::new([17; 16]);
+        let value = Vec::<u8, 16>::from_slice(b"before").unwrap();
+        save(&mut flash, scope, u64::MAX - 1, &value).unwrap();
+        let mut state = Journal::<_, 16>::resume(&mut flash, scope).unwrap();
+        state.store(b"last").unwrap();
+        assert_eq!(state.store(b"lost"), Err(Error::Exhausted));
+        assert_eq!(state.load().unwrap(), b"last");
+        let state = Journal::<_, 16>::resume(&mut flash, scope).unwrap();
+        assert_eq!(state.load().unwrap(), b"last");
+    }
 
     #[test]
     fn crc32c_check_value() {
