@@ -52,7 +52,7 @@ varying vec4 seen;
 void main() {
   seen = look;
   float nova = look.w;
-  float size = nova >= 0.0 ? unit * look.z : nova < -1.5 ? max(5.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
+  float size = nova >= 0.0 ? unit * look.z : nova < -1.5 ? max(nova < -3.5 ? 9.0 : 5.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
   vec2 clip = at / view * 2.0 - 1.0;
   bool hidden = look.x < 0.0 || (look.w < -3.5) != (holes > 0.5);
   gl_Position = hidden ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -294,7 +294,7 @@ function blank() {
     feast: floats(),
     // The star it has become part of.
     into: new Int32Array(MOST).fill(-1),
-    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), heat: floats(), warmth: floats(), mass: floats() },
+    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), heat: floats(), warmth: floats(), mass: floats() },
     drawn: { heat: floats(), warmth: floats(), mass: floats() },
     // Where and when stars exploded, the newest over the oldest.
     blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, hydrogen: 0, helium: 0 })),
@@ -448,8 +448,8 @@ async function open() {
   /** Takes in everything the actors reported since the last call. */
   function listen(now) {
     const words = field.sightings();
-    for (let index = 0; index + 3 < words.length; index += 4) {
-      const [first, b, c, d] = [words[index], words[index + 1], words[index + 2], words[index + 3]];
+    for (let index = 0; index + 4 < words.length; index += 5) {
+      const [first, b, c, d, e] = words.subarray(index, index + 5);
       const kind = first >>> 28;
       const who = first & 0xffffff;
       if (kind === 10) {
@@ -483,11 +483,19 @@ async function open() {
         s.told.y[who] = (b >>> 16) / 65535;
         s.told.vx[who] = (((c & 0xffff) / 65535) * 2 - 1) * 0.25;
         s.told.vy[who] = (((c >>> 16) / 65535) * 2 - 1) * 0.25;
+        s.told.ax[who] = (((e & 0xffff) / 65535) * 2 - 1) * 0.5;
+        s.told.ay[who] = (((e >>> 16) / 65535) * 2 - 1) * 0.5;
         s.seenAt[who] = now;
         s.told.heat[who] = (d & 255) / 255;
         s.told.warmth[who] = ((d >>> 8) & 255) / 255;
         s.told.mass[who] = (((d >>> 16) & 255) / 255) ** 2 * 100;
         s.kind[who] = d >>> 24;
+        if (s.kind[who] === HOLE) {
+          // It gives off no light, and tells its mass more exactly.
+          s.told.heat[who] = 0;
+          s.told.warmth[who] = 0;
+          s.told.mass[who] = (d & 0xffff) / 16;
+        }
         if (!s.alive[who]) {
           // It starts dark where it is.
           s.alive[who] = 1;
@@ -687,6 +695,7 @@ async function open() {
 
     const ease = 1 - Math.exp(-passed * 7);
     const glide = 1 - Math.exp(-passed * 8);
+    const swell = 1 - Math.exp(-passed * 1.2);
     const drained = Math.exp((-passed * 1000) / FEAST_MS);
     const across = width / wide;
     for (let star = 0; star < MOST; star += 1) {
@@ -699,10 +708,14 @@ async function open() {
       }
       if (s.alive[star]) {
         // Where it said it was, plus how far its velocity has taken it
-        // since. What is left of the last error is made up for gently.
-        const since = Math.min(2, (now - s.seenAt[star]) / 1000);
-        const [vx, vy] = [s.told.vx[star] * across, s.told.vy[star] * height];
-        const [x, y] = [s.told.x[star] * across + vx * since, s.told.y[star] * height + vy * since];
+        // since, along the curve that the pull on it bends that into. What
+        // is left of the last error is made up for gently.
+        const since = (now - s.seenAt[star]) / 1000;
+        const bent = Math.min(1, since);
+        const vx = (s.told.vx[star] + s.told.ax[star] * bent) * across;
+        const vy = (s.told.vy[star] + s.told.ay[star] * bent) * height;
+        const x = s.told.x[star] * across + vx * since - (s.told.ax[star] * bent * bent * across) / 2;
+        const y = s.told.y[star] * height + vy * since - (s.told.ay[star] * bent * bent * height) / 2;
         if (s.placed[star]) {
           places[px] += vx * passed;
           places[py] += vy * passed;
@@ -719,7 +732,9 @@ async function open() {
         places[py] += (places[s.into[star] * 2 + 1] - places[py]) * glide * 2;
       }
       for (const part of ["heat", "warmth", "mass"]) {
-        s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * ease;
+        // A singularity swells for a while when it takes in another.
+        const pace = part === "mass" && s.kind[star] === HOLE ? swell : ease;
+        s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * pace;
       }
       s.feast[star] *= drained;
       const size = Math.sqrt(s.drawn.mass[star]);
@@ -727,8 +742,9 @@ async function open() {
       if (kind === HOLE) {
         // It gives off no light. Only what falls into it does.
         looks[look] = (fade * 1.8 * s.feast[star]) / (s.feast[star] + FEAST);
-        // The dark core is drawn as far as nothing gets away from it.
-        looks[look + 2] = (Field.horizon(s.drawn.mass[star]) / grain) * 11;
+        // Its dark core, a tenth of the whole across, is as wide as its
+        // Schwarzschild radius says.
+        looks[look + 2] = (Field.horizon(s.drawn.mass[star]) / grain) * 10;
       } else if (kind === NEUTRON) {
         // It turns, and its beam sweeps past.
         looks[look] = fade * (0.75 + 0.45 * Math.sin(now / 90 + star));

@@ -36,20 +36,20 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    captures, drift, force, gathered, huddle, shove, span, spirals, stride, swept, tears, Body,
-    Bulk, Care, Currents, Gathering, Point, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE,
-    NEARBY, QUORUM, THICK, THIN, TOUCH,
+    captures, fly, force, gathered, huddle, shove, span, spirals, stride, tears, Body, Bulk, Care,
+    Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE,
+    NEARBY, QUORUM, TOUCH,
 };
 use crate::stellar::{
     ending, level, overgrown, overloaded, remnant, steps, sweep, temperature, thirst, Kind, Laws,
-    EJECTED, FORGED, HAWKING, NURSERY, RAIN, SEED,
+    EJECTED, FORGED, HAWKING, HEAVY, NURSERY, RAIN, SEED,
 };
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use acton_reactive::runtime::time::Instant;
 use core::f64::consts::TAU;
 use core::ops::AddAssign;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
@@ -74,6 +74,8 @@ pub enum Sighting {
         at: Point,
         /// How fast it moves, in sky heights a second.
         speed: Point,
+        /// How much that changes in a second, by what pulls on it.
+        bend: Point,
         /// Its heat as a share of the limit.
         heat: f64,
         /// Its surface temperature, from 0 for the coolest to 1.
@@ -163,9 +165,9 @@ pub enum Sighting {
 }
 
 impl Sighting {
-    /// Four words for a page that draws a sky `wide` wide. The kind is in
+    /// Five words for a page that draws a sky `wide` wide. The kind is in
     /// the top four bits of the first, above what it is about.
-    pub fn packed(self, wide: f64) -> [u32; 4] {
+    pub fn packed(self, wide: f64) -> [u32; 5] {
         const WHO: u32 = 0x00ff_ffff;
         // The root of a mass is sent, up to that of this many suns, so
         // that both a light star and a heavy singularity can be told.
@@ -175,7 +177,7 @@ impl Sighting {
         };
         // From minus `most` to `most` in 65536 steps.
         let signed = |part: f64, most: f64| steps(f64::midpoint(part / most, 1.0) * 65535.0, 16);
-        match self {
+        let [first, second, third, fourth] = match self {
             Self::Seen {
                 star,
                 at,
@@ -184,13 +186,18 @@ impl Sighting {
                 warmth,
                 mass,
                 kind,
+                ..
             } => [
                 1 << 28 | star & WHO,
                 place(at),
                 signed(speed.0, 0.25) | signed(speed.1, 0.25) << 16,
-                level(heat)
-                    | level(warmth) << 8
-                    | level((mass / MOST).sqrt()) << 16
+                // A singularity gives off no light. How heavy it is shows in
+                // its size, however far beyond that of a star it grows.
+                if kind == Kind::Hole {
+                    steps(mass * 16.0, 16)
+                } else {
+                    level(heat) | level(warmth) << 8
+                } | level((mass / MOST).sqrt()) << 16
                     | kind.code() << 24,
             ],
             Self::Burst { star, matter, kind } => {
@@ -241,7 +248,13 @@ impl Sighting {
             ],
             Self::Dissolved(cluster) => [13 << 28 | cluster & WHO, 0, 0, 0],
             Self::Merged { star, into } => [14 << 28 | star & WHO, into, 0, 0],
-        }
+        };
+        let bent = if let Self::Seen { bend, .. } = self {
+            signed(bend.0, 0.5) | signed(bend.1, 0.5) << 16
+        } else {
+            0
+        };
+        [first, second, third, fourth, bent]
     }
 }
 
@@ -427,11 +440,13 @@ struct Star {
     moved_at: Option<Instant>,
     // When it last beat.
     beat_at: Option<Instant>,
-    // How much messages changed its speed since it last moved.
-    pulled: Point,
+    // Everything that pulls on it, as messages last said, and how much
+    // that changes its speed in a second.
+    pulls: Pulls,
+    bend: Point,
     wide: f64,
     // The bodies close by, as whoever keeps track of it last said.
-    near: Vec<Neighbour>,
+    near: Arc<[Neighbour]>,
     // The region that supervises it, and the sky, which is the last to
     // take what nobody else is there to take.
     region: Option<ActorHandle>,
@@ -480,6 +495,7 @@ impl Star {
             star: self.id,
             at: self.at,
             speed: self.speed,
+            bend: self.bend,
             heat: self.heat,
             warmth: self.warmth(),
             mass: self.weight(),
@@ -487,20 +503,21 @@ impl Star {
         }
     }
 
-    /// Moves on to where its velocity has taken it by `now`.
-    fn coast(&mut self, now: Instant) {
-        let since = self
-            .moved_at
-            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
-        self.moved_at = Some(now);
-        (self.at, self.speed) = drift(self.at, self.speed, since.as_secs_f64(), self.wide);
+    /// How many seconds ago it last moved. What it knows of the pulls on
+    /// it is as of then.
+    fn moved(&self, now: Instant) -> f64 {
+        self.moved_at
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
+            .as_secs_f64()
     }
 
-    /// Follows the pull of another body.
-    fn follow(&mut self, tug: Point) {
-        self.coast(Instant::now());
-        self.speed = (self.speed.0 + tug.0, self.speed.1 + tug.1);
-        self.pulled = (self.pulled.0 + tug.0, self.pulled.1 + tug.1);
+    /// Moves on to where its orbit has taken it by `now`.
+    fn coast(&mut self, now: Instant) {
+        let since = self.moved(now);
+        self.moved_at = Some(now);
+        let flight = fly(self.at, self.speed, &self.pulls, since, self.wide);
+        (self.at, self.speed, self.bend) = (flight.at, flight.speed, flight.bend);
+        self.pulls.pass(since);
     }
 
     /// Begins its life and says so.
@@ -560,10 +577,11 @@ impl Star {
         (collapses, gas)
     }
 
-    /// What it sends each body close by on a beat `seconds` long: its
-    /// pull, always, and from a star of a cluster its light and a share
-    /// of its wind, most of that to whoever pulls hardest.
-    fn shine(&mut self, seconds: f64, share: f64) -> Vec<(ActorHandle, Shine, Matter)> {
+    /// What it sends every body close by on a beat, and the wind for each.
+    ///
+    /// It always sends its pull. A star of a cluster also sends its light
+    /// and a share of its wind, most of that to whoever pulls hardest.
+    fn shine(&mut self, share: f64) -> (Shine, Vec<Matter>) {
         let lit = self.kind == Kind::Star && self.bound.is_some();
         let heat = if lit {
             self.laws.radiance(self.heat) * share
@@ -579,7 +597,6 @@ impl Star {
             at: self.at,
             mass: self.weight(),
         };
-        let me = Well::of(body, self.speed);
         let weights: Vec<f64> = self
             .near
             .iter()
@@ -593,18 +610,12 @@ impl Star {
         } else {
             Vec::new()
         };
-        self.near
-            .iter()
-            .enumerate()
-            .map(|(nth, other)| {
-                let shine = Shine {
-                    heat,
-                    tug: me.tug(other.at, seconds),
-                };
-                let wind = winds.get(nth).copied().unwrap_or_default();
-                (other.handle.clone(), shine, wind)
-            })
-            .collect()
+        let shine = Shine {
+            star: self.id,
+            heat,
+            pull: Well::of(body, self.speed),
+        };
+        (shine, winds)
     }
 }
 
@@ -624,8 +635,7 @@ impl AddAssign<Bulk> for Star {
 #[acton_message]
 struct Beat;
 
-/// A star tells its region its two vectors, what it is and how heavy, and
-/// how long it is since it last said so.
+/// A star tells its region its two vectors, what it is and how heavy.
 #[acton_message]
 #[derive(Copy)]
 struct Where {
@@ -636,15 +646,15 @@ struct Where {
     kind: Kind,
     // The matter it holds.
     mass: f64,
-    seconds: f64,
 }
 
-/// The answer: the pull of everything too far off to pull by itself,
-/// as a change to the star's velocity, and who is close by.
+/// The answer: everything that pulls on the star, except for the bodies
+/// it `names`, which say so themselves, and who is close by.
 #[acton_message]
 struct Around {
-    tug: Point,
-    near: Vec<Neighbour>,
+    pulls: Pulls,
+    names: Vec<u32>,
+    near: Arc<[Neighbour]>,
 }
 
 /// A region tells a star of its own to move to another: into a cluster
@@ -674,13 +684,14 @@ struct Enrol {
     bulk: Bulk,
 }
 
-/// What a body sends each body close by on its beat: its pull, as a
-/// change to the other's velocity, and its light.
+/// What a body sends each body close by on its beat: where it is, how
+/// heavy and how fast, which is how it pulls, and its light.
 #[acton_message]
 #[derive(Copy)]
 struct Shine {
+    star: u32,
     heat: f64,
-    tug: Point,
+    pull: Well,
 }
 
 /// Matter a star sheds onto a neighbour, or gas that falls onto a star.
@@ -1068,14 +1079,13 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             speed: model.speed,
             kind: model.kind,
             mass: model.matter.mass(),
-            seconds,
         };
-        let light = model.shine(seconds, share);
+        let (shine, winds) = model.shine(share);
+        let near = Arc::clone(&model.near);
         let (region, sky) = (model.region.clone(), model.sky.clone());
         // A fast star says where it is more often,
         // and so does one that something heavy pulls round.
-        let pulled = std::mem::take(&mut model.pulled);
-        let next = stride(usual, model.speed, strength(pulled) / seconds.max(1e-3));
+        let next = stride(usual, model.speed, strength(model.bend));
         if collapses {
             ignite(actor);
         }
@@ -1083,10 +1093,11 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         drop(me.send_after(Beat, next));
         Reply::pending(async move {
             let mut lost = gas;
-            for (other, shine, wind) in light {
-                tell(&other, shine).await;
+            for (nth, other) in near.iter().enumerate() {
+                tell(&other.handle, shine).await;
+                let wind = winds.get(nth).copied().unwrap_or_default();
                 if wind.mass() > 0.0 {
-                    carry(&other, Wind { matter: wind }, wind, &mut lost).await;
+                    carry(&other.handle, Wind { matter: wind }, wind, &mut lost).await;
                 }
             }
             if let Some(region) = &region {
@@ -1106,8 +1117,10 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let around = ctx.message();
         let model = &mut actor.model;
         if model.stage.lives() {
-            model.follow(around.tug);
-            model.near.clone_from(&around.near);
+            let mut news = around.pulls.clone();
+            news.pass(-model.moved(Instant::now()));
+            model.pulls.renew(news, &around.names);
+            model.near = Arc::clone(&around.near);
         }
         Reply::ready()
     });
@@ -1117,7 +1130,8 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let shine = *ctx.message();
         let model = &mut actor.model;
         if model.stage.lives() {
-            model.follow(shine.tug);
+            let since = model.moved(Instant::now());
+            model.pulls.hear(shine.star, shine.pull.later(-since));
             if shine.heat > 0.0 && matches!(model.kind, Kind::Star | Kind::Dwarf) {
                 model.warm(shine.heat, Instant::now());
                 kindle(actor);
@@ -1540,8 +1554,12 @@ async fn joined(meeting: Option<(ActorHandle, Fuse)>) {
 struct Charted {
     speed: Point,
     kind: Kind,
-    // The bodies it pulls on by itself.
+    // The bodies it pulls on by itself, and those that pull on it so.
     pulls: Vec<u32>,
+    pulled: Vec<u32>,
+    // Where it was and how heavy when the region last added itself up,
+    // if it was there.
+    counted: Option<Body>,
 }
 
 /// The stars of a region, as each last said where it was.
@@ -1571,12 +1589,40 @@ impl Chart {
         near
     }
 
-    /// Whether one star pulls on another by itself, so that the region
-    /// must not do it as well.
-    fn pulls(&self, other: u32, star: u32) -> bool {
+    /// Notes which bodies a star pulls on by itself from now on, so that
+    /// the region does not do it as well.
+    fn assign(&mut self, star: u32, others: Vec<u32>) {
+        let Some(charted) = self.moves.get_mut(&star) else {
+            return;
+        };
+        for other in std::mem::replace(&mut charted.pulls, others.clone()) {
+            if let Some(charted) = self.moves.get_mut(&other) {
+                charted.pulled.retain(|puller| *puller != star);
+            }
+        }
+        for other in others {
+            if let Some(charted) = self.moves.get_mut(&other) {
+                charted.pulled.push(star);
+            }
+        }
+    }
+
+    /// The bodies that pull on this star by themselves.
+    fn pullers(&self, star: u32) -> Vec<u32> {
+        let pulled = self.moves.get(&star).map(|charted| &charted.pulled);
+        pulled
+            .into_iter()
+            .flatten()
+            .filter(|other| self.moves.contains_key(other))
+            .copied()
+            .collect()
+    }
+
+    /// How fast a star last said it was.
+    fn speed(&self, star: u32) -> Point {
         self.moves
-            .get(&other)
-            .is_some_and(|charted| charted.pulls.contains(&star))
+            .get(&star)
+            .map_or((0.0, 0.0), |charted| charted.speed)
     }
 
     /// Every star with its body.
@@ -1586,7 +1632,25 @@ impl Chart {
             .filter_map(|(star, charted)| Some((*star, self.swarm.body(*star)?, charted)))
     }
 
-    /// What the stars add up to.
+    /// What the stars add up to. It keeps in mind what it counted.
+    fn count(&mut self) -> Gathering {
+        for (star, charted) in &mut self.moves {
+            charted.counted = self.swarm.body(*star);
+        }
+        self.gathering()
+    }
+
+    /// What of that is left without some of the stars.
+    ///
+    /// Each is taken out as it was counted. Taken out where it is now, a
+    /// heavy one would leave some of its weight behind on the other side,
+    /// and stars there would seem to be pushed away from it.
+    fn rest<'a>(&self, hub: Body, gone: impl IntoIterator<Item = &'a u32>) -> Body {
+        gone.into_iter()
+            .filter_map(|star| self.moves.get(star)?.counted)
+            .fold(hub, Body::without)
+    }
+
     fn gathering(&self) -> Gathering {
         let parts: Vec<(Body, Point)> = self
             .each()
@@ -1596,15 +1660,15 @@ impl Chart {
     }
 
     /// The heaviest singularities among them.
-    fn giants(&self) -> Vec<(u32, Well)> {
-        let mut giants: Vec<(u32, Well)> = self
+    fn giants(&self) -> Vec<u32> {
+        let mut giants: Vec<(u32, f64)> = self
             .each()
             .filter(|(_, _, charted)| charted.kind == Kind::Hole)
-            .map(|(star, body, charted)| (star, Well::of(body, charted.speed)))
+            .map(|(star, body, _)| (star, body.mass))
             .collect();
-        giants.sort_by(|(_, a), (_, b)| b.body.mass.total_cmp(&a.body.mass));
+        giants.sort_by(|(_, a), (_, b)| b.total_cmp(a));
         giants.truncate(GIANTS);
-        giants
+        giants.into_iter().map(|(star, _)| star).collect()
     }
 
     /// Whether this star has met another: the star that goes, and the
@@ -1617,10 +1681,15 @@ impl Chart {
             Kind::Hole => 2,
         };
         near.iter().find_map(|(other, body)| {
+            let far = span(here.body.at, body.at);
+            // Only a singularity reaches further, and none is that light.
+            let light = here.kind != Kind::Hole && body.mass < HEAVY;
+            if light && far > TOUCH {
+                return None;
+            }
             let charted = self.moves.get(other)?;
             let kind = charted.kind;
             // Nothing is too fast for a singularity.
-            let far = span(here.body.at, body.at);
             let fatal = |kind: Kind, weight: f64, mass: f64| {
                 kind == Kind::Hole && far <= tears(weight, mass)
             };
@@ -1696,7 +1765,8 @@ struct Region {
     // What its stars add up to, the singularities among them, and what
     // is outside.
     hub: Gathering,
-    giants: Vec<(u32, Well)>,
+    counted_at: Option<Instant>,
+    giants: Vec<u32>,
     outside: Vec<Well>,
     // Stars that wait for gas to form of.
     hopeful: Vec<Gather>,
@@ -1711,52 +1781,56 @@ struct Region {
 }
 
 impl Region {
-    /// The pull on a star of everything that does not pull on it by
-    /// itself, and of the gas around it, as a change to its velocity.
-    fn tug(&self, here: &Where, near: &[(u32, Body)]) -> Point {
-        let (star, at) = (here.star, here.body.at);
-        let mut wells: Vec<Well> = self.outside.clone();
-        wells.extend(self.clusters.values().map(|inner| inner.hub.well()));
-        if self.around.is_some() {
-            // Most of a cluster pulls as one mass, less whatever pulls
-            // by itself.
-            let mut rest = self.hub.well();
-            rest.body = rest.body.without(here.body);
-            for (other, body) in near {
-                if self.chart.pulls(*other, star) {
-                    rest.body = rest.body.without(*body);
-                }
-            }
-            for (giant, well) in &self.giants {
-                if *giant != star && !self.chart.pulls(*giant, star) {
-                    rest.body = rest.body.without(well.body);
-                    wells.push(*well);
-                }
-            }
-            wells.push(rest);
-        } else {
-            wells.extend(
-                near.iter()
-                    .filter(|(other, _)| !self.chart.pulls(*other, star))
-                    .map(|(_, body)| Well::of(*body, (0.0, 0.0))),
-            );
-        }
-        wells
+    /// Everything that pulls on a star, and the bodies among that which
+    /// tell it so themselves.
+    ///
+    /// Every body close by pulls by itself, and so does every heavy
+    /// singularity. If it does not send this star its pull, because
+    /// others are closer to it, the region passes that on. So two that
+    /// are close always pull on each other.
+    fn pulls(&self, here: &Where, near: &[(u32, Body)]) -> (Pulls, Vec<u32>) {
+        let (star, chart, at) = (here.star, &self.chart, here.body.at);
+        let names = chart.pullers(star);
+        let single = |other: &u32| *other != star && !names.contains(other);
+        let (close, light): (Vec<_>, Vec<_>) = near
             .iter()
-            .map(|well| well.tug(at, here.seconds))
-            .fold(self.sweep(here), |(x, y), part| (x + part.0, y + part.1))
-    }
-
-    /// How the gas a star moves through carries it along. In a cluster
-    /// this is what makes a disc of a swarm: it takes away how the stars
-    /// move to and fro and leaves how they go round.
-    fn sweep(&self, here: &Where) -> Point {
-        let (gas, carries) = if self.around.is_some() {
-            (self.hub.settles(here.body, here.speed), THIN)
+            .filter(|(other, _)| single(other))
+            .partition(|(_, body)| body.mass > HEAVY || span(body.at, at) <= VICINITY);
+        let giants = self.giants.iter().copied().filter(single);
+        let others: BTreeSet<u32> = close
+            .iter()
+            .map(|(other, _)| *other)
+            .chain(giants)
+            .collect();
+        let mut wells: Vec<Well> = others
+            .iter()
+            .filter_map(|other| Some(Well::of(chart.swarm.body(*other)?, chart.speed(*other))))
+            .collect();
+        wells.extend(&self.outside);
+        wells.extend(self.clusters.values().map(|inner| inner.hub.well()));
+        let steady = if self.around.is_some() {
+            // The rest of a cluster pulls as one mass.
+            let hub = self.hub.well();
+            let rest = Well {
+                body: chart.rest(hub.body, others.iter().chain(&names).chain([&star])),
+                ..hub
+            };
+            let since = self
+                .counted_at
+                .map_or(Duration::ZERO, |at| at.elapsed())
+                .as_secs_f64();
+            wells.push(rest.later(since));
+            self.hub.wake(here.body, here.speed)
         } else {
-            (self.currents.at(here.body.at), THICK)
+            // Out in the sky nobody pulls for the light ones further off.
+            let light = light
+                .into_iter()
+                .map(|(_, body)| Well::of(body, (0.0, 0.0)));
+            light.fold((0.0, 0.0), |sum, well| well.adds(sum, at))
         };
-        swept(here.speed, gas, here.seconds, carries)
+        let mut pulls = Pulls::of(at, wells);
+        pulls.steady = (pulls.steady.0 + steady.0, pulls.steady.1 + steady.1);
+        (pulls, names)
     }
 
     /// The cluster in it that holds this star, if that is too slow to get
@@ -1807,7 +1881,7 @@ impl Region {
     }
 
     /// The bodies this star is to pull on from now on.
-    fn assign(&mut self, star: u32, near: &[(u32, Body)]) -> Vec<Neighbour> {
+    fn assign(&mut self, star: u32, near: &[(u32, Body)]) -> Arc<[Neighbour]> {
         let closest: Vec<(u32, Neighbour)> = near
             .iter()
             .filter_map(|(other, body)| {
@@ -1820,9 +1894,8 @@ impl Region {
             })
             .take(CLOSEST)
             .collect();
-        if let Some(charted) = self.chart.moves.get_mut(&star) {
-            charted.pulls = closest.iter().map(|(other, _)| *other).collect();
-        }
+        let others = closest.iter().map(|(other, _)| *other).collect();
+        self.chart.assign(star, others);
         closest.into_iter().map(|(_, other)| other).collect()
     }
 
@@ -2016,8 +2089,10 @@ impl Making {
                 return Reply::pending(async move { joined(ending).await });
             }
             let model = &mut actor.model;
+            let (pulls, names) = model.pulls(&here, &near);
             let around = Around {
-                tug: model.tug(&here, &near),
+                pulls,
+                names,
                 near: model.assign(star, &near),
             };
             Reply::pending(async move {
@@ -2542,7 +2617,8 @@ impl Making {
         let model = &mut actor.model;
         let living = model.chart.swarm.len();
         if living > 0 {
-            model.hub = model.chart.gathering();
+            model.hub = model.chart.count();
+            model.counted_at = Some(Instant::now());
             // The gas lies among the stars and pulls as they do.
             model.hub.body.mass += model.gas.mass();
         }
@@ -2893,7 +2969,32 @@ pub async fn tend(
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Matter, Sighting};
+    use super::{Body, Chart, Kind, Matter, Sighting, Where};
+
+    #[test]
+    fn a_heavy_star_that_moved_leaves_no_weight_behind() {
+        let here = |star: u32, x: f64, mass: f64| Where {
+            star,
+            body: Body { at: (x, 0.5), mass },
+            speed: (0.0, 0.0),
+            kind: Kind::Star,
+            mass,
+        };
+        let mut chart = Chart::default();
+        for told in [here(1, 0.4, 300.0), here(2, 0.5, 1.0), here(3, 0.6, 1.0)] {
+            chart.hear(&told);
+        }
+        let hub = chart.count().body;
+        // The heavy one goes on, and another star comes in.
+        chart.hear(&here(1, 0.45, 300.0));
+        chart.hear(&here(4, 0.7, 50.0));
+        let rest = chart.rest(hub, &[1, 4]);
+        assert!((rest.at.0 - 0.55).abs() < 1e-6 && (rest.at.1 - 0.5).abs() < 1e-6);
+        assert!((rest.mass - 2.0).abs() < 1e-6);
+        // Once the region has counted again it knows of both.
+        let hub = chart.count().body;
+        assert!((chart.rest(hub, &[1, 2, 3]).mass - 50.0).abs() < 1e-6);
+    }
 
     #[test]
     fn a_packed_sighting_keeps_its_kind_apart_from_what_it_is_about() {
@@ -2907,26 +3008,26 @@ mod tests {
             kind: Kind::Dwarf,
         };
         // Two fifths hydrogen and one fifth helium, of one sun in all.
-        assert_eq!(burst(4262).packed(1.0), [0x3000_10a6, 0x011a_3366, 0, 0]);
-        assert_eq!(Sighting::Faded(1).packed(1.0), [0x4000_0001, 0, 0, 0]);
+        assert_eq!(burst(4262).packed(1.0), [0x3000_10a6, 0x011a_3366, 0, 0, 0]);
+        assert_eq!(Sighting::Faded(1).packed(1.0), [0x4000_0001, 0, 0, 0, 0]);
         assert_eq!(
             Sighting::Formed { star: 7, life: 3 }.packed(1.0),
-            [0x7000_0007, 3, 0, 0]
+            [0x7000_0007, 3, 0, 0, 0]
         );
         let enrolled = Sighting::Enrolled {
             star: 7,
             cluster: 2,
             turn: 9,
         };
-        assert_eq!(enrolled.packed(1.0), [0x6000_0007, 2, 9, 0]);
+        assert_eq!(enrolled.packed(1.0), [0x6000_0007, 2, 9, 0, 0]);
         let thrown = Sighting::Thrown {
             star: 7,
             cluster: 2,
         };
-        assert_eq!(thrown.packed(1.0), [0xb000_0007, 2, 0, 0]);
+        assert_eq!(thrown.packed(1.0), [0xb000_0007, 2, 0, 0, 0]);
         let merged = Sighting::Merged { star: 7, into: 4 };
-        assert_eq!(merged.packed(1.0), [0xe000_0007, 4, 0, 0]);
-        assert_eq!(Sighting::Ready(4263).packed(1.0), [0xa000_10a7, 0, 0, 0]);
+        assert_eq!(merged.packed(1.0), [0xe000_0007, 4, 0, 0, 0]);
+        assert_eq!(Sighting::Ready(4263).packed(1.0), [0xa000_10a7, 0, 0, 0, 0]);
         // A number too large for its field cannot change the kind.
         assert_eq!(burst(u32::MAX).packed(1.0)[0] >> 28, 3);
     }
@@ -2937,22 +3038,41 @@ mod tests {
             star: 9,
             at: (1.6, 0.0),
             speed: (-0.25, 0.25),
+            bend: (0.5, -0.5),
             heat: 1.0,
             warmth: 0.4,
             mass: 25.0,
-            kind: Kind::Hole,
+            kind: Kind::Dwarf,
         };
-        // The right edge of a sky 1.6 wide, going up and left as fast as
-        // the field holds. The root of 25 is half that of the most.
+        // The right edge of a sky 1.6 wide, going down and left as fast as
+        // the field holds, and pulled up and right as hard. The root of 25 is half that of the most.
         assert_eq!(
             seen.packed(1.6),
-            [0x1000_0009, 0x0000_ffff, 0xffff_0000, 0x0380_66ff]
+            [
+                0x1000_0009,
+                0x0000_ffff,
+                0xffff_0000,
+                0x0180_66ff,
+                0x0000_ffff
+            ]
         );
+        // A singularity tells its mass to a sixteenth of a sun.
+        let hole = Sighting::Seen {
+            star: 9,
+            at: (0.0, 0.0),
+            speed: (0.0, 0.0),
+            bend: (0.0, 0.0),
+            heat: 0.0,
+            warmth: 0.0,
+            mass: 412.5,
+            kind: Kind::Hole,
+        };
+        assert_eq!(hole.packed(1.6)[3], 0x03ff_19c8);
         let founded = Sighting::Founded {
             cluster: 3,
             at: (0.8, 1.0),
         };
-        assert_eq!(founded.packed(1.6), [0x5000_0003, 0xffff_8000, 0, 0]);
+        assert_eq!(founded.packed(1.6), [0x5000_0003, 0xffff_8000, 0, 0, 0]);
     }
 
     #[test]
@@ -2966,11 +3086,11 @@ mod tests {
         };
         assert_eq!(
             weighed.packed(1.0),
-            [0x8000_0005, 0x0040_00a0, 0x00ff_0028, 0]
+            [0x8000_0005, 0x0040_00a0, 0x00ff_0028, 0, 0]
         );
         assert_eq!(
             Sighting::Medium(1.5).packed(1.0),
-            [0x9000_0000, 0x180, 0, 0]
+            [0x9000_0000, 0x180, 0, 0, 0]
         );
     }
 
@@ -2981,7 +3101,10 @@ mod tests {
             at: (1.0, 1.0),
             radius: 0.5,
         };
-        assert_eq!(moved.packed(2.0), [0xc000_0009, 0xffff_8000, 0x8000, 0]);
-        assert_eq!(Sighting::Dissolved(9).packed(2.0), [0xd000_0009, 0, 0, 0]);
+        assert_eq!(moved.packed(2.0), [0xc000_0009, 0xffff_8000, 0x8000, 0, 0]);
+        assert_eq!(
+            Sighting::Dissolved(9).packed(2.0),
+            [0xd000_0009, 0, 0, 0, 0]
+        );
     }
 }

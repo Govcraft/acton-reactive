@@ -18,7 +18,7 @@ use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
 use starburst::space::{huddle, scatter, span, Care, Point};
 use starburst::stellar::{Kind, Laws};
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ROUND: Duration = Duration::from_secs(2);
 const WIDE: f64 = 1.6;
@@ -32,6 +32,10 @@ struct Round {
     enrolled: u32,
     thrown: u32,
     merged: u32,
+    // Stars that were fast and then came to rest, and reports from the
+    // edge of the sky.
+    stalled: u32,
+    edge: u32,
 }
 
 /// What a cluster last said of itself: how many stars it has, how far
@@ -58,7 +62,13 @@ struct Seen {
     pace: f64,
     at: Point,
     cluster: Option<u32>,
+    // When it last moved fast, and how fast, and since when it is slow.
+    dashed: Option<(Instant, f64)>,
+    slow: Option<Instant>,
 }
+
+/// From this speed on a star is fast.
+const DASH: f64 = 0.04;
 
 impl Chart {
     fn count(&mut self, round: &mut Round, sighting: Sighting) {
@@ -74,6 +84,23 @@ impl Chart {
                 let seen = self.stars.entry(star).or_default();
                 (seen.kind, seen.mass, seen.at) = (kind, mass, at);
                 seen.pace = speed.0.hypot(speed.1);
+                // A star that was fast and then hardly moves for seconds
+                // did not follow an orbit.
+                let now = Instant::now();
+                if at.0 <= 0.0 || at.1 <= 0.0 || at.0 >= WIDE || at.1 >= 1.0 {
+                    round.edge += 1;
+                }
+                if seen.pace > DASH && seen.dashed.is_none_or(|(_, most)| seen.pace > most) {
+                    (seen.dashed, seen.slow) = (Some((now, seen.pace)), None);
+                }
+                if let Some((_, most)) = seen.dashed {
+                    if seen.pace > most / 5.0 {
+                        seen.slow = None;
+                    } else if now - *seen.slow.get_or_insert(now) > Duration::from_secs(2) {
+                        round.stalled += 1;
+                        (seen.dashed, seen.slow) = (None, None);
+                    }
+                }
             }
             Sighting::Burst { .. } => round.burst += 1,
             Sighting::Faded(star) => {
@@ -208,6 +235,10 @@ async fn main() -> Result<(), Trouble> {
             books.loose,
             books.counted,
             books.loose + books.counted + clouds + between,
+        );
+        println!(
+            "          {} stars came to rest after they were fast, {} reports from the edge",
+            seen.stalled, seen.edge
         );
         for (star, seen) in chart.stars.iter().filter(|star| star.1.kind == Kind::Hole) {
             // Where it is in its cluster, in sizes of that from its middle.

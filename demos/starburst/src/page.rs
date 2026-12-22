@@ -70,10 +70,10 @@ impl Field {
         }
     }
 
-    /// Everything seen since the last call, four words per sighting. The
+    /// Everything seen since the last call, five words per sighting. The
     /// kind is in the top four bits of the first.
     pub fn sightings(&mut self) -> Vec<u32> {
-        let mut seen = Vec::with_capacity(4 * self.sightings.len());
+        let mut seen = Vec::with_capacity(5 * self.sightings.len());
         while let Ok(sighting) = self.sightings.try_recv() {
             seen.extend(sighting.packed(self.wide));
         }
