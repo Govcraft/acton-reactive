@@ -36,10 +36,11 @@ const notice = $("notice");
 const whole = new Intl.NumberFormat("en-US");
 
 // Every star is one point. The shader gives a star a core and a halo in
-// the colour of its temperature, a singularity a tilted disc of gas around
-// nothing, the brighter the more stars it is swallowing, and a supernova its flash. The last
-// number of its look is the age of a flash, or below zero -1 for a star,
-// -2 for a white dwarf, -3 for a neutron star and -4 for a singularity.
+// the colour of its temperature, and a supernova its flash. A singularity
+// gets a tilted disc of gas around nothing, the brighter the more stars it
+// is swallowing. The last number of its look is the age of a flash, or
+// below zero -1 for a star, -2 for a white dwarf, -3 for a neutron star
+// and -4 for a singularity.
 const STAR_VERTEX = `
 attribute vec2 at;
 attribute vec4 look;

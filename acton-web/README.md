@@ -112,12 +112,13 @@ yourself to host one.
 
 ## See it in a browser
 
-The [firefly meadow](../demos/fireflies/README.md) is a page in which
-every light is a supervised actor. Clicking a firefly stops its actor and
-its supervisor starts a new one.
+[Starburst](../demos/starburst/README.md) is a night sky in which every
+star is a supervised actor. The stars pull on each other with messages,
+gather into clusters that supervise them, and start again after a
+supernova.
 
 ```shell
-make fireflies
+make starburst
 ```
 
 ## Test in Node

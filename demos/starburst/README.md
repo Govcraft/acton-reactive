@@ -1,10 +1,10 @@
-# Fireflies
+# Starburst
 
-A web page in which every light is an Acton actor. A few thousand of them
-run in one browser tab, with no server and no threads.
+A night sky in a web page, in which every star is an Acton actor. Up to
+6,000 of them run in one browser tab, with no server and no threads.
 
 ```shell
-make fireflies
+make starburst
 ```
 
 Run that in the repository root and open <http://localhost:8787>. The
@@ -14,60 +14,83 @@ the page has to come from the local server the command starts.
 
 ## What you are looking at
 
-Each firefly is a managed actor with its own state, mailbox and timer. It
-flashes when its timer runs out, tells its eight neighbours, and rests.
-A rested firefly that hears a neighbour flashes shortly after. That rule
-is all there is, and waves, rings and spirals come out of it.
+Each star is a managed actor. Its state holds where it is, how fast it
+moves and what it is made of, and nobody else can change that. It tells
+its neighbours how hard it pulls, and moves by the pulls it is told
+about. Clusters, orbits and galaxies come out of that. No code lays them
+out.
 
 | On the page | In the code |
 |---|---|
-| A light | One `Firefly` actor, named `firefly-N` after its cell |
-| A flash reaching the next firefly | A `Flash` message sent to a neighbour's handle |
-| The dark pause before the next flash | A timer armed with `send_after` |
-| A swatted firefly coming back | Its colony restarts it from a blueprint |
-| The three coloured bands | One-for-one, one-for-all and rest-for-one supervision |
-| A slider changing every firefly | One broadcast through the broker |
-| The label beside the pointer | The firefly's reply to an `ask` |
+| A star | One `Star` actor, supervised by the sky or by a cluster |
+| A cluster or galaxy | One `Region` actor. The sky is a `Region` too |
+| Stars drawn to each other | `Shine` messages between neighbours, and an `Around` message from the region with the pull of all the rest |
+| Two stars becoming one | One sends the other all it has in an `Absorb` message and stops. The other adds it with `+=` |
+| A supernova | The star stops, and its shock and matter go out as messages |
+| A star forming again | Its cluster restarts it from a blueprint, of the gas that is left |
+| A slider changing every star | One broadcast through the broker |
+| The label beside the pointer | The star's reply to an `ask` |
+
+A cluster begins where eight stars have fallen together. The sky starts
+an actor for it and the stars move in under its supervision. A star that
+gets away from its cluster is the sky's again.
+
+A star ends by its mass. A light one cools as a white dwarf. A heavy one
+explodes when its hydrogen is gone, and may leave a neutron star or a
+singularity. A singularity is as wide on the page as the Schwarzschild
+radius of its mass, so one of twice the mass is twice as wide. It gives
+off no light. Its disc shines only while it swallows stars, and the more
+at a time the brighter.
 
 ## Things to try
 
-- Click one firefly in each band. A ring marks every actor that was
-  stopped, and each ring closes when the supervisor has started a new
-  actor in that cell.
-- Hover before you click. The outlined fireflies are the ones that would
-  restart together.
-- Drag across a wave to cut it. The loose ends often curl into a spiral
-  that then paces the whole meadow.
-- Press **Swat every firefly**. The supervisors rebuild the meadow from
-  nothing and the waves return on their own.
-- Slow the fireflies down with the first two sliders, then shift-click
-  one. A single ring spreads from the message you sent.
+- Wait a minute. Clusters merge into galaxies, and a singularity of
+  hundreds of suns settles in the middle of some of them.
+- Hold the pointer on a star to pour heat into it until it explodes.
+- Choose **One for all**, which starts the same sky over. Now every
+  supernova makes its whole cluster form again.
+- Raise **Newborn giants** for more supernovae, and **Shock of a
+  supernova** until one sets off the next.
+- Point at a star to ask it for its mass, its elements and its
+  supervisor.
 
 ## How it is built
 
 | File | Holds |
 |---|---|
-| `src/rhythm.rs` | When a firefly flashes, as functions of durations |
-| `src/meadow.rs` | Which cells are neighbours and which colony owns them |
-| `src/engine.rs` | The actors: fireflies, colonies and one keeper |
+| `src/matter.rs` | What stars are made of. Matter moves and is never made or lost |
+| `src/space.rs` | Gravity, orbits, and what counts as a cluster |
+| `src/stellar.rs` | How a star heats, cools and ends |
+| `src/engine.rs` | The actors: stars and the regions that supervise them |
 | `src/page.rs` | The calls the page makes, through `wasm-bindgen` |
-| `web/` | The page. It paints what the actors report and decides nothing |
+| `web/` | The page. It draws what the actors report and decides nothing |
 
-A restarted firefly is a new actor with a new handle. The keeper actor
-knows which handle lives in each cell. It introduces every newcomer to
-its neighbours and tells the neighbours about the newcomer.
-
-The actors compile for any target. `tests/evening.rs` runs whole meadows
-on a native runtime and checks what each supervision strategy restarts.
+Everything outside `engine.rs` and `page.rs` is plain arithmetic, tested
+without a clock or an actor. The actors compile for any target.
+`tests/cosmos.rs` runs whole skies on a native runtime. It checks that
+stars attract each other, that each supervision strategy restarts the
+right ones, and that a busy sky still holds all its matter.
 
 ```shell
-cargo nextest run --manifest-path demos/fireflies/Cargo.toml
+cargo nextest run --manifest-path demos/starburst/Cargo.toml
+```
+
+To see how a change plays out without a page, run a sky in the terminal.
+This one lasts 15 rounds of two seconds:
+
+```shell
+cd demos/starburst
+cargo run --release --example observatory -- 15 4800
 ```
 
 ## Limits
 
-- A panic aborts a WebAssembly module, so a swat stops the firefly's actor
-  instead of making it panic. Its supervisor restarts it either way.
+- The laws are real and the numbers are not. Light is slow and stars are
+  few, so that a galaxy forms in a minute.
+- The sky has edges, and stars bounce off them. Space expands just enough
+  to keep an evenly filled sky from falling into its middle.
+- A panic aborts a WebAssembly module, so a supernova stops the star's
+  actor instead of making it panic. Its supervisor restarts it either way.
 - The page draws with WebGL and needs a browser that has it switched on.
-- The typefaces in `web/fonts` are Besley and Instrument Sans, both under
-  the SIL Open Font License. Their licenses sit beside them.
+- The typefaces in `web/fonts` are Bodoni Moda and Instrument Sans, both
+  under the SIL Open Font License. Their licenses sit beside them.

@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 license = "Apache-2.0 OR MIT"
-description = "Galaxies of supervised Acton actors: stars that heat each other with messages and go supernova, in a browser tab."
+description = "A night sky of supervised Acton actors: stars that pull on each other with messages, merge, orbit and go supernova, in a browser tab."
 
 [lib]
 crate-type = ["cdylib", "rlib"]

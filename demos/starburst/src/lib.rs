@@ -1,8 +1,9 @@
-//! Three galaxies of supervised Acton actors.
+//! A night sky of supervised Acton actors.
 //!
-//! Every star is an actor. Its light, its wind and the shock of its
-//! supernova are messages to the stars around it. A cluster supervises its
-//! stars and a galaxy core supervises its clusters.
+//! Every star is an actor that owns its place and its velocity. Its pull,
+//! its light, its wind and the shock of its supernova are messages to the
+//! stars around it. The sky supervises the stars, and where enough of them
+//! have fallen together, a cluster that supervises them from then on.
 //!
 //! [`dice`], [`matter`], [`stellar`] and [`space`] are the rules, as plain
 //! functions. [`engine`] is the actors. The page that draws them is built

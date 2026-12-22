@@ -119,9 +119,11 @@ schedule the next call from `Runtime::on_wake`.
 
 ## Watch a system run
 
-The repository holds a demo page in which every light is a supervised
-actor. Run `make fireflies` in a checkout and open the address it prints.
-Clicking a firefly stops its actor and its supervisor starts a new one.
+The repository holds a demo page in which every star of a night sky is a
+supervised actor. Run `make starburst` in a checkout and open the address
+it prints. The stars pull on each other with messages and gather into
+clusters that supervise them. One that explodes stops its actor, and its
+cluster starts a new one.
 
 ## Test in Node
 
