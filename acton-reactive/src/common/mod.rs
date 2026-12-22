@@ -38,7 +38,7 @@
 
 // --- Public Re-exports ---
 pub use acton::ActonApp;
-pub use actor_handle::ActorHandle;
+pub use actor_handle::{ActorHandle, NEVER};
 pub use actor_reply::Reply;
 pub use actor_runtime::ActorRuntime;
 #[cfg(feature = "ipc")]

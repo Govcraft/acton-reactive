@@ -41,10 +41,7 @@ impl Destination {
             Self::Supervised(child) => child.current().ok_or(DeliveryError::Unavailable)?,
             Self::Gateway => return Ok(None),
         };
-        if !handle.tracker().is_closed()
-            || handle.outbox().is_closed()
-            || handle.cancellation_token().is_cancelled()
-        {
+        if !handle.tracker().is_closed() || handle.outbox().is_closed() {
             return Err(DeliveryError::Unavailable);
         }
         Ok(Some(handle))

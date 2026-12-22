@@ -1,25 +1,69 @@
 use std::{
     collections::BTreeMap,
     fmt,
-    future::{poll_fn, Future},
+    future::Future,
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, Weak,
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
-
-use event_listener::{Event, EventListener};
 
 // Registration keys are private to a parent. The weak reference keeps its
 // allocation's address unique until the entry is removed.
 type Children = BTreeMap<usize, Weak<Node>>;
 
-#[derive(Default)]
+/// Whoever waits for one signal. Nearly every token has a single waiter, the
+/// loop of its actor, so the first one needs no allocation.
+struct Waiters {
+    first: Option<(u64, Waker)>,
+    others: BTreeMap<u64, Waker>,
+    next: u64,
+}
+
+impl Waiters {
+    const fn new() -> Self {
+        Self {
+            first: None,
+            others: BTreeMap::new(),
+            next: 0,
+        }
+    }
+
+    /// Leaves a waker under `key`, or under a new one, and hands back the
+    /// waker it replaces, to be dropped once the lock is released.
+    fn wait(&mut self, key: &mut Option<u64>, waker: &Waker) -> Option<Waker> {
+        let key = *key.get_or_insert_with(|| {
+            self.next = self.next.wrapping_add(1);
+            self.next
+        });
+        if self.first.is_none() && !self.others.contains_key(&key) {
+            self.first = Some((key, waker.clone()));
+            return None;
+        }
+        let place = match &mut self.first {
+            Some((first, place)) if *first == key => Some(place),
+            _ => self.others.get_mut(&key),
+        };
+        match place {
+            Some(place) if place.will_wake(waker) => None,
+            Some(place) => Some(std::mem::replace(place, waker.clone())),
+            None => self.others.insert(key, waker.clone()),
+        }
+    }
+
+    fn leave(&mut self, key: u64) -> Option<Waker> {
+        if self.first.as_ref().is_some_and(|(first, _)| *first == key) {
+            return self.first.take().map(|(_, waker)| waker);
+        }
+        self.others.remove(&key)
+    }
+}
+
 struct Node {
     cancelled: AtomicBool,
-    event: Event,
+    waiters: Mutex<Waiters>,
     children: Mutex<Children>,
     propagation: Mutex<()>,
     // Keep the path to the root alive even when an intermediate handle is
@@ -28,8 +72,44 @@ struct Node {
 }
 
 impl Node {
+    const fn new(parent: Option<Arc<Self>>, cancelled: bool) -> Self {
+        Self {
+            cancelled: AtomicBool::new(cancelled),
+            waiters: Mutex::new(Waiters::new()),
+            children: Mutex::new(BTreeMap::new()),
+            propagation: Mutex::new(()),
+            parent,
+        }
+    }
+
     fn children(&self) -> MutexGuard<'_, Children> {
         self.children.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn waiters(&self) -> MutexGuard<'_, Waiters> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wakes everybody who waits. The signal is already set, and a waiter
+    /// checks it under the same lock before it registers, so none is missed.
+    fn announce(&self) {
+        let Waiters { first, others, .. } = {
+            let mut waiters = self.waiters();
+            let next = waiters.next;
+            std::mem::replace(
+                &mut *waiters,
+                Waiters {
+                    next,
+                    ..Waiters::new()
+                },
+            )
+        };
+        if let Some((_, waker)) = first {
+            waker.wake();
+        }
+        for waker in others.into_values() {
+            waker.wake();
+        }
     }
 
     fn mark(&self) -> Children {
@@ -87,8 +167,14 @@ impl Drop for Node {
 /// [children](Self::child_token) can be cancelled independently.
 ///
 /// Dropping a token does not cancel it. Cancellation is permanent.
-#[derive(Clone, Default)]
-pub struct CancellationToken(Arc<Node>);
+#[derive(Clone)]
+pub struct CancellationToken(Option<Arc<Node>>);
+
+impl Default for CancellationToken {
+    fn default() -> Self {
+        Self(Some(Arc::new(Node::new(None, false))))
+    }
+}
 
 impl CancellationToken {
     /// Creates a fresh, independent signal.
@@ -96,77 +182,70 @@ impl CancellationToken {
         Self::default()
     }
 
+    /// A token that nothing can cancel. It allocates nothing, and
+    /// [`cancel`](Self::cancel) has no effect on it.
+    ///
+    /// Hand it to an operation that takes a token when there is nothing that
+    /// should interrupt it.
+    #[must_use]
+    pub const fn never() -> Self {
+        Self(None)
+    }
+
     /// Creates a child that inherits this token's cancellation, including
     /// cancellation that happened before this call.
     #[must_use]
     pub fn child_token(&self) -> Self {
+        let Some(parent) = &self.0 else {
+            return Self::new();
+        };
         // Linearize registration with the parent's detach in Node::mark.
-        let mut children = self.0.children();
+        let mut children = parent.children();
         if self.is_cancelled() {
             drop(children);
-            let child = Self::new();
-            child.0.cancelled.store(true, Ordering::Release);
-            return child;
+            return Self(Some(Arc::new(Node::new(None, true))));
         }
 
-        let node = Arc::new(Node {
-            parent: Some(Arc::clone(&self.0)),
-            event: Event::new(),
-            cancelled: AtomicBool::new(false),
-            children: Mutex::new(BTreeMap::new()),
-            propagation: Mutex::new(()),
-        });
+        let node = Arc::new(Node::new(Some(Arc::clone(parent)), false));
         children.insert(Arc::as_ptr(&node).addr(), Arc::downgrade(&node));
         drop(children);
-        Self(node)
+        Self(Some(node))
     }
 
     /// Returns whether this token has been cancelled.
     pub fn is_cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::Acquire)
+        self.0
+            .as_ref()
+            .is_some_and(|node| node.cancelled.load(Ordering::Acquire))
     }
 
     /// Signals this token and its descendants. Peers and parents are unchanged.
     pub fn cancel(&self) {
-        let Some(pending) = self.0.mark_subtree() else {
+        let Some(node) = &self.0 else {
+            return;
+        };
+        let Some(pending) = node.mark_subtree() else {
             return;
         };
         // Wakers may synchronously inspect or cancel the same tree.
-        self.0.event.notify(usize::MAX);
+        node.announce();
         for node in pending {
-            node.event.notify(usize::MAX);
+            node.announce();
         }
     }
 
     /// Waits for cancellation without consuming the signal. A dropped
     /// future unregisters its waker.
     pub async fn cancelled(&self) {
-        let mut listener = None;
-        poll_fn(|cx| self.poll_cancelled(&mut listener, cx)).await;
+        self.clone().cancelled_owned().await;
     }
 
     /// Waits for cancellation, keeping the token alive inside the future.
     pub const fn cancelled_owned(self) -> WaitForCancellationFutureOwned {
         WaitForCancellationFutureOwned {
             token: self,
-            listener: None,
+            key: None,
         }
-    }
-
-    fn poll_cancelled(
-        &self,
-        listener: &mut Option<EventListener>,
-        cx: &mut Context<'_>,
-    ) -> Poll<()> {
-        if !self.is_cancelled() {
-            let waiting = listener.get_or_insert_with(|| self.0.event.listen());
-            // Registration must precede the final check for cancellation.
-            if !self.is_cancelled() {
-                return Pin::new(waiting).poll(cx);
-            }
-        }
-        *listener = None;
-        Poll::Ready(())
     }
 }
 
@@ -182,14 +261,35 @@ impl fmt::Debug for CancellationToken {
 #[must_use = "poll or await this future to observe cancellation"]
 pub struct WaitForCancellationFutureOwned {
     token: CancellationToken,
-    listener: Option<EventListener>,
+    // Where its waker is registered, from the first poll that has to wait.
+    key: Option<u64>,
 }
 
 impl Future for WaitForCancellationFutureOwned {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
-        this.token.poll_cancelled(&mut this.listener, cx)
+        let Self { token, key } = self.get_mut();
+        let Some(node) = &token.0 else {
+            return Poll::Pending;
+        };
+        let mut waiters = node.waiters();
+        // Checked under the lock that announce takes after setting the signal.
+        if token.is_cancelled() {
+            return Poll::Ready(());
+        }
+        let old = waiters.wait(key, cx.waker());
+        drop(waiters);
+        drop(old);
+        Poll::Pending
+    }
+}
+
+impl Drop for WaitForCancellationFutureOwned {
+    fn drop(&mut self) {
+        if let (Some(node), Some(key)) = (&self.token.0, self.key) {
+            let old = node.waiters().leave(key);
+            drop(old);
+        }
     }
 }

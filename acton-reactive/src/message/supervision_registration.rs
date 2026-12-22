@@ -80,7 +80,7 @@ pub struct RegisterSupervisedChild {
     /// `None` on the legacy `supervise()` path, where it makes no difference:
     /// such a child has no blueprint, and the decision layer forgets a
     /// blueprint-less child before the limiter is ever consulted.
-    pub limiter: Option<RestartLimiterConfig>,
+    pub limiter: Option<Arc<RestartLimiterConfig>>,
 
     /// The publishing end of the child's status channel.
     ///

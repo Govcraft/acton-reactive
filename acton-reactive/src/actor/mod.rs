@@ -48,8 +48,8 @@ pub use restart_limiter::{
 pub use restart_policy::{RestartPolicy, TerminationReason};
 pub use supervision::status_channel;
 pub use supervision::{
-    BackoffDelay, ChildBlueprint, ChildIndex, ChildRestarted, ChildSpawner, ChildSupervised,
-    Escalation, RestartGeneration, SupervisedChild, SupervisionDecision, SupervisionError,
+    BackoffDelay, ChildIndex, ChildRestarted, ChildSpawner, ChildSupervised, Escalation,
+    RestartGeneration, SupervisedChild, SupervisionDecision, SupervisionError,
     SupervisionEscalated, SupervisionState, SupervisionStatus, SupervisionStrategy, TypedSpawner,
 };
 

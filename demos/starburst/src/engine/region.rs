@@ -32,18 +32,22 @@ use acton_reactive::runtime::sync::watch::{Receiver, Sender};
 use acton_reactive::runtime::time::Instant;
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// A region forms a new star this long after the old one stopped. The
-/// limit is far above what a sky can do, so no region gives up.
-const PATIENCE: RestartLimiterConfig = RestartLimiterConfig {
-    enabled: true,
-    max_restarts: 1_000_000,
-    window_secs: 1,
-    initial_backoff_ms: 700,
-    max_backoff_ms: 700,
-    backoff_multiplier: 1.0,
-};
+/// limit is far above what a sky can do, so no region gives up. Everybody
+/// shares the one.
+static PATIENCE: LazyLock<Arc<RestartLimiterConfig>> = LazyLock::new(|| {
+    Arc::new(RestartLimiterConfig {
+        enabled: true,
+        max_restarts: 1_000_000,
+        window_secs: 1,
+        initial_backoff_ms: 700,
+        max_backoff_ms: 700,
+        backoff_multiplier: 1.0,
+    })
+});
 
 /// How many messages can wait for a region: as many as there are.
 ///
@@ -1031,7 +1035,7 @@ impl Making {
                 regional(config)
                     .with_supervision_strategy(strategy(self.care))
                     .with_restart_policy(RestartPolicy::Transient)
-                    .with_restart_limiter(PATIENCE)
+                    .with_restart_limiter(Arc::clone(&PATIENCE))
             })
             .and_then(|config| {
                 let blueprint = self.clone().blueprint(founding);
@@ -1398,7 +1402,7 @@ impl Making {
         let name = format!("star-{star}-{}", model.taken);
         let supervised = ActorConfig::for_supervised_child(name, me, Some(self.broker.clone()))
             .ok()
-            .map(|config| config.with_restart_limiter(PATIENCE))
+            .map(|config| config.with_restart_limiter(Arc::clone(&PATIENCE)))
             .and_then(|config| actor.supervise_deferred(config, place.blueprint()).ok());
         let model = &mut actor.model;
         if supervised.is_none() {

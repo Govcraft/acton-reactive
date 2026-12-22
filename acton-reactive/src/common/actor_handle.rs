@@ -23,6 +23,7 @@ use acton_ern::Ern;
 use dashmap::DashMap;
 use std::sync::{Arc, LazyLock, OnceLock};
 
+use crate::runtime::sync::CancellationToken;
 use crate::runtime::task::TaskTracker;
 use crate::runtime::{
     mpsc,
@@ -31,9 +32,8 @@ use crate::runtime::{
 use tracing::{error, instrument, trace, warn}; // warn seems unused
 
 use crate::actor::{
-    status_channel, ActorConfig, ChildBlueprint, ChildSpawner, Idle, ManagedActor,
-    RestartGeneration, SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus,
-    TypedSpawner,
+    status_channel, ActorConfig, ChildSpawner, Idle, ManagedActor, RestartGeneration,
+    SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus, TypedSpawner,
 };
 use crate::common::clock::{Clock, SystemClock};
 use crate::common::scheduled_send::{
@@ -97,8 +97,6 @@ struct Core {
     children: OnceLock<DashMap<String, ActorHandle>>,
     /// Scheduler that owns this actor, including when called from a foreign thread.
     executor: Option<crate::runtime::Handle>,
-    /// The actor's cancellation token (clone).
-    cancellation_token: crate::runtime::sync::CancellationToken,
     /// The clock that scheduled sends made through this handle measure their
     /// deadlines against. [`SystemClock`] unless
     /// [`with_clock`](ActorHandle::with_clock) says otherwise.
@@ -107,6 +105,10 @@ struct Core {
     /// Always the first of its line, so a lookup takes one step.
     origin: Option<ActorHandle>,
 }
+
+/// What may interrupt a send made through a handle: nothing. Only the
+/// envelopes an actor creates for itself stop with that actor.
+pub static NEVER: CancellationToken = CancellationToken::never();
 
 /// The clock of every handle that was not given its own.
 static SYSTEM_CLOCK: LazyLock<Arc<dyn Clock>> = LazyLock::new(|| Arc::new(SystemClock));
@@ -149,7 +151,6 @@ impl ActorHandle {
             tracker: TaskTracker::new(),
             broker,
             children: OnceLock::new(),
-            cancellation_token: crate::runtime::sync::CancellationToken::new(),
             executor,
             clock: None,
             origin: None,
@@ -170,7 +171,6 @@ impl ActorHandle {
             broker: self.0.broker.clone(),
             children: OnceLock::new(),
             executor: self.0.executor.clone(),
-            cancellation_token: self.0.cancellation_token.clone(),
             clock: self.0.clock.clone(),
             origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
         };
@@ -188,10 +188,6 @@ impl ActorHandle {
 
     pub(super) fn set_broker(&mut self, broker: Self) {
         self.change(|core| core.broker = Some(broker));
-    }
-
-    pub(crate) fn cancellation_token(&self) -> &crate::runtime::sync::CancellationToken {
-        &self.0.cancellation_token
     }
 
     /// The message broker this actor publishes through.
@@ -619,12 +615,11 @@ impl ActorHandle {
         config: ActorConfig,
         configure: impl Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static,
     ) -> Result<SupervisedChild, SupervisionError> {
-        let blueprint: Arc<ChildBlueprint<S>> = Arc::new(configure);
         // Read before the configuration is consumed. The supervisor resolves the
         // fallback on its own task, because it is the only side that knows what
         // a child which set nothing should inherit.
         let limiter = config.restart_limiter_config().cloned();
-        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::new(config, blueprint));
+        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::<S, _>::new(config, configure));
 
         let child_id = spawner.child_id().clone();
         let restart_policy = spawner.restart_policy();
@@ -644,9 +639,9 @@ impl ActorHandle {
         })
         .await;
 
-        // Three ways this can end, and exactly one of them always happens.
-        // Without all three the caller could wait forever on a cell the
-        // supervisor is no longer able to fill.
+        // Two ways this can end, and one of them always happens. Without both
+        // the caller could wait forever on a cell the supervisor is no longer
+        // able to fill.
         let result = {
             let closed = async {
                 // Only completes when every sender is gone, which means the
@@ -656,9 +651,6 @@ impl ActorHandle {
 
             futures_util::select_biased! {
                 answer = outcome.wait().fuse() => answer.clone(),
-                () = self.0.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
-                    supervisor: self.0.address.id().clone(),
-                }),
                 () = closed.fuse() => outcome.get().map_or_else(
                     || Err(SupervisionError::RegistrationLost { child: child_id.clone() }),
                     Clone::clone,
@@ -785,9 +777,6 @@ impl ActorHandle {
 
         futures_util::select_biased! {
             answer = outcome.wait().fuse() => answer.clone(),
-            () = self.0.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
-                supervisor: self.0.address.id().clone(),
-            }),
             () = async { while alive.changed().await.is_ok() {} }.fuse() => {
                 // The message was handled and then dropped, which closes the
                 // channel too. Check the cell before concluding it was lost.
@@ -839,9 +828,7 @@ impl ActorHandleInterface for ActorHandle {
     async fn send(&self, message: impl ActonMessage) {
         let address = self.reply_address();
         let envelope = Envelope::new(Arc::new(message), address.clone(), address);
-        if let Err(error) =
-            OutboundEnvelope::deliver(self.outbox(), &self.0.cancellation_token, envelope).await
-        {
+        if let Err(error) = OutboundEnvelope::deliver(self.outbox(), &NEVER, envelope).await {
             error!(sender = %self.0.address.id(), %error, "Message delivery failed");
         }
     }
@@ -872,13 +859,9 @@ impl ActorHandleInterface for ActorHandle {
             "Creating envelope"
         );
         if let Some(recipient) = recipient_address {
-            OutboundEnvelope::new_with_recipient(
-                return_address,
-                recipient,
-                self.0.cancellation_token.clone(),
-            )
+            OutboundEnvelope::new_with_recipient(return_address, recipient, NEVER.clone())
         } else {
-            OutboundEnvelope::new(return_address, self.0.cancellation_token.clone())
+            OutboundEnvelope::new(return_address, NEVER.clone())
         }
     }
 
@@ -1038,7 +1021,7 @@ impl ActorHandleInterface for ActorHandle {
             let envelope = OutboundEnvelope::new_with_recipient(
                 reply_to,             // The reply-to address (IPC proxy)
                 self.reply_address(), // The recipient (target actor)
-                self.0.cancellation_token.clone(),
+                NEVER.clone(),
             );
             trace!(
                 recipient = %self.0.address.id(),
@@ -1106,7 +1089,7 @@ impl ActorHandleInterface for ActorHandle {
         let envelope = OutboundEnvelope::new_with_recipient(
             reply_to,             // The reply-to address (IPC proxy)
             self.reply_address(), // The recipient (target actor)
-            self.0.cancellation_token.clone(),
+            NEVER.clone(),
         );
         trace!(
             recipient = %self.0.address.id(),

@@ -17,7 +17,7 @@
 use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::runtime::mpsc::Receiver;
 use crate::runtime::task::TaskTracker;
@@ -27,7 +27,7 @@ use acton_executor::TurnBudget;
 pub use behavior::Behavior;
 pub use idle::Idle;
 
-use crate::actor::supervision::SupervisionRegistry;
+use crate::actor::supervision::Supervision;
 use crate::actor::{Escalation, RestartLimiterConfig, RestartPolicy, SupervisionStrategy};
 use crate::common::{ActorHandle, BrokerRef, HaltSignal, ParentRef};
 use crate::message::Envelope;
@@ -96,7 +96,9 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
     /// Nothing outside stops waiting because of the split: `ActorHandle::stop`
     /// waits on the handle's tracker, and the loop's task cannot finish until
     /// it has awaited this one.
-    pub(crate) start_tasks: TaskTracker,
+    ///
+    /// Made by the first child, because most actors supervise nobody.
+    pub(crate) start_tasks: OnceLock<TaskTracker>,
 
     /// MPSC receiver for incoming messages.
     pub(crate) inbox: Receiver<Envelope>,
@@ -127,7 +129,7 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
     /// Carried on the actor rather than read off `ActorConfig` at each decision
     /// because the configuration is consumed at construction. `None` means the
     /// framework defaults apply.
-    pub(crate) restart_limiter_config: Option<RestartLimiterConfig>,
+    pub(crate) restart_limiter_config: Option<Arc<RestartLimiterConfig>>,
     /// Whether to automatically expose this actor for IPC access when started.
     /// When `true`, the actor will be registered with the IPC system using its ERN root name.
     pub(crate) expose_for_ipc: bool,
@@ -137,7 +139,7 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
     /// task, so supervision state needs no lock and cannot be touched
     /// concurrently. Only meaningful once the actor is running; the [`Idle`] copy
     /// is always empty.
-    pub(crate) supervision: SupervisionRegistry,
+    pub(crate) supervision: Supervision,
     /// Phantom data to associate the `ActorState` type parameter.
     _actor_state: std::marker::PhantomData<ActorState>,
 }

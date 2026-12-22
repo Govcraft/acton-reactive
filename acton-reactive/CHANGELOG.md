@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ManagedActor::follow` lets any number of actors share them. An actor
   with a dozen handlers of its own spends about a kilobyte on the table.
   One that follows a behavior spends a pointer.
+- `runtime::sync::CancellationToken::never` gives an operation a token
+  that nothing can cancel. It allocates nothing.
 
 ### Changed
 
@@ -33,6 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   share. Cloning one allocates nothing and storing one takes a word, down
   from 80 bytes plus a copy of the broker's handle. The public `broker`
   field is now the method `broker()`, which returns `Option<&BrokerRef>`.
+- **Breaking:** `ActorConfig::with_restart_limiter` takes anything that
+  converts into an `Arc<RestartLimiterConfig>`, so that many children can
+  share one, and is no longer a `const fn`. A `RestartLimiterConfig` still
+  works as it is.
+- An actor without children keeps no supervision record and no tracker for
+  their starts. A supervisor keeps restart history for a child only once
+  it has some, and a status channel only while somebody holds its
+  `SupervisedChild`. A cancellation token with one waiter needs no extra
+  allocation.
 - On a target without threads, `runtime::Builder::build` starts no
   workers and `spawn_blocking` runs on the driving thread. Both used to
   fail. Native targets behave as before.

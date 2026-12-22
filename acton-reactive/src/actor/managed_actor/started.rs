@@ -701,7 +701,9 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             self.inbox.is_closed(),
             "the inbox must be closed first, or a start delivering into it can never finish"
         );
-        await_start_tasks(&self.start_tasks, self.id()).await;
+        if let Some(start_tasks) = self.start_tasks.get() {
+            await_start_tasks(start_tasks, self.id()).await;
+        }
 
         // A start that *did* deliver, just before the loop exited, is sitting in
         // the closed inbox right now holding a running child. Nobody is adding
