@@ -21,6 +21,13 @@ export const navigation = [
     ],
   },
   {
+    title: 'Live Demos',
+    links: [
+      { title: 'Regrowth: supervision', href: '/docs/demos/regrowth' },
+      { title: 'Starburst: scale', href: '/docs/demos/starburst' },
+    ],
+  },
+  {
     title: 'Building Apps',
     links: [
       { title: 'Parent-child actors', href: '/docs/building-apps/parent-child-actors' },

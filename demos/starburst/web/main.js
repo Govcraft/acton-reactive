@@ -19,6 +19,9 @@ const STARS_A_WORKER = 8500;
 // each gigabyte the computer has. They fill about a third of it.
 const STARS_A_CORE = 25000;
 const STARS_A_GIGABYTE = 125000;
+// How many to start with at most on a phone or a tablet, which closes a page
+// that takes much memory.
+const STARS_IN_HAND = 30000;
 const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3], [4, 4]];
 // How many words the actors say one thing in.
 const WORDS = 7;
@@ -481,7 +484,7 @@ function explain(problem) {
 const spareCores = () => Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
 
 /** How many stars to start with on this computer. Not every browser says how much memory there is. */
-const fitting = () => Math.min(MOST, spareCores() * STARS_A_CORE, (navigator.deviceMemory || 8) * STARS_A_GIGABYTE);
+const fitting = () => Math.min(matchMedia("(pointer: coarse)").matches ? STARS_IN_HAND : MOST, spareCores() * STARS_A_CORE, (navigator.deviceMemory || 8) * STARS_A_GIGABYTE);
 
 /** How many workers look after a sky of so many stars, in columns and rows. */
 function grid(stars) {
@@ -556,7 +559,7 @@ async function open() {
     module = await WebAssembly.compile(await (await fetch(new URL("./pkg/starburst_bg.wasm", import.meta.url))).arrayBuffer());
     await init({ module_or_path: module });
   } catch (error) {
-    explain(`The actor runtime did not load: ${error.message}. Run “make starburst” to build it, then reload.`);
+    explain(`The actor runtime did not load: ${error.message}. Reload the page to try again.`);
     return;
   }
 
@@ -1585,6 +1588,13 @@ async function open() {
   show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
+  // A browser may keep a page that someone has left, to go back to it at once.
+  // It would keep all the stars too, so their workers end here. Whoever comes
+  // back gets a new sky.
+  addEventListener("pagehide", () => hosts.forEach(({ worker }) => worker.terminate()));
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) location.reload();
+  });
   // A hidden tab gets no frames, but the actors keep reporting.
   setInterval(count, 400);
   setInterval(balance, 1000);

@@ -162,7 +162,7 @@ Restarted only on abnormal termination (a panic with `catch-handler-panics` disa
 
 ## Supervision strategies
 
-A strategy is the **supervisor's** setting. It decides *which* children are restarted when one of them fails. There is no default, because only you know whether the children depend on each other.
+A strategy is the **supervisor's** setting. It decides *which* children are restarted when one of them fails. There is no default, because only you know whether the children depend on each other. To watch each one at work, hurt a cell in the [Regrowth demo](/docs/demos/regrowth).
 
 ```rust
 let pipeline = runtime.new_supervisor::<Pipeline>(SupervisionStrategy::RestForOne);
@@ -183,19 +183,19 @@ A child that supervises children of its own is made the same way. Pass a `Superv
 
 Restart only the failed child. Other children keep running.
 
-**Use when**: children are independent.
+**Use when**: children are independent. [See it in the lining of a gut](/demos/regrowth/index.html#one-for-one).
 
 ### OneForAll
 
 Stop every child, then bring them all back, so the group starts from a consistent state.
 
-**Use when**: children are interdependent, and one failing could leave the others holding stale assumptions.
+**Use when**: children are interdependent, and one failing could leave the others holding stale assumptions. [See it in cells that ripen together](/demos/regrowth/index.html#one-for-all).
 
 ### RestForOne
 
 Stop and restart the failed child and every child started after it, preserving start order.
 
-**Use when**: children have sequential dependencies.
+**Use when**: children have sequential dependencies. [See it in a nerve](/demos/regrowth/index.html#rest-for-one).
 
 ### How a group restart is carried out
 

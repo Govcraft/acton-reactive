@@ -105,7 +105,9 @@ a {
   position: fixed;
   top: clamp(0.8rem, 2vw, 2rem);
   right: clamp(1rem, 2.6vw, 3rem);
-  text-shadow: 0 0 0.4em #000, 0 0 0.9em #000;
+  padding: 0.2rem 0.7rem 0.25rem;
+  border-radius: 0.35rem;
+  background: rgb(0 0 0 / 0.75);
 }
 
 .docs:hover {
