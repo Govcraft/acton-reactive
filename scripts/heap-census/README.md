@@ -1,0 +1,75 @@
+# Measure actor heap use
+
+This standalone program installs DHAT as its own allocator. The framework,
+production binaries and [Criterion benchmarks](../criterion/README.md) keep
+their normal allocator. Run the census separately from timing experiments.
+
+From the repository root, run
+
+```sh
+python3 scripts/heap-census/census.py target/heap-before --shutdown
+```
+
+Use a fresh output directory for each run. The script builds a release
+executable with line numbers, runs each workload in a fresh process and
+writes `summary.csv`, a binary hash, DHAT profiles and logs. To check how the
+live heap grows with the number of actors, multiply the population.
+
+```sh
+python3 scripts/heap-census/census.py target/heap-larger --scale 4 --cases roots shared supervised watched
+```
+
+To profile just one workload with an exact count, run
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=false cargo run --release --locked --manifest-path scripts/heap-census/Cargo.toml -- ask 1000 asks.json
+```
+
+## What is counted
+
+Every case uses a current-thread runtime with default features. The program
+starts the broker and completes a warm-up request and shutdown of one actor
+before tracing. Each profile covers just the measurement interval. Open the
+JSON file in a DHAT viewer to trace the allocations to their call sites.
+
+| Case | Unit and end of measurement |
+| --- | --- |
+| `roots` | One live counter with two individually registered handlers |
+| `shared` | One live counter sharing the same two handlers through a `Behavior` |
+| `supervised` | One live child following the shared behavior, with its observer dropped |
+| `watched` | The same child with a retained `SupervisedChild` observer |
+| `lifecycle` | One actor created, started and stopped in a shared system |
+| `clone` | One handle cloned and dropped |
+| `send` | One increment processed by a synchronous mutable handler |
+| `read_sync`, `read_async` | One read-only handler invocation updating a shared atomic sum |
+| `ask`, `relay` | One verified reply, direct or through a second actor |
+| `ask_bytes` | A request and reply, each with its own 4 KiB byte vector |
+| `broadcast` | One verified subscriber delivery, eight per publication |
+| `spawn` | One spawned and joined task |
+| `channel` | One integer delivered through a 64-slot mailbox |
+
+Population cases check every actor with a request and measure before dropping
+the handles. The caller's vectors and the supervisor itself are created before
+tracing. The supervisor's growing child registry is included. Traffic cases
+reuse the actors. The send and read batches include one verification request.
+Broadcasts include a flush and a check of each subscriber's total.
+
+## Read the CSV
+
+- Divide `live_bytes` by `units` for the average retained heap per live actor.
+  This includes growth in shared registries. Their capacity changes in steps.
+- Divide `total_blocks` and `total_bytes` by `units` for allocation calls and
+  requested bytes per operation. DHAT counts reallocations, including the full
+  requested size on growth. Queue growth and acknowledgements are amortized.
+- `peak_bytes` and `peak_blocks` describe the same instant, when live bytes
+  peaked. All byte figures concern allocations traced by the Rust allocator.
+  They exclude stack space, allocator overhead and memory allocated before
+  profiling began.
+- `--shutdown` runs each case a second time, tracing through application and
+  scheduler teardown. `after_bytes` and `after_blocks` are totals for that
+  second process. A live allocation at this point can be a process-wide cache.
+  Check its stack and how it scales with the workload before calling it a leak.
+
+Use the same counts, build options and machine on both sides of a comparison.
+The wrapper sets empty XDG configuration directories and disables logging.
+`--binary` accepts an already built executable for a repeat run.

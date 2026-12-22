@@ -1,0 +1,299 @@
+//! Keep the same ordered handlers and completion checks as the scheduler benchmark.
+use crate::{Experiment, Sample};
+use acton_reactive::prelude::{
+    ActorConfig, ActorHandle, ActorHandleInterface, ActorRuntime, Behavior, BrokerRequest,
+    FlushBroadcasts, Idle, ManagedActor, Reply, Request, Subscribable,
+};
+use acton_reactive::runtime::{self, Runtime};
+use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const CASES: &[&str] = &[
+    "roots",
+    "shared",
+    "supervised",
+    "watched",
+    "lifecycle",
+    "clone",
+    "send",
+    "read_sync",
+    "read_async",
+    "ask",
+    "ask_bytes",
+    "relay",
+    "broadcast",
+    "spawn",
+    "channel",
+];
+
+#[derive(Debug, Default)]
+struct Counter(u64);
+
+#[derive(Debug, Clone)]
+struct Increment(u64);
+
+#[derive(Debug, Clone)]
+struct Take;
+
+impl Request for Take {
+    type Response = u64;
+}
+
+#[derive(Debug, Clone)]
+struct Bytes(Vec<u8>);
+
+impl Request for Bytes {
+    type Response = Vec<u8>;
+}
+
+fn configure(actor: &mut ManagedActor<Idle, Counter>) {
+    actor.mutate_on_sync::<Increment>(|state, ctx| {
+        state.model.0 += ctx.message().0;
+    });
+    actor.mutate_on::<Take>(|state, ctx| {
+        let reply = ctx.reply_envelope();
+        let value = std::mem::take(&mut state.model.0);
+        Reply::pending(async move { reply.send(value).await })
+    });
+}
+
+async fn counter(app: &mut ActorRuntime) -> ActorHandle {
+    let mut actor = app.new_actor::<Counter>();
+    configure(&mut actor);
+    actor.start().await
+}
+
+// A mutation at the end is a barrier for all the read-only futures.
+async fn reader(app: &mut ActorRuntime, synchronous: bool) -> ActorHandle {
+    let mut actor = app.new_actor::<Counter>();
+    let result = Arc::new(AtomicU64::new(0));
+    let sum = Arc::clone(&result);
+    if synchronous {
+        actor.act_on_sync::<Increment>(move |_, ctx| {
+            sum.fetch_add(ctx.message().0, Ordering::Relaxed);
+        });
+    } else {
+        actor.act_on::<Increment>(move |_, ctx| {
+            let sum = Arc::clone(&sum);
+            let delta = ctx.message().0;
+            Reply::pending(async move {
+                sum.fetch_add(delta, Ordering::Relaxed);
+            })
+        });
+    }
+    actor.mutate_on::<Take>(move |_, ctx| {
+        let reply = ctx.reply_envelope();
+        let value = result.swap(0, Ordering::Relaxed);
+        Reply::pending(async move { reply.send(value).await })
+    });
+    actor.start().await
+}
+
+async fn verify(actor: &ActorHandle, expected: u64) {
+    assert_eq!(actor.ask(Take).await.expect("get count"), expected);
+}
+
+pub async fn warm(app: &mut ActorRuntime) {
+    let actor = counter(app).await;
+    verify(&actor, 0).await;
+    actor.stop().await.expect("stop warmup actor");
+    app.broker()
+        .ask(FlushBroadcasts)
+        .await
+        .expect("flush warmup");
+    // A successful ask can cancel its deadline before the clock thread has
+    // even started. Let it fire once so its startup allocations stay out.
+    runtime::time::sleep(Duration::from_millis(2)).await;
+}
+
+async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    // The caller's storage for counters and observers is outside the measured region.
+    let mut counters = Vec::with_capacity(run.count as usize);
+    let mut observers = Vec::with_capacity(run.count as usize);
+    let supervised = matches!(run.name.as_str(), "supervised" | "watched");
+    let parent = if supervised {
+        Some(counter(app).await)
+    } else {
+        None
+    };
+    let profile = run.begin();
+    let behavior = (run.name != "roots").then(|| Behavior::new(configure));
+    for i in 0..run.count {
+        let handle = if let Some(supervisor) = &parent {
+            let config =
+                ActorConfig::for_supervised_child(format!("counter-{i}"), supervisor.clone(), None)
+                    .expect("configure supervised child");
+            let handlers = behavior.clone().expect("shared child behavior");
+            let mut child = supervisor
+                .supervise_with::<Counter>(app, config, move |actor| {
+                    actor.follow(&handlers);
+                })
+                .await
+                .expect("register supervised child");
+            let handle = child.wait_running().await.expect("child ready");
+            if run.name == "watched" {
+                observers.push(child);
+            }
+            handle
+        } else {
+            let mut actor = app.new_actor::<Counter>();
+            if let Some(handlers) = &behavior {
+                actor.follow(handlers);
+            } else {
+                configure(&mut actor);
+            }
+            actor.start().await
+        };
+        verify(&handle, 0).await;
+        counters.push(handle);
+    }
+    // A final turn lets the most recently started task return to its receive loop.
+    runtime::task::yield_now().await;
+    black_box((&counters, &observers));
+    run.sample(profile, u64::from(run.count))
+}
+
+async fn traffic(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let handle = if run.name == "relay" {
+        let target = counter(app).await;
+        let mut relay = app.new_actor::<Counter>();
+        relay.mutate_on::<Take>(move |_, ctx| {
+            let target = target.clone();
+            let reply = ctx.reply_envelope();
+            Reply::pending(async move {
+                let value = target.ask(Take).await.expect("relay request");
+                reply.send(value).await;
+            })
+        });
+        relay.start().await
+    } else if run.name.starts_with("read_") {
+        reader(app, run.name == "read_sync").await
+    } else {
+        counter(app).await
+    };
+    verify(&handle, 0).await;
+    let profile = run.begin();
+    match run.name.as_str() {
+        "send" | "read_sync" | "read_async" => {
+            for _ in 0..run.count {
+                handle.send(Increment(1)).await;
+            }
+            verify(&handle, u64::from(run.count)).await;
+        }
+        "clone" => {
+            for _ in 0..run.count {
+                drop(black_box(handle.clone()));
+            }
+        }
+        _ => {
+            for _ in 0..run.count {
+                verify(&handle, 0).await;
+            }
+        }
+    }
+    run.sample(profile, u64::from(run.count))
+}
+
+async fn ask_bytes(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    // One allocation for the caller's payload and one for the actor's response.
+    // Any other 4 KiB buffer in the profile is an additional copy.
+    let mut actor = app.new_actor::<Counter>();
+    actor.mutate_on::<Bytes>(|_, ctx| {
+        let reply = ctx.reply_envelope();
+        let request = &ctx.message().0;
+        let response = vec![request[0] + 1; request.len()];
+        Reply::pending(async move { reply.send(response).await })
+    });
+    let handle = actor.start().await;
+    let exchange = async || {
+        let answer = handle.ask(Bytes(vec![41; 4096])).await.expect("reply");
+        assert_eq!(answer, [42; 4096]);
+    };
+    exchange().await;
+    let profile = run.begin();
+    for _ in 0..run.count {
+        exchange().await;
+    }
+    run.sample(profile, u64::from(run.count))
+}
+
+async fn broadcast(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    const SUBSCRIBERS: u64 = 8;
+    let mut counters = Vec::new();
+    for _ in 0..SUBSCRIBERS {
+        let handle = counter(app).await;
+        handle.subscribe::<Increment>().await;
+        counters.push(handle);
+    }
+    let broker = app.broker();
+    let publish = async |count: u32| {
+        for _ in 0..count {
+            broker.send(BrokerRequest::new(Increment(1))).await;
+        }
+        broker.ask(FlushBroadcasts).await.expect("flush broadcasts");
+        for handle in &counters {
+            verify(handle, u64::from(count)).await;
+        }
+    };
+    publish(1).await;
+    let profile = run.begin();
+    publish(run.count).await;
+    run.sample(profile, u64::from(run.count) * SUBSCRIBERS)
+}
+
+async fn channel(run: &Experiment, runtime: &Runtime) -> Sample {
+    let count = run.count;
+    let (tx, mut rx) = runtime::mpsc::channel(64);
+    let task = runtime.spawn(async move {
+        for expected in 0..count {
+            assert_eq!(rx.recv().await, Some(expected));
+        }
+    });
+    let profile = run.begin();
+    for i in 0..count {
+        tx.send(i).await.expect("send through channel");
+    }
+    task.await.expect("complete all receives");
+    run.sample(profile, u64::from(count))
+}
+
+pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime) -> Sample {
+    match run.name.as_str() {
+        "roots" | "shared" | "supervised" | "watched" => population(run, app).await,
+        "broadcast" => broadcast(run, app).await,
+        "ask_bytes" => ask_bytes(run, app).await,
+        "channel" => channel(run, runtime).await,
+        "lifecycle" => {
+            let profile = run.begin();
+            for _ in 0..run.count {
+                app.new_actor::<Counter>()
+                    .start()
+                    .await
+                    .stop()
+                    .await
+                    .expect("stop actor");
+            }
+            app.broker()
+                .ask(FlushBroadcasts)
+                .await
+                .expect("drain retirement messages");
+            run.sample(profile, u64::from(run.count))
+        }
+        "spawn" => {
+            let profile = run.begin();
+            for i in 0..run.count {
+                assert_eq!(
+                    runtime
+                        .spawn(async move { black_box(i) })
+                        .await
+                        .expect("join task"),
+                    i
+                );
+            }
+            run.sample(profile, u64::from(run.count))
+        }
+        _ => traffic(run, app).await,
+    }
+}

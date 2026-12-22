@@ -1,0 +1,27 @@
+[package]
+name = "acton-heap-census"
+version = "0.1.0"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "Heap and allocation profiles for Acton actors"
+edition = "2021"
+
+[dependencies]
+acton-reactive = { version = "11.1.0", path = "../../acton-reactive" }
+dhat = "0.3.3"
+
+# Keep allocation tracing out of the workspace and of normal timing runs.
+[workspace]
+
+[profile.release]
+debug = 1
+strip = false
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"
