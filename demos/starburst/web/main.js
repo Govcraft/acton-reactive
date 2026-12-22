@@ -13,8 +13,12 @@ const CARE = [
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
 const MOST = 12000;
-// How much of the width and of the height of the sky the screen shows.
-const SHOWN = 0.5;
+// How many stars fill a window. A sky of more is drawn no smaller: it goes
+// on further beyond the edges, and the window never shows more than half of
+// its width.
+const FULL = 12000;
+const ROOM = 95;
+const WIDEST_VIEW = 0.5;
 // How long the flash of a supernova takes, how long its gas glows, and
 // how long that keeps going the way its star went.
 const FLASH_MS = 2600;
@@ -557,8 +561,12 @@ async function open() {
   // places and lengths on the page count from the corner of what it shows.
   let wide = 1;
   let tall = 1;
+  // How much of the width and of the height of the sky the screen shows.
+  let shown = WIDEST_VIEW;
+  /** How many stars this window has room for. */
+  const windowful = () => Math.min(FULL, (canvas.clientWidth * canvas.clientHeight) / ROOM);
   /** Where in the window a place is that arrived as two shares of the sky. */
-  const settle = (packed) => [packed & 0xffff, packed >>> 16].map((share, way) => (share / 65535 - (1 - SHOWN) / 2) * ((way === 0 ? wide : tall) / SHOWN));
+  const settle = (packed) => [packed & 0xffff, packed >>> 16].map((share, way) => (share / 65535 - (1 - shown) / 2) * ((way === 0 ? wide : tall) / shown));
   let shape = 1;
   let care = 0;
   let seed = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -575,7 +583,8 @@ async function open() {
     looks.fill(-1);
     hover(-1);
     field = new Field(stars, shape, care, seed);
-    [wide, tall] = Array.from(field.extent(), (side) => side * SHOWN);
+    shown = Math.min(WIDEST_VIEW, Math.sqrt(windowful() / stars));
+    [wide, tall] = Array.from(field.extent(), (side) => side * shown);
     handledBefore = field.handled();
     rate = 0;
     notice.hidden = false;
@@ -1124,7 +1133,7 @@ async function open() {
 
   fit();
   // As many as this window has room for, until someone chooses.
-  crowd.value = (canvas.clientWidth * canvas.clientHeight) / 95;
+  crowd.value = windowful();
   show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
