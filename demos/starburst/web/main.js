@@ -1,19 +1,25 @@
-// Draws the sky and carries the pointer to the actors. Where a star
-// drifts, how hot it is, when it explodes, which cluster takes it in and
-// what forms in its place is decided in WebAssembly, by the actors
-// themselves. This file only paints what they report.
+// Draws the sky and carries the pointer to the actors. Every star is
+// drawn from the two vectors it reports, where it is and how it moves,
+// and from nothing else. What pulls on it, when it explodes, which
+// cluster takes it in and what is left of it is decided in WebAssembly,
+// by the actors themselves.
 
 import init, { Field } from "./pkg/starburst.js";
 
 // How a cluster restarts its stars, in the order the actors number them.
 const CARE = [
-  { how: "one for one", says: "The cluster forms a new star in its place. The others burn on." },
+  { how: "one for one", says: "The cluster starts that star again. The others burn on." },
   { how: "one for all", says: "The whole cluster collapses, and every star in it forms again." },
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
 const MOST = 3000;
 const NOVA_MS = 950;
 const FADE_MS = 260;
+// Supernovae that can be drawn at once, after the stars.
+const RINGS = 160;
+const POINTS = MOST + RINGS;
+// What a star has become, as the actors number it.
+const [DWARF, NEUTRON, HOLE] = [1, 2, 3];
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("lights");
@@ -21,9 +27,12 @@ const marks = $("marks");
 const notice = $("notice");
 const whole = new Intl.NumberFormat("en-US");
 
-// Every star is one point. The shader gives a living star a core and a
-// halo in the colour of its temperature, and an exploding one a flash
-// and a ring that widens as it fades.
+// Every star is one point. The shader gives a star a core and a halo in
+// the colour of its temperature, a singularity a ring of light around
+// nothing, and a supernova a flash and a ring that widens as it fades.
+// The last number of its look is the age of a supernova, or below zero
+// -1 for a star, -2 for a white dwarf, -3 for a neutron star and -4 for
+// a singularity.
 const STAR_VERTEX = `
 attribute vec2 at;
 attribute vec4 look;
@@ -35,9 +44,9 @@ varying vec4 seen;
 void main() {
   seen = look;
   float nova = look.w;
-  float size = nova >= 0.0 ? unit * (5.0 + 16.0 * nova) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
+  float size = nova >= 0.0 ? unit * (5.0 + 16.0 * nova) : nova < -1.5 ? max(4.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
   vec2 clip = at / view * 2.0 - 1.0;
-  bool hidden = look.x < 0.0 && nova < 0.0;
+  bool hidden = look.x < 0.0;
   gl_Position = hidden ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
   gl_PointSize = min(widest, size * ratio);
 }`;
@@ -66,6 +75,15 @@ void main() {
     float ring = exp(-pow((d - (0.12 + 0.76 * age)) * width, 2.0)) * (1.0 - age);
     float flash = exp(-d * d * (5.0 + 70.0 * age)) * pow(1.0 - age, 2.0) * 1.7;
     colour = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.5, 0.72), age) * ring * 0.85 + vec3(1.0, 0.97, 0.92) * flash;
+  } else if (seen.w < -3.5) {
+    float ring = exp(-pow((d - 0.5) * 9.0, 2.0));
+    float haze = exp(-pow((d - 0.56) * 3.6, 2.0));
+    colour = vec3(1.0, 0.74, 0.42) * ring * 0.95 + vec3(0.72, 0.36, 0.9) * haze * 0.3;
+  } else if (seen.w < -1.5) {
+    float core = exp(-d * d * 26.0);
+    float halo = exp(-d * d * 5.0);
+    vec3 c = seen.w < -2.5 ? vec3(0.45, 0.8, 1.0) : vec3(0.82, 0.88, 1.0);
+    colour = c * (core * 1.1 + halo * 0.24) * seen.x;
   } else {
     float light = seen.x;
     float core = exp(-d * d * 30.0);
@@ -135,29 +153,27 @@ function explain(problem) {
 function blank() {
   const floats = () => new Float32Array(MOST);
   return {
-    // 0 for a number no star has, 1 for a free star, 2 for one in a cluster.
-    state: new Uint8Array(MOST),
     alive: new Uint8Array(MOST),
+    // Whether it has been drawn where it is now.
     placed: new Uint8Array(MOST),
     formed: new Uint8Array(MOST),
     life: new Uint32Array(MOST),
+    kind: new Uint8Array(MOST),
+    // The cluster that supervises it, or -1 for the sky.
     cluster: new Int32Array(MOST).fill(-1),
-    order: new Int32Array(MOST),
     turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
-    // Where a star of a cluster is drawn, measured from the middle of a
-    // cluster that has not turned, and whether that is still to be worked
-    // out from where it was drawn as a free star.
-    local: new Float32Array(MOST * 2),
-    fresh: new Uint8Array(MOST),
-    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), heat: floats(), warmth: floats(), mass: floats(), leanX: floats(), leanY: floats() },
-    drawn: { heat: floats(), warmth: floats(), mass: floats(), leanX: floats(), leanY: floats() },
-    burstAt: new Float64Array(MOST).fill(-1e9),
     fadedAt: new Float64Array(MOST).fill(-1e9),
+    // The star it has become part of.
+    into: new Int32Array(MOST).fill(-1),
+    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), heat: floats(), warmth: floats(), mass: floats() },
+    drawn: { heat: floats(), warmth: floats(), mass: floats() },
+    // Where and when stars exploded, the newest over the oldest.
+    rings: Array.from({ length: RINGS }, () => ({ x: 0, y: 0, at: -1e9 })),
     clusters: [],
     novae: 0,
     reformed: 0,
-    merged: 0,
+    met: 0,
     medium: 0,
     ready: false,
   };
@@ -195,11 +211,10 @@ async function open() {
   const sky = $("sky");
   const [grain, widest, massive] = Field.measures();
   const mostClusters = Math.ceil(MOST / 6) + 1;
-  const slots = Field.slots(MOST);
 
   const largest = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
-  const places = new Float32Array(MOST * 2);
-  const looks = new Float32Array(MOST * 4).fill(-1);
+  const places = new Float32Array(POINTS * 2);
+  const looks = new Float32Array(POINTS * 4).fill(-1);
   const glowPlaces = new Float32Array(mostClusters * 2);
   const glows = new Float32Array(mostClusters * 4);
   const buffers = { places: gl.createBuffer(), looks: gl.createBuffer(), glowPlaces: gl.createBuffer(), glows: gl.createBuffer() };
@@ -220,7 +235,7 @@ async function open() {
   let height = 0;
 
   // The sky that is running, and what was asked of it.
-  const dials = ["shock", "cooling", "giants", "wind", "gravity"].map($);
+  const dials = ["shock", "cooling", "giants", "wind"].map($);
   const dialled = () => Uint32Array.from(dials, (dial) => Number(dial.value));
   let field = null;
   let s = blank();
@@ -269,50 +284,24 @@ async function open() {
         s.medium = b / 256;
       } else if (kind === 5) {
         const [x, y] = [((b & 0xffff) / 65535) * wide, (b >>> 16) / 65535];
-        s.clusters[who] = {
-          x,
-          y,
-          // What it last said: where it was, how it drifted and turned.
-          told: { x, y, vx: 0, vy: 0, angle: 0, spin: 0, at: now },
-          angle: 0,
-          cos: 1,
-          sin: 0,
-          members: [],
-          stars: 0,
-          cloud: 0,
-          cloudDrawn: 0,
-          metals: 0,
-          grown: 0,
-        };
+        s.clusters[who] = { x, y, radius: grain, told: { x, y, radius: grain }, members: 0, stars: 0, cloud: 0, cloudDrawn: 0, metals: 0 };
       } else if (kind === 8) {
         const cluster = s.clusters[who];
         if (!cluster) continue;
-        cluster.stars = (b & 0xffff) / 256;
-        cluster.cloud = (b >>> 16) / 256;
+        cluster.stars = (b & 0xffff) / 64;
+        cluster.cloud = (b >>> 16) / 64;
+        cluster.members = c & 0xffff;
         cluster.metals = ((c >>> 16) & 255) / 255;
       } else if (kind === 12) {
         const cluster = s.clusters[who];
         if (!cluster) continue;
-        cluster.told = {
-          x: ((b & 0xffff) / 65535) * wide,
-          y: (b >>> 16) / 65535,
-          vx: (((c & 0xffff) / 65535) * 2 - 1) * 0.25,
-          vy: (((c >>> 16) / 65535) * 2 - 1) * 0.25,
-          angle: ((d & 0xffff) / 65535) * Math.PI * 2,
-          spin: ((d >>> 16) / 65535) * 4 - 2,
-          at: now,
-        };
+        cluster.told = { x: ((b & 0xffff) / 65535) * wide, y: (b >>> 16) / 65535, radius: (c & 0xffff) / 65535 };
       } else if (kind === 13) {
-        // It ran into a heavier cluster and let its stars go. Any that
-        // are still here drift on from where they are drawn.
-        const cluster = s.clusters[who];
-        if (!cluster) continue;
-        for (const star of cluster.members) {
-          if (star === undefined || s.cluster[star] !== who) continue;
-          setFree(s, star, now);
+        // Its stars move back out to the sky, or into another cluster.
+        for (let star = 0; star < MOST; star += 1) {
+          if (s.cluster[star] === who) s.cluster[star] = -1;
         }
         delete s.clusters[who];
-        s.merged += 1;
       } else if (who >= MOST) {
         continue;
       } else if (kind === 1) {
@@ -323,46 +312,34 @@ async function open() {
         s.seenAt[who] = now;
         s.told.heat[who] = (d & 255) / 255;
         s.told.warmth[who] = ((d >>> 8) & 255) / 255;
-        s.told.mass[who] = (((d >>> 16) & 255) / 255) * 2;
+        s.told.mass[who] = (((d >>> 16) & 255) / 255) * 4;
+        s.kind[who] = d >>> 24;
         if (!s.alive[who]) {
-          // A star nobody had seen: it starts dark where it is.
+          // It starts dark where it is.
           s.alive[who] = 1;
-          s.state[who] = 1;
           s.placed[who] = 0;
-          s.cluster[who] = -1;
           s.drawn.heat[who] = 0;
         }
-      } else if (kind === 2) {
-        s.told.leanX[who] = ((c & 0xffff) / 65535) * 2 - 1;
-        s.told.leanY[who] = ((c >>> 16) / 65535) * 2 - 1;
-        s.told.heat[who] = (d & 255) / 255;
-        s.told.warmth[who] = ((d >>> 8) & 255) / 255;
-        s.told.mass[who] = (((d >>> 16) & 255) / 255) * 2;
       } else if (kind === 3) {
-        s.burstAt[who] = now;
+        s.alive[who] = 0;
+        s.rings[s.novae % RINGS] = { x: places[who * 2], y: places[who * 2 + 1], at: now };
         s.novae += 1;
       } else if (kind === 4) {
         s.alive[who] = 0;
+        s.into[who] = -1;
         s.fadedAt[who] = now;
-        if (s.state[who] === 1) s.state[who] = 0;
+      } else if (kind === 14) {
+        s.alive[who] = 0;
+        s.into[who] = b;
+        s.fadedAt[who] = now;
+        s.cluster[who] = -1;
+        s.met += 1;
       } else if (kind === 6) {
-        const cluster = s.clusters[b];
-        if (!cluster) continue;
-        s.state[who] = 2;
         s.cluster[who] = b;
-        s.order[who] = c;
-        s.turn[who] = d;
-        s.told.leanX[who] = s.told.leanY[who] = s.drawn.leanX[who] = s.drawn.leanY[who] = 0;
-        s.fresh[who] = 1;
-        cluster.members[c] = who;
+        s.turn[who] = c;
       } else if (kind === 11) {
-        // Thrown out of its cluster: it is a free star again.
-        const cluster = s.clusters[b];
-        if (cluster && cluster.members[s.order[who]] === who) delete cluster.members[s.order[who]];
-        setFree(s, who, now);
+        if (s.cluster[who] === b) s.cluster[who] = -1;
       } else if (kind === 7) {
-        if (!s.alive[who]) s.drawn.heat[who] = 0;
-        s.alive[who] = 1;
         // A star that only changed clusters is the same star as before.
         s.reformed += s.formed[who] && s.life[who] !== b ? 1 : 0;
         s.formed[who] = 1;
@@ -371,20 +348,8 @@ async function open() {
     }
   }
 
-  /** A star of a cluster is free again: it drifts on from where it is drawn. */
-  function setFree(s, star, now) {
-    s.state[star] = 1;
-    s.cluster[star] = -1;
-    s.seenAt[star] = now;
-    s.told.x[star] = places[star * 2] / (width / wide);
-    s.told.y[star] = places[star * 2 + 1] / height;
-    s.told.vx[star] = s.told.vy[star] = 0;
-  }
-
   // The pointer.
   let hovered = -1;
-  let kin = [];
-  let reached = [];
   let pressed = false;
   let pointerX = 0;
   let pointerY = 0;
@@ -410,18 +375,14 @@ async function open() {
 
   /** The stars that would form again if this one exploded, itself included. */
   function kinOf(star) {
-    const cluster = s.clusters[s.cluster[star]];
-    if (!cluster || care === 0) return [star];
+    const cluster = s.cluster[star];
+    if (cluster < 0 || care === 0) return [star];
     // A cluster restarts with a star every star it took in after it.
-    return cluster.members.filter((member) => member !== undefined && (care === 1 || s.turn[member] >= s.turn[star]));
-  }
-
-  /** The stars this one exchanges light with. A free star has none. */
-  function reachedBy(star) {
-    const cluster = s.clusters[s.cluster[star]];
-    if (!cluster) return [];
-    const orders = Field.linked(s.order[star], cluster.members.length);
-    return Array.from(orders, (order) => cluster.members[order]).filter((member) => member !== undefined);
+    const kin = [];
+    for (let other = 0; other < MOST; other += 1) {
+      if (s.alive[other] && s.cluster[other] === cluster && (care === 1 || s.turn[other] >= s.turn[star])) kin.push(other);
+    }
+    return kin;
   }
 
   function hover(star) {
@@ -466,22 +427,20 @@ async function open() {
     if (portrait.star !== hovered) return;
     const mass = Math.max(portrait.mass, 1e-9);
     const bound = portrait.cluster !== undefined;
+    const what = ["", "A white dwarf. ", "A neutron star. ", "A singularity. "][portrait.kind];
     $("label-name").textContent = `star-${portrait.star}`;
-    if (bound) {
-      const again = portrait.life > 0 ? ` It is the ${ordinal(portrait.life + 1)} star with this number.` : "";
-      $("label-life").textContent = `Cluster ${portrait.cluster} supervises it and forms a new star here when this one explodes.${again}`;
-    } else {
-      const origin = portrait.life > 0 ? "It gathered from the gas earlier supernovae left." : "It has drifted since the sky began.";
-      $("label-life").textContent = `A free star. ${origin} Nobody supervises it, so its supernova is its end.`;
-    }
-    $("label-matter").textContent = `${portrait.mass.toFixed(2)} suns: ${percent(portrait.hydrogen / mass)} hydrogen, ${percent(portrait.helium / mass)} helium, ${percent(portrait.metals / mass)} heavier.`;
-    const fate = portrait.hydrogen <= 0 ? "It has burned all its hydrogen and gone dark." : portrait.mass >= massive ? "Heavy enough to collapse into a supernova when its hydrogen is gone." : "Too light to end in a supernova on its own.";
+    const keeper = bound ? `Cluster ${portrait.cluster} supervises it` : "The sky supervises it";
+    const again = portrait.life > 0 ? ` It is the ${ordinal(portrait.life + 1)} star with this number.` : "";
+    $("label-life").textContent = `${what}${keeper} and starts it again when it explodes.${again}`;
+    const pulls = portrait.ghost > 0.005 ? ` It has radiated ${portrait.ghost.toFixed(2)} more away and still pulls with them.` : "";
+    $("label-matter").textContent = `${portrait.mass.toFixed(2)} suns: ${percent(portrait.hydrogen / mass)} hydrogen, ${percent(portrait.helium / mass)} helium, ${percent(portrait.metals / mass)} heavier.${pulls}`;
+    const heavy = portrait.mass >= massive ? "Heavy enough to explode when its hydrogen is gone." : "Too light to explode by itself: it will end as a white dwarf.";
+    const fate = [heavy, "It has burned out and only cools.", "What is left of a star that exploded.", "Nothing that gets close gets away."][portrait.kind];
     $("label-heat").textContent = `At ${percent(portrait.heat)} of the heat it can take. ${fate}`;
     const others = kinOf(portrait.star).length - 1;
-    const along = others === 0 ? "only this star forms again" : `${whole.format(others)} more form again with it`;
-    $("label-care").textContent = bound
-      ? `Shines on ${portrait.neighbours} neighbours. Its cluster restarts ${CARE[care].how}: if it explodes, ${along}.`
-      : "Space tells it what pulls on it. It shines on nobody yet.";
+    const along = others === 0 ? "only this star starts again" : `${whole.format(others)} more start again with it`;
+    const pace = `Moves ${(portrait.speed * 100).toFixed(1)}% of the sky's height a second and pulls on the ${portrait.neighbours} bodies closest to it.`;
+    $("label-care").textContent = bound ? `${pace} Its cluster restarts ${CARE[care].how}: if it explodes, ${along}.` : pace;
     $("label-ern").textContent = `This entry is its reply to a message. It answers as ${portrait.name}`;
     const label = $("label");
     label.hidden = false;
@@ -491,7 +450,7 @@ async function open() {
     label.style.top = `${Math.max(8, y)}px`;
   }
 
-  /** Draws what is not a star: the brush and the hovered star's ties. */
+  /** Draws what is not a star: the brush, and the hovered star's course and kin. */
   let marked = false;
   function mark() {
     const busy = hovered >= 0 || pressed;
@@ -511,20 +470,18 @@ async function open() {
     }
     if (hovered < 0 || !s.alive[hovered]) return;
 
-    // Lines to the stars it messages, rings on the stars that would form
-    // again together with it.
-    kin = kinOf(hovered);
-    reached = reachedBy(hovered);
+    // A line along its velocity, as far as that takes it in two seconds,
+    // and rings on the stars that would start again together with it.
+    const kin = kinOf(hovered);
     const [x, y] = [places[hovered * 2], places[hovered * 2 + 1]];
-    pen.globalAlpha = 0.5;
-    pen.lineWidth = 1;
+    pen.globalAlpha = 0.8;
+    pen.lineWidth = 1.5;
     pen.strokeStyle = "#a9c6ff";
     pen.beginPath();
-    for (const other of reached) {
-      pen.moveTo(x, y);
-      pen.lineTo(places[other * 2], places[other * 2 + 1]);
-    }
+    pen.moveTo(x, y);
+    pen.lineTo(x + s.told.vx[hovered] * 2 * height, y + s.told.vy[hovered] * 2 * height);
     pen.stroke();
+    pen.lineWidth = 1;
     pen.strokeStyle = "#ece6d6";
     const ring = Math.max(3, grain * height * 0.55);
     for (const star of kin) {
@@ -544,92 +501,67 @@ async function open() {
     if (portrait) describe(portrait);
 
     const ease = 1 - Math.exp(-passed * 7);
-    const glide = 1 - Math.exp(-passed * 9);
-    const settle = 1 - Math.exp(-passed * 2.6);
+    const glide = 1 - Math.exp(-passed * 8);
     const across = width / wide;
-    // Each cluster drifts and turns on from what it last said.
-    for (const cluster of s.clusters) {
-      if (!cluster) continue;
-      const told = cluster.told;
-      const since = Math.min(1, (now - told.at) / 1000);
-      cluster.x += (told.x + told.vx * since - cluster.x) * glide;
-      cluster.y += (told.y + told.vy * since - cluster.y) * glide;
-      // The short way round to the angle it should have.
-      const ahead = told.angle + told.spin * since - cluster.angle;
-      cluster.angle += Math.atan2(Math.sin(ahead), Math.cos(ahead)) * glide;
-      cluster.cos = Math.cos(cluster.angle);
-      cluster.sin = Math.sin(cluster.angle);
-    }
     for (let star = 0; star < MOST; star += 1) {
       const look = star * 4;
-      const blast = (now - s.burstAt[star]) / NOVA_MS;
-      if (s.state[star] === 0 && blast >= 1 && now - s.fadedAt[star] > FADE_MS) {
-        looks[look] = looks[look + 3] = -1;
+      const [px, py] = [star * 2, star * 2 + 1];
+      const fade = s.alive[star] ? 1 : 1 - (now - s.fadedAt[star]) / FADE_MS;
+      if (fade <= 0) {
+        looks[look] = -1;
         continue;
       }
-      // Where it should be: in its place in a cluster, or where it said
-      // it was plus how far it has drifted since.
-      const cluster = s.clusters[s.cluster[star]];
-      let x;
-      let y;
-      if (cluster) {
-        const order = s.order[star];
-        const [cx, cy] = [cluster.x * across, cluster.y * height];
-        // Its place turns with the cluster. Heavy neighbours draw it a
-        // little out of it.
-        const tx = slots[order * 2] + s.drawn.leanX[star] * grain * 0.8;
-        const ty = slots[order * 2 + 1] + s.drawn.leanY[star] * grain * 0.8;
-        if (s.fresh[star] && s.placed[star]) {
-          // It slides into its place from where it joined.
-          const [dx, dy] = [(places[star * 2] - cx) / height, (places[star * 2 + 1] - cy) / height];
-          s.local[star * 2] = dx * cluster.cos + dy * cluster.sin;
-          s.local[star * 2 + 1] = dy * cluster.cos - dx * cluster.sin;
-        } else if (s.fresh[star]) {
-          s.local[star * 2] = tx;
-          s.local[star * 2 + 1] = ty;
+      if (s.alive[star]) {
+        // Where it said it was, plus how far its velocity has taken it
+        // since. What is left of the last error is made up for gently.
+        const since = Math.min(2, (now - s.seenAt[star]) / 1000);
+        const [vx, vy] = [s.told.vx[star] * across, s.told.vy[star] * height];
+        const [x, y] = [s.told.x[star] * across + vx * since, s.told.y[star] * height + vy * since];
+        if (s.placed[star]) {
+          places[px] += vx * passed;
+          places[py] += vy * passed;
+          places[px] += (x - places[px]) * glide;
+          places[py] += (y - places[py]) * glide;
+        } else {
+          places[px] = x;
+          places[py] = y;
+          s.placed[star] = 1;
         }
-        s.fresh[star] = 0;
-        s.local[star * 2] += (tx - s.local[star * 2]) * settle;
-        s.local[star * 2 + 1] += (ty - s.local[star * 2 + 1]) * settle;
-        const [lx, ly] = [s.local[star * 2], s.local[star * 2 + 1]];
-        places[star * 2] = cx + (lx * cluster.cos - ly * cluster.sin) * height;
-        places[star * 2 + 1] = cy + (lx * cluster.sin + ly * cluster.cos) * height;
-        s.placed[star] = 1;
-        x = places[star * 2];
-        y = places[star * 2 + 1];
-      } else {
-        const since = Math.min(1.5, (now - s.seenAt[star]) / 1000);
-        x = (s.told.x[star] + s.told.vx[star] * since) * across;
-        y = (s.told.y[star] + s.told.vy[star] * since) * height;
+      } else if (s.into[star] >= 0) {
+        // It falls into the star it becomes part of.
+        places[px] += (places[s.into[star] * 2] - places[px]) * glide * 2;
+        places[py] += (places[s.into[star] * 2 + 1] - places[py]) * glide * 2;
       }
-      if (s.placed[star]) {
-        places[star * 2] += (x - places[star * 2]) * glide;
-        places[star * 2 + 1] += (y - places[star * 2 + 1]) * glide;
-      } else {
-        places[star * 2] = x;
-        places[star * 2 + 1] = y;
-        s.placed[star] = 1;
-      }
-
-      for (const part of ["heat", "warmth", "mass", "leanX", "leanY"]) {
+      for (const part of ["heat", "warmth", "mass"]) {
         s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * ease;
       }
-      if (blast < 1) {
-        looks[look] = -1;
-        looks[look + 3] = blast;
-      } else if (s.alive[star]) {
-        const heat = s.drawn.heat[star];
-        looks[look] = 0.1 + 1.1 * heat ** 1.6;
-        looks[look + 1] = s.drawn.warmth[star];
-        looks[look + 2] = 0.6 + 0.7 * Math.min(1.6, s.drawn.mass[star]);
-        looks[look + 3] = -1;
+      const size = Math.sqrt(s.drawn.mass[star]);
+      const kind = s.kind[star];
+      if (kind === HOLE) {
+        looks[look] = fade;
+        looks[look + 2] = 2.2 + 1.6 * size;
+      } else if (kind === NEUTRON) {
+        // It turns, and its beam sweeps past.
+        looks[look] = fade * (0.75 + 0.45 * Math.sin(now / 90 + star));
+        looks[look + 2] = 2.2;
+      } else if (kind === DWARF) {
+        looks[look] = fade * (0.3 + 0.5 * s.drawn.heat[star]);
+        looks[look + 2] = 1.7;
       } else {
-        // A star that stopped without exploding dims out.
-        const fade = 1 - (now - s.fadedAt[star]) / FADE_MS;
-        looks[look] = fade > 0 ? Math.max(0, looks[look]) * fade : -1;
-        looks[look + 3] = -1;
+        looks[look] = fade * (0.1 + 1.1 * s.drawn.heat[star] ** 1.6);
+        looks[look + 1] = s.drawn.warmth[star];
+        looks[look + 2] = 0.55 + 0.75 * size;
       }
+      looks[look + 3] = -1 - kind;
     }
+    s.rings.forEach((ring, index) => {
+      const at = MOST + index;
+      const age = (now - ring.at) / NOVA_MS;
+      looks[at * 4] = age < 1 ? 1 : -1;
+      looks[at * 4 + 3] = Math.min(1, age);
+      places[at * 2] = ring.x;
+      places[at * 2 + 1] = ring.y;
+    });
 
     // The gas of each cluster: blue while it is as the universe made it,
     // rose once supernovae have enriched it.
@@ -638,21 +570,20 @@ async function open() {
       if (!cluster || count >= mostClusters) continue;
       const index = count;
       count += 1;
-      const members = Math.max(1, cluster.members.length);
+      for (const part of ["x", "y", "radius"]) cluster[part] += (cluster.told[part] - cluster[part]) * ease * 0.5;
       cluster.cloudDrawn += (cluster.cloud - cluster.cloudDrawn) * ease * 0.4;
-      cluster.grown += (members - cluster.grown) * ease * 0.3;
       glowPlaces[index * 2] = cluster.x * across;
       glowPlaces[index * 2 + 1] = cluster.y * height;
-      const amount = 0.05 + 0.07 * Math.min(1.5, cluster.cloudDrawn / (members * 0.25));
+      const amount = 0.05 + 0.07 * Math.min(1.5, cluster.cloudDrawn / (Math.max(1, cluster.members) * 0.1));
       const rich = Math.min(1, cluster.metals * 3.2);
-      glows.set([amount * (0.25 + 0.95 * rich), amount * (0.5 - 0.3 * rich), amount * (1.25 - 0.6 * rich), 3.4 * (Math.sqrt(cluster.grown) + 2)], index * 4);
+      glows.set([amount * (0.25 + 0.95 * rich), amount * (0.5 - 0.3 * rich), amount * (1.25 - 0.6 * rich), 4 + (5 * cluster.radius) / grain], index * 4);
     }
 
     gl.clear(gl.COLOR_BUFFER_BIT);
     const unit = grain * height;
     for (const [program, total, pairs] of [
       [glowProgram, count, [["at", 2, buffers.glowPlaces, glowPlaces], ["glow", 4, buffers.glows, glows]]],
-      [starProgram, MOST, [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]]],
+      [starProgram, POINTS, [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]]],
     ]) {
       if (total === 0) continue;
       gl.useProgram(program);
@@ -674,7 +605,6 @@ async function open() {
     cooling: (v) => `${(v / 1000).toFixed(1)} s`,
     giants: (v) => `${v}% of newborns`,
     wind: (v) => `${(v / 10).toFixed(1)}% a beat`,
-    gravity: (v) => `${v}% of usual`,
   };
   const show = () => {
     for (const dial of dials) $(`${dial.id}-out`).textContent = spoken[dial.id](Number(dial.value));
@@ -712,9 +642,12 @@ async function open() {
     }
     let free = 0;
     let bound = 0;
+    let holes = 0;
     for (let star = 0; star < MOST; star += 1) {
-      free += s.state[star] === 1 ? 1 : 0;
-      bound += s.state[star] === 2 ? 1 : 0;
+      if (!s.alive[star]) continue;
+      if (s.cluster[star] < 0) free += 1;
+      else bound += 1;
+      holes += s.kind[star] === HOLE ? 1 : 0;
     }
     if (!s.ready) {
       notice.textContent = `Starting ${whole.format(stars)} stars. ${whole.format(free)} are burning.`;
@@ -727,6 +660,8 @@ async function open() {
       $("rate").textContent = whole.format(Math.round(rate / 10) * 10);
       $("novae").textContent = whole.format(s.novae);
       $("formed").textContent = whole.format(s.reformed);
+      $("met").textContent = whole.format(s.met);
+      $("holes").textContent = whole.format(holes);
     }
     if (hovered >= 0) {
       if (s.alive[hovered]) field.inspect(hovered);

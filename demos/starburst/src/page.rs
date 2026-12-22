@@ -4,7 +4,7 @@
 
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Order, Portrait, Report, Sighting, Watch};
-use crate::space::{linked, scatter, slot, Care, GRAIN};
+use crate::space::{scatter, Care, GRAIN};
 use crate::stellar::{Laws, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
@@ -24,22 +24,16 @@ pub struct Field {
     troubles: UnboundedReceiver<String>,
 }
 
-/// The laws five dials stand for, in the order shock, cooling, giants,
-/// wind and gravity. A dial that is missing stays where it usually is.
+/// The laws four dials stand for, in the order shock, cooling, giants and
+/// wind. A dial that is missing stays where it usually is.
 fn laws(dials: &[u32]) -> Laws {
     let dial = |index: usize, usual: u32| dials.get(index).copied().unwrap_or(usual);
-    Laws::from_dials(
-        dial(0, 30),
-        dial(1, 4000),
-        dial(2, 3),
-        dial(3, 4),
-        dial(4, 100),
-    )
+    Laws::from_dials(dial(0, 30), dial(1, 4000), dial(2, 3), dial(3, 4))
 }
 
 #[wasm_bindgen]
 impl Field {
-    /// Starts a sky of `stars` free stars, `wide` times as wide as it is
+    /// Starts a sky of `stars` stars, `wide` times as wide as it is
     /// high. `care` says how every cluster will restart its stars: 0 one
     /// for one, 1 one for all, 2 rest for one. The same `seed` scatters
     /// the stars the same way.
@@ -91,26 +85,11 @@ impl Field {
         self.watch.handled()
     }
 
-    /// Two lengths and a mass the page draws by: the distance between
-    /// two neighbouring stars of a cluster, how wide a sky may be for
-    /// its height at most, and the mass from which a star ends in a
-    /// supernova.
+    /// Two lengths and a mass the page draws by: the length close to
+    /// which stars touch, how wide a sky may be for its height at most,
+    /// and the mass from which a star ends in a supernova.
     pub fn measures() -> Vec<f64> {
         vec![GRAIN, WIDEST, MASSIVE]
-    }
-
-    /// Where the first `count` stars to join a cluster sit, measured
-    /// from its middle: two numbers a star.
-    pub fn slots(count: u32) -> Vec<f64> {
-        (0..count)
-            .flat_map(|order| <[f64; 2]>::from(slot(order)))
-            .collect()
-    }
-
-    /// In a cluster of `members` stars, the stars that exchange light
-    /// with the `order`-th to join, each by when it joined.
-    pub fn linked(order: u32, members: u32) -> Vec<u32> {
-        linked(order, members)
     }
 
     /// Pours heat into these stars: `percent` of what a star can take.
@@ -119,8 +98,8 @@ impl Field {
     }
 
     /// Broadcasts new laws: the shock in percent, the cooling time in
-    /// milliseconds, the giants in percent, the wind in tenths of a
-    /// percent and gravity in percent of its usual strength.
+    /// milliseconds, the giants in percent and the wind in tenths of a
+    /// percent.
     pub fn decree(&self, dials: &[u32]) {
         self.order(Order::Decree(laws(dials)));
     }
@@ -159,15 +138,26 @@ pub struct Likeness {
     /// The star.
     #[wasm_bindgen(readonly)]
     pub star: u32,
-    /// The cluster that supervises it, unless it is free.
+    /// The cluster that supervises it, unless the sky does.
     #[wasm_bindgen(readonly)]
     pub cluster: Option<u32>,
     /// How many stars had this number before it.
     #[wasm_bindgen(readonly)]
     pub life: u32,
+    /// What it is: 0 a star, 1 a white dwarf, 2 a neutron star, 3 a
+    /// singularity.
+    #[wasm_bindgen(readonly)]
+    pub kind: u32,
     /// Its mass.
     #[wasm_bindgen(readonly)]
     pub mass: f64,
+    /// The mass it has radiated away as a singularity, which still
+    /// pulls.
+    #[wasm_bindgen(readonly)]
+    pub ghost: f64,
+    /// How fast it moves, in sky heights a second.
+    #[wasm_bindgen(readonly)]
+    pub speed: f64,
     /// How much of that is hydrogen.
     #[wasm_bindgen(readonly)]
     pub hydrogen: f64,
@@ -189,7 +179,7 @@ pub struct Likeness {
     /// How many supernovae have hit it.
     #[wasm_bindgen(readonly)]
     pub shocks: u32,
-    /// How many neighbours it exchanges light with.
+    /// How many of the bodies closest to it it pulls on by itself.
     #[wasm_bindgen(readonly)]
     pub neighbours: u32,
     /// Its full actor name.
@@ -203,7 +193,10 @@ impl From<Portrait> for Likeness {
             star: portrait.star,
             cluster: portrait.bound.map(|(cluster, _)| cluster),
             life: portrait.life,
+            kind: portrait.kind.code(),
             mass: portrait.matter.mass(),
+            ghost: portrait.ghost,
+            speed: portrait.speed,
             hydrogen: portrait.matter.hydrogen,
             helium: portrait.matter.helium,
             metals: portrait.matter.metals,

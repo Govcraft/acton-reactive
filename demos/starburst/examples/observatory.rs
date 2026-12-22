@@ -2,21 +2,21 @@
 //! the laws play out before anyone watches.
 //!
 //! ```sh
-//! cargo run --release --example observatory -- 15 2400 0 30 4000 3 4 100
+//! cargo run --release --example observatory -- 15 2400 0 30 4000 3 4
 //! ```
 //!
 //! The arguments are the number of two-second rounds, the number of
 //! stars, how clusters restart their stars (0 one for one, 1 one for
-//! all, 2 rest for one), then the five dials: shock, cooling, giants,
-//! wind and gravity.
+//! all, 2 rest for one), then the four dials: shock, cooling, giants and
+//! wind.
 
 use acton_reactive::prelude::*;
 use runtime::mpsc::unbounded_channel;
 use runtime::time::sleep;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
-use starburst::space::{scatter, Care};
-use starburst::stellar::Laws;
+use starburst::space::{scatter, Care, Point};
+use starburst::stellar::{Kind, Laws};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -28,46 +28,84 @@ const WIDE: f64 = 1.6;
 struct Round {
     burst: u32,
     founded: u32,
+    dissolved: u32,
     enrolled: u32,
     thrown: u32,
-    formed: u32,
     merged: u32,
 }
 
-/// What a cluster last said of itself: how many stars it has, how fast
-/// it drifts and how fast it turns.
+/// What a cluster last said of itself: how many stars it has, how far
+/// across they are and where its middle is.
 #[derive(Clone, Copy, Debug, Default)]
 struct Told {
     members: u32,
-    pace: f64,
-    spin: f64,
+    radius: f64,
+    at: Point,
 }
 
-fn count(round: &mut Round, clusters: &mut BTreeMap<u32, Told>, sighting: Sighting) {
-    match sighting {
-        Sighting::Burst(_) => round.burst += 1,
-        Sighting::Founded { .. } => round.founded += 1,
-        Sighting::Enrolled { .. } => round.enrolled += 1,
-        Sighting::Thrown { .. } => round.thrown += 1,
-        Sighting::Formed { .. } => round.formed += 1,
-        Sighting::Weighed {
-            cluster, members, ..
-        } => clusters.entry(cluster).or_default().members = members,
-        Sighting::Moved {
-            cluster,
-            speed,
-            spin,
-            ..
-        } => {
-            let told = clusters.entry(cluster).or_default();
-            told.pace = speed.0.hypot(speed.1);
-            told.spin = spin;
+/// What the observatory keeps track of from one round to the next.
+#[derive(Clone, Debug, Default)]
+struct Chart {
+    clusters: BTreeMap<u32, Told>,
+    // What each star is, how heavy and how fast.
+    stars: BTreeMap<u32, (Kind, f64, f64)>,
+}
+
+impl Chart {
+    fn count(&mut self, round: &mut Round, sighting: Sighting) {
+        match sighting {
+            Sighting::Seen {
+                star,
+                speed,
+                mass,
+                kind,
+                ..
+            } => {
+                let pace = speed.0.hypot(speed.1);
+                self.stars.insert(star, (kind, mass, pace));
+            }
+            Sighting::Burst(_) => round.burst += 1,
+            Sighting::Faded(star) => {
+                self.stars.remove(&star);
+            }
+            Sighting::Merged { star, .. } => {
+                round.merged += 1;
+                self.stars.remove(&star);
+            }
+            Sighting::Founded { .. } => round.founded += 1,
+            Sighting::Enrolled { .. } => round.enrolled += 1,
+            Sighting::Thrown { .. } => round.thrown += 1,
+            Sighting::Weighed {
+                cluster, members, ..
+            } => self.clusters.entry(cluster).or_default().members = members,
+            Sighting::Moved {
+                cluster,
+                at,
+                radius,
+            } => {
+                let told = self.clusters.entry(cluster).or_default();
+                (told.at, told.radius) = (at, radius);
+            }
+            Sighting::Dissolved(cluster) => {
+                round.dissolved += 1;
+                self.clusters.remove(&cluster);
+            }
+            _ => {}
         }
-        Sighting::Dissolved(cluster) => {
-            round.merged += 1;
-            clusters.remove(&cluster);
-        }
-        _ => {}
+    }
+
+    /// How many bodies there are of this kind.
+    fn kind(&self, kind: Kind) -> usize {
+        self.stars.values().filter(|star| star.0 == kind).count()
+    }
+
+    /// The largest cluster.
+    fn largest(&self) -> Told {
+        self.clusters
+            .values()
+            .max_by_key(|told| told.members)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -84,13 +122,7 @@ async fn main() -> Result<(), Trouble> {
         1 => Care::OneForAll,
         _ => Care::RestForOne,
     };
-    let laws = Laws::from_dials(
-        number(3, 30),
-        number(4, 4000),
-        number(5, 3),
-        number(6, 4),
-        number(7, 100),
-    );
+    let laws = Laws::from_dials(number(3, 30), number(4, 4000), number(5, 3), number(6, 4));
     let dawn = Dawn {
         wide: WIDE,
         stars: scatter(stars, WIDE, &mut Dice::new(7)),
@@ -104,14 +136,14 @@ async fn main() -> Result<(), Trouble> {
     let tending = runtime::spawn(tend(dawn, laws, watch.clone(), desk, reporter));
 
     println!("{stars} stars, clusters restart {care:?}, {laws:?}");
-    println!("  time  messages/s   free  bound  clusters  founded  merged  joined  thrown  burst  formed  largest  drift  spin   in stars  in clouds  between");
+    println!("  time  messages/s   free  bound  clusters  founded  ended  joined  thrown  met  burst  largest  radius  middle       dwarfs  neutron  holes  heaviest  fastest  matter: free  bound  clouds  between  all");
     let mut handled = watch.handled();
-    let mut clusters = BTreeMap::new();
+    let mut chart = Chart::default();
     for round in 1..=rounds {
         sleep(ROUND).await;
         let mut seen = Round::default();
         while let Ok(sighting) = sightings.try_recv() {
-            count(&mut seen, &mut clusters, sighting);
+            chart.count(&mut seen, sighting);
         }
         orders.send(Order::Audit)?;
         let Some(Report::Books(books)) = reports.recv().await else {
@@ -120,30 +152,32 @@ async fn main() -> Result<(), Trouble> {
         let now = watch.handled();
         let rate = f64::from(now.wrapping_sub(handled)) / ROUND.as_secs_f64();
         handled = now;
-        // The cluster with the most stars, the fastest drift of any and
-        // the fastest turn.
-        let largest = clusters.values().map(|told| told.members).max();
-        let pace = clusters.values().map(|told| told.pace).fold(0.0, f64::max);
-        let spin = clusters
-            .values()
-            .map(|told| told.spin.abs())
-            .fold(0.0, f64::max);
+        let largest = chart.largest();
+        let heaviest = chart.stars.values().map(|star| star.1).fold(0.0, f64::max);
+        let fastest = chart.stars.values().map(|star| star.2).fold(0.0, f64::max);
+        let (clouds, between) = (books.clouds.mass(), books.medium.mass());
         println!(
-            "{:5}s  {rate:10.0}  {:5}  {:5}  {:8}  {:7}  {:6}  {:6}  {:6}  {:5}  {:6}  {:7}  {pace:5.3}  {spin:4.2}  {:9.1}  {:9.1}  {:7.1}",
+            "{:5}s  {rate:10.0}  {:5}  {:5}  {:8}  {:7}  {:5}  {:6}  {:6}  {:3}  {:5}  {:7}  {:6.3}  {:4.2}, {:4.2}  {:7}  {:7}  {:5}  {heaviest:8.1}  {fastest:7.3}  {:12.1}  {:5.1}  {clouds:6.1}  {between:7.1}  {:5.1}",
             round * 2,
             books.free,
             books.bound,
             books.clusters,
             seen.founded,
-            seen.merged,
+            seen.dissolved,
             seen.enrolled,
             seen.thrown,
+            seen.merged,
             seen.burst,
-            seen.formed,
-            largest.unwrap_or_default(),
+            largest.members,
+            largest.radius,
+            largest.at.0,
+            largest.at.1,
+            chart.kind(Kind::Dwarf),
+            chart.kind(Kind::Neutron),
+            chart.kind(Kind::Hole),
+            books.loose,
             books.counted,
-            books.clouds.mass(),
-            books.medium.mass(),
+            books.loose + books.counted + clouds + between,
         );
     }
     drop(orders);

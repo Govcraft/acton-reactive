@@ -1,6 +1,8 @@
 //! What stars are made of. Matter only ever moves: every function here
 //! hands back exactly as much as it took.
 
+use core::ops::{Add, AddAssign};
+
 /// An amount of matter, by element. A star whose matter adds up to `1.0`
 /// rests at the heat that ends it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -11,6 +13,25 @@ pub struct Matter {
     pub helium: f64,
     /// Everything heavier, forged when a star explodes.
     pub metals: f64,
+}
+
+impl Add for Matter {
+    type Output = Self;
+
+    /// Two amounts of matter together.
+    fn add(self, other: Self) -> Self {
+        Self {
+            hydrogen: self.hydrogen + other.hydrogen,
+            helium: self.helium + other.helium,
+            metals: self.metals + other.metals,
+        }
+    }
+}
+
+impl AddAssign for Matter {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
 }
 
 impl Matter {
@@ -45,13 +66,6 @@ impl Matter {
             helium: self.helium * share,
             metals: self.metals * share,
         }
-    }
-
-    /// Adds `other` to this matter.
-    pub fn add(&mut self, other: Self) {
-        self.hydrogen += other.hydrogen;
-        self.helium += other.helium;
-        self.metals += other.metals;
     }
 
     /// Removes up to `mass` of this matter, every element in proportion,
