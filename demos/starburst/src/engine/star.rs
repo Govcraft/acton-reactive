@@ -3,15 +3,15 @@
 
 use super::fabric::{between, seconds, Sense, View};
 use super::messages::{
-    Absorb, Arrived, Beat, Blow, Burst, Decree, Describe, Enrol, Fuse, Gather, Gathered, Gone,
-    Heat, Heed, Left, Move, Remains, Shock, Stopped, Welcome, Where, Wind,
+    Absorb, Arrived, Beat, Blow, Burst, Describe, Enrol, Fuse, Gather, Gathered, Gone, Heat, Heed,
+    Left, Move, Remains, Settled, Shock, Stopped, Welcome, Where, Wind,
 };
 use super::watch::{Portrait, Sighting, Watch};
 use super::{carry, recover, tell, Work};
 use crate::dice::Dice;
 use crate::flight::Feeler;
 use crate::matter::Matter;
-use crate::space::{length, plus, scaled, Body, Bulk, Extent, Point, Well, SHORTEST};
+use crate::space::{length, plus, scaled, Body, Bulk, Extent, Point, SHORTEST};
 use crate::stellar::{
     buried, burned, collapses, core, ending, forged, fuel, impact, might, overgrown, overloaded,
     remnant, rest, revived, spilt, stirred, thirst, Ending, Kind, Laws, Light, HAWKING, SWELLING,
@@ -20,6 +20,7 @@ use acton_reactive::prelude::*;
 use acton_reactive::runtime::time::Instant;
 use core::ops::AddAssign;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How far along its life a star is.
@@ -47,11 +48,28 @@ impl Stage {
     }
 }
 
+/// What all the stars of a region have in common. They share the one, so
+/// that each of them keeps to itself only what it is.
+#[derive(Clone, Debug)]
+pub struct Home {
+    pub seed: u32,
+    pub extent: Extent,
+    pub laws: Laws,
+    /// The number of the cluster, unless it is the sky.
+    pub cluster: Option<u32>,
+    /// The marks of all of them, as the region last added them up.
+    pub view: View,
+    /// The region that supervises them, and the sky, which is the last to
+    /// take what nobody else is there to take.
+    pub region: ActorHandle,
+    pub sky: ActorHandle,
+    pub habits: Behavior<Star>,
+}
+
 #[acton_actor]
 pub struct Star {
     id: u32,
     life: u32,
-    laws: Laws,
     dice: Dice,
     // Its lifelong pace, from -1 for the quickest to 1 for the slowest.
     pace: f64,
@@ -83,19 +101,10 @@ pub struct Star {
     // by one for the last.
     laid: u32,
     followed: u32,
-    // When it last grew older, and when it said it would do so next.
-    beat_at: Option<Instant>,
-    due: Option<Instant>,
-    extent: Extent,
-    // The marks of all the others, as its region last added them up.
-    view: Option<View>,
-    // The region that supervises it, and the sky, which is the last to
-    // take what nobody else is there to take.
-    region: Option<ActorHandle>,
-    sky: Option<ActorHandle>,
-    // The number of its cluster and how many stars that had taken in
-    // before it, unless it is out in the sky.
-    bound: Option<(u32, u32)>,
+    // What it shares with all the stars of its region.
+    home: Option<Arc<Home>>,
+    // How many stars its region had taken in before it.
+    turn: u32,
     // It came to its region as it is, and does not form of gas there.
     joined: bool,
     stage: Stage,
@@ -111,12 +120,33 @@ const FURTHEST: f64 = 3.6;
 const BLIND: f64 = 0.3;
 
 impl Star {
+    /// The laws where it is.
+    fn laws(&self) -> &Laws {
+        static USUAL: LazyLock<Laws> = LazyLock::new(Laws::default);
+        self.home.as_ref().map_or(&USUAL, |home| &home.laws)
+    }
+
+    /// The region that supervises it, until it leaves.
+    fn region(&self) -> Option<ActorHandle> {
+        let home = self.home.as_ref()?;
+        (self.stage != Stage::Leaving).then(|| home.region.clone())
+    }
+
+    fn sky(&self) -> Option<ActorHandle> {
+        Some(self.home.as_ref()?.sky.clone())
+    }
+
+    /// The number of its cluster, unless it is out in the sky.
+    fn cluster(&self) -> Option<u32> {
+        self.home.as_ref()?.cluster
+    }
+
     /// Cools down to `now`, then takes in this much heat.
     fn warm(&mut self, heat: f64, now: Instant) {
         let since = self
             .heated_at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
-        self.heat = self.laws.settled(self.heat, self.calm, since) + heat;
+        self.heat = self.laws().settled(self.heat, self.calm, since) + heat;
         self.heated_at = Some(now);
         self.relight();
     }
@@ -185,7 +215,7 @@ impl Star {
     /// way it is going to take. A star that nothing much happens to looks
     /// far ahead, and one that something heavy pulls round only a little.
     fn plan(&mut self, now: Instant, most: f64) {
-        let usual = self.laws.beat_of(self.pace).as_secs_f64();
+        let usual = self.laws().beat_of(self.pace).as_secs_f64();
         // What swells up or is about to explode is seen to change.
         let beats = if self.kind == Kind::Giant {
             1.0
@@ -193,6 +223,10 @@ impl Star {
             FORESIGHT
         };
         let most = (usual * beats).min(FURTHEST).min(most);
+        let home = self.home.clone();
+        let extent = home
+            .as_ref()
+            .map_or_else(Extent::default, |home| home.extent);
         let sense = Sense {
             star: self.id,
             body: Body {
@@ -201,16 +235,15 @@ impl Star {
             },
             speed: self.speed,
             ahead: most,
-            sky: self.extent,
+            sky: extent,
         };
-        let felt = self
-            .view
+        let felt = home
             .as_ref()
-            .map(|view| view.feel(&sense, now, |when| self.place(when)));
+            .map(|home| home.view.feel(&sense, now, |when| self.place(when)));
         self.path = match &felt {
             Some(felt) if felt.drawn => {
                 let least = SHORTEST.min(usual).min(most);
-                felt.pulls.venture(self.speed, least, most, self.extent)
+                felt.pulls.venture(self.speed, least, most, extent)
             }
             _ => Feeler::straight(self.at, self.speed, most.min(BLIND)),
         };
@@ -229,19 +262,15 @@ impl Star {
 
     /// The mark it leaves with its region, and the gas it gives off there.
     fn mark(&self, gas: Matter) -> Where {
-        let body = Body {
-            at: self.path.at,
-            mass: self.weight(),
-        };
         // Only in a cluster are others close enough to be lit.
-        let shines = self.bound.is_some() && self.kind.burns();
+        let shines = self.cluster().is_some() && self.kind.burns();
         Where {
             star: self.id,
             kind: self.kind,
             mass: self.matter.mass(),
-            well: Well::of(body, self.path.speed),
+            weight: self.weight(),
             glow: if shines {
-                self.laws.radiance(self.heat)
+                self.laws().radiance(self.heat)
             } else {
                 0.0
             },
@@ -256,7 +285,6 @@ impl Star {
     fn appear(&mut self, now: Instant, watch: &Watch) {
         self.stage = Stage::Alive;
         self.heated_at = Some(now);
-        self.beat_at = Some(now);
         watch.report(Sighting::Formed {
             star: self.id,
             life: self.life,
@@ -271,8 +299,8 @@ impl Star {
     /// The wind it blows in `share` of a beat. A star out in the sky has
     /// nobody to blow it at.
     fn blow(&mut self, share: f64) -> Matter {
-        if self.kind.burns() && self.bound.is_some() {
-            let shed = self.laws.shed(self.matter.mass(), self.heat);
+        if self.kind.burns() && self.cluster().is_some() {
+            let shed = self.laws().shed(self.matter.mass(), self.heat);
             self.matter.take(shed * share)
         } else {
             Matter::default()
@@ -372,7 +400,8 @@ fn ignite(actor: &mut ManagedActor<Started, Star>) {
         return;
     }
     model.stage = Stage::Teetering;
-    let wait = model.laws.fuse_of(&mut model.dice);
+    let laws = *model.laws();
+    let wait = laws.fuse_of(&mut model.dice);
     // The timer keeps running when its handle is dropped.
     drop(actor.handle().send_after(Blow, wait));
 }
@@ -397,9 +426,9 @@ pub fn dice_of(seed: u32, star: u32, life: u32) -> Dice {
 /// is at the end of the feeler. It looks ahead `most` seconds or less.
 fn turn(actor: &mut ManagedActor<Started, Star>, watch: &Watch, now: Instant, most: f64) -> Work {
     let model = &mut actor.model;
-    let usual = model.laws.beat_of(model.pace).as_secs_f64();
-    let since = model.beat_at.map_or(0.0, |at| between(at, now));
-    model.beat_at = Some(now);
+    let usual = model.laws().beat_of(model.pace).as_secs_f64();
+    // It last grew older when it laid out the feeler it comes along.
+    let since = model.laid_at.map_or(0.0, |at| between(at, now));
     let share = since / usual.max(1e-6);
     let was = model.kind;
     let (collapses, mut gas) = model.age(share, now);
@@ -413,10 +442,8 @@ fn turn(actor: &mut ManagedActor<Started, Star>, watch: &Watch, now: Instant, mo
     model.plan(now, most);
     watch.report(model.looks());
     let mark = model.mark(gas);
-    let next = seconds(model.path.lasts);
-    model.due = Some(now + next);
     // Its region rings when it is at the end of that.
-    let (region, sky) = (model.region.clone(), model.sky.clone());
+    let (region, sky) = (model.region(), model.sky());
     if collapses {
         ignite(actor);
     }
@@ -441,7 +468,7 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             return Reply::ready();
         }
         let now = Instant::now();
-        let due = model.due.unwrap_or(now);
+        let due = model.laid_at.unwrap_or(now) + seconds(model.path.lasts);
         count.beaten(now.saturating_duration_since(due));
         model.coast(now);
         turn(actor, &count, now, FURTHEST)
@@ -527,7 +554,7 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
                 impact,
             });
         }
-        let keeper = model.region.clone().or_else(|| model.sky.clone());
+        let keeper = model.region().or_else(|| model.sky());
         let turned = turn(actor, &count, now, FURTHEST);
         Box::pin(async move {
             recover(keeper.as_ref(), gas).await;
@@ -569,11 +596,11 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let burst = Burst {
             star: model.id,
             at: model.at,
-            heat: model.laws.blast(mass),
+            heat: model.laws().blast(mass),
             might: might(core),
             matter,
         };
-        let (region, sky) = (model.region.clone(), model.sky.clone());
+        let (region, sky) = (model.region(), model.sky());
         Reply::pending(async move {
             let mut lost = Matter::default();
             if let Some(region) = &region {
@@ -590,9 +617,9 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
 /// Follows new laws and describes itself when asked.
 fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     let count = watch.clone();
-    star.mutate_on::<Decree>(move |actor, ctx| {
+    star.mutate_on::<Settled>(move |actor, ctx| {
         count.count();
-        actor.model.laws = ctx.message().0;
+        actor.model.home = Some(Arc::clone(&ctx.message().0));
         Reply::ready()
     });
     let count = watch.clone();
@@ -606,7 +633,7 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let portrait = Portrait {
             star: model.id,
             life: model.life,
-            bound: model.bound,
+            bound: model.cluster().map(|cluster| (cluster, model.turn)),
             kind: model.kind,
             matter: model.matter,
             core: model.core(),
@@ -614,7 +641,7 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             speed: length(model.speed),
             heat: model.heat,
             light: model.light,
-            blast: model.laws.blast(model.matter.mass()),
+            blast: model.laws().blast(model.matter.mass()),
             beats: model.laid,
             shocks: model.shocks,
             neighbours: model.followed,
@@ -654,7 +681,7 @@ fn farewell(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             },
         };
         // One that has moved has nobody here to tell.
-        let (region, sky) = (model.region.clone(), model.sky.clone());
+        let (region, sky) = (model.region(), model.sky());
         async move {
             let mut lost = matter;
             if let Some(region) = region {
@@ -696,7 +723,7 @@ fn roam(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         if model.stage != Stage::Alive {
             return Reply::ready();
         }
-        let Some(region) = model.region.take() else {
+        let Some(region) = model.region() else {
             return Reply::ready();
         };
         model.stage = Stage::Leaving;
@@ -711,7 +738,7 @@ fn roam(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             bulk: model.bulk(),
         };
         model.matter = Matter::default();
-        let (watch, sky) = (watch.clone(), model.sky.clone());
+        let (watch, sky) = (watch.clone(), model.sky());
         Reply::pending(async move {
             let matter = enrol.bulk.matter;
             let mut lost = Matter::default();
@@ -758,6 +785,7 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         if model.stage != Stage::Alive || other == model.id {
             return Reply::ready();
         }
+        let (region, sky) = (model.region(), model.sky());
         model.stage = Stage::Leaving;
         let now = Instant::now();
         model.warm(0.0, now);
@@ -765,7 +793,6 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let (star, bulk, kind) = (model.id, model.bulk(), model.kind);
         model.matter = Matter::default();
         watch.report(Sighting::Merged { star, into: other });
-        let (region, sky) = (model.region.take(), model.sky.clone());
         Reply::pending(async move {
             let mut lost = Matter::default();
             carry(
@@ -796,42 +823,49 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
 }
 
 /// A star's place under the supervision of a region.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Place {
-    pub bound: Option<(u32, u32)>,
-    pub seed: u32,
-    pub extent: Extent,
-    // The star as it joined, or as the region formed it.
-    pub first: Enrol,
-    pub region: ActorHandle,
-    pub sky: ActorHandle,
-    pub view: View,
-    pub habits: Behavior<Star>,
+    home: Arc<Home>,
+    star: u32,
+    turn: u32,
+    // How often a star here has begun a life.
+    life: AtomicU32,
+    // The star as it joined, or as the region formed it, until it starts.
+    first: Mutex<Option<Box<(Kind, Bulk)>>>,
 }
 
 impl Place {
+    pub fn new(home: Arc<Home>, turn: u32, first: Enrol) -> Self {
+        Self {
+            home,
+            star: first.star,
+            turn,
+            life: AtomicU32::new(first.life),
+            first: Mutex::new(Some(Box::new((first.kind, first.bulk)))),
+        }
+    }
+
     /// How to build the star of this place, each time its region starts
     /// one: first the star that joined, then whatever comes after it.
     pub fn blueprint(self) -> impl Fn(&mut ManagedActor<Idle, Star>) + Send + Sync + 'static {
-        let starts = AtomicU32::new(0);
         move |star| {
-            let again = starts.fetch_add(1, Ordering::Relaxed);
-            let life = self.first.life.saturating_add(again);
-            let mut dice = dice_of(self.seed, self.first.star, life);
+            let life = self.life.fetch_add(1, Ordering::Relaxed);
+            let first = self
+                .first
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let mut dice = dice_of(self.home.seed, self.star, life);
             let model = &mut star.model;
-            model.id = self.first.star;
+            model.id = self.star;
             model.life = life;
             model.pace = dice.swing();
             model.dice = dice;
-            model.extent = self.extent;
-            model.region = Some(self.region.clone());
-            model.sky = Some(self.sky.clone());
-            model.view = Some(self.view.clone());
-            model.bound = self.bound;
-            model.joined = again == 0;
-            if model.joined {
-                let bulk = self.first.bulk;
-                model.kind = self.first.kind;
+            model.home = Some(Arc::clone(&self.home));
+            model.turn = self.turn;
+            model.joined = first.is_some();
+            if let Some((kind, bulk)) = first.map(|first| *first) {
+                model.kind = kind;
                 model.matter = bulk.matter;
                 model.heat = bulk.heat;
                 model.ghost = bulk.ghost;
@@ -840,7 +874,7 @@ impl Place {
                 model.at = bulk.at;
                 model.speed = bulk.speed;
             }
-            star.follow(&self.habits);
+            star.follow(&self.home.habits);
         }
     }
 }
@@ -852,7 +886,7 @@ fn announce(star: &mut ManagedActor<Idle, Star>) {
             star: actor.model.id,
             handle: actor.handle().clone(),
         };
-        let region = actor.model.region.clone();
+        let region = actor.model.region();
         async move {
             if let Some(region) = region {
                 tell(&region, arrived).await;
@@ -869,14 +903,14 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     star.mutate_on::<Welcome>(move |actor, ctx| {
         seen.count();
         let Welcome {
-            laws,
+            home,
             at,
             speed,
             remains,
-        } = *ctx.message();
+        } = ctx.message().clone();
         let me = actor.handle().clone();
         let model = &mut actor.model;
-        model.laws = laws;
+        model.home = Some(home);
         if !model.joined {
             (model.at, model.speed) = (at, speed);
             if let Some(remains) = remains {
@@ -894,10 +928,10 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let rank = model.dice.roll();
         let gather = Gather {
             star: model.id,
-            mass: model.laws.appetite(rank),
+            mass: model.laws().appetite(rank),
             handle: me,
         };
-        let region = model.region.clone();
+        let region = model.region();
         Reply::pending(async move {
             if let Some(region) = region {
                 tell(&region, gather).await;
@@ -920,13 +954,14 @@ fn awake(actor: &mut ManagedActor<Started, Star>, watch: &Watch) -> Work {
     let model = &mut actor.model;
     let now = Instant::now();
     model.appear(now, watch);
-    let first = model.laws.beat_of(model.pace).mul_f64(model.dice.roll());
+    let share = model.dice.roll();
+    let first = model.laws().beat_of(model.pace).mul_f64(share);
     turn(actor, watch, now, first.as_secs_f64().max(0.02))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Bulk, Duration, Instant, Kind, Laws, Matter, Star};
+    use super::{Bulk, Duration, Instant, Kind, Matter, Star};
 
     #[test]
     fn a_star_without_hydrogen_swells_up_before_it_ends() {
@@ -1026,7 +1061,6 @@ mod tests {
                 heat: 0.1,
                 heated_at: Some(begins),
                 calm: 0.7,
-                laws: Laws::default(),
                 ..Star::default()
             };
             for beat in 1..=beats {

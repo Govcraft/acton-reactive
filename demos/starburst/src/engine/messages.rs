@@ -1,15 +1,17 @@
 //! What the actors say to each other. All matter that changes hands does so
 //! in one of these.
 
+use super::star::Home;
 use super::watch::Portrait;
 use crate::flight::Feeler;
 use crate::marks::Mark;
 use crate::matter::Matter;
 use crate::patch::Borders;
-use crate::space::{Bulk, Gathering, Point, Well};
+use crate::space::{Bulk, Gathering, Point};
 use crate::stellar::{Kind, Laws};
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::time::Instant;
+use std::sync::Arc;
 
 /// A star is at the end of its feeler. Its region rings for it then. Says
 /// how often the star had laid one out by then, because one that has turned
@@ -33,8 +35,8 @@ pub struct Where {
     pub kind: Kind,
     // The matter it holds.
     pub mass: f64,
-    // How it pulls from where its way begins, and how it shines on others.
-    pub well: Well,
+    // How hard it pulls, and how it shines on others.
+    pub weight: f64,
     pub glow: f64,
     pub path: Feeler,
     pub laid_at: Instant,
@@ -200,12 +202,12 @@ pub struct Arrived {
     pub handle: ActorHandle,
 }
 
-/// A region tells a star it started the laws, and one that it started
-/// again where the star before it was, how that moved and what it left.
+/// A region tells a star it started what holds there by now, and one that
+/// it started again where the star before it was, how that moved and what
+/// it left.
 #[acton_message]
-#[derive(Copy)]
 pub struct Welcome {
-    pub laws: Laws,
+    pub home: Arc<Home>,
     pub at: Point,
     pub speed: Point,
     pub remains: Option<Remains>,
@@ -218,6 +220,10 @@ pub struct Decree(pub Laws);
 
 #[acton_message]
 pub struct Decreed;
+
+/// What holds in the region of a star from now on.
+#[acton_message]
+pub struct Settled(pub Arc<Home>);
 
 impl Request for Decree {
     type Response = Decreed;

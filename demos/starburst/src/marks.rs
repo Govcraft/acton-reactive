@@ -135,27 +135,72 @@ fn both(one: Well, other: Well) -> Well {
     }
 }
 
+/// Into how many parts so many marks are divided at most.
+const fn halves(marks: usize) -> usize {
+    let mut ends = 1;
+    while marks > FEW * ends {
+        ends *= 2;
+    }
+    2 * ends - 1
+}
+
+/// Puts each of the marks where its place is among the `places`, without a
+/// copy of them all.
+fn arrange(marks: &mut [Mark], places: &mut [(Point, usize)]) {
+    for start in 0..places.len() {
+        let mut here = start;
+        // Each goes where the one before it came from, until the round is
+        // complete.
+        while let Some((_, nth)) = places.get_mut(here) {
+            let from = std::mem::replace(nth, here);
+            if from == start || from == here {
+                break;
+            }
+            marks.swap(here, from);
+            here = from;
+        }
+    }
+}
+
 impl Masses {
     /// Sorts marks by where they are.
-    pub fn new(marks: &[Mark]) -> Self {
-        let mut places: Vec<(Point, usize)> = marks
+    pub fn new(marks: Vec<Mark>) -> Self {
+        let mut sorted = Self::default();
+        sorted.renew(marks);
+        sorted
+    }
+
+    /// Hands back the room the marks were in, to write new ones there.
+    pub fn clear(&mut self) -> Vec<Mark> {
+        self.parts.clear();
+        let mut room = std::mem::take(&mut self.marks);
+        room.clear();
+        room
+    }
+
+    /// Sorts other marks instead, right where they are. There are a great
+    /// many of them, so they are not copied anywhere.
+    pub fn renew(&mut self, marks: Vec<Mark>) {
+        self.parts.clear();
+        self.parts.reserve_exact(halves(marks.len()));
+        self.marks = marks;
+        let mut places: Vec<(Point, usize)> = self
+            .marks
             .iter()
             .enumerate()
             .map(|(nth, mark)| (mark.well.body.at, nth))
             .collect();
-        let mut sorted = Self {
-            parts: Vec::with_capacity(marks.len() / 2 + 1),
-            marks: Vec::with_capacity(marks.len()),
-        };
-        if !places.is_empty() {
-            sorted.sort(&mut places, marks);
+        if places.is_empty() {
+            return;
         }
-        sorted
+        self.sort(&mut places, 0);
+        arrange(&mut self.marks, &mut places);
     }
 
-    /// Sorts some marks into a part, halving the longer side while there are
-    /// too many. Gives back what they are as one.
-    fn sort(&mut self, places: &mut [(Point, usize)], marks: &[Mark]) -> Well {
+    /// Sorts some places into a part, halving the longer side while there
+    /// are too many. The first of them is the `first` of all. Gives back
+    /// what is there as one.
+    fn sort(&mut self, places: &mut [(Point, usize)], first: usize) -> Well {
         let here = self.parts.len();
         let far = (f64::INFINITY, f64::INFINITY);
         let (low, high) = places
@@ -171,21 +216,19 @@ impl Masses {
             high,
             ..Part::default()
         });
-        let first = self.marks.len();
+        let last = first + places.len();
         let whole = if places.len() <= FEW {
-            let own = places.iter().filter_map(|(_, nth)| marks.get(*nth));
-            self.marks.extend(own);
-            let own = self.marks.iter().skip(first).map(|mark| mark.well);
-            own.reduce(both).unwrap_or_default()
+            let own = places.iter().filter_map(|(_, nth)| self.marks.get(*nth));
+            own.map(|mark| mark.well).reduce(both).unwrap_or_default()
         } else {
             let wide = high.0 - low.0 > high.1 - low.1;
             let along = |(at, _): &(Point, usize)| if wide { at.0 } else { at.1 };
             let half = places.len() / 2;
             places.select_nth_unstable_by(half, |a, b| along(a).total_cmp(&along(b)));
             let (left, right) = places.split_at_mut(half);
-            both(self.sort(left, marks), self.sort(right, marks))
+            both(self.sort(left, first), self.sort(right, first + half))
         };
-        let (past, last) = (self.parts.len(), self.marks.len());
+        let past = self.parts.len();
         if let Some(part) = self.parts.get_mut(here) {
             part.whole = whole;
             part.clear = part.blurs();
@@ -308,6 +351,12 @@ impl Masses {
     }
 }
 
+impl From<Masses> for Vec<Mark> {
+    fn from(sorted: Masses) -> Self {
+        sorted.marks
+    }
+}
+
 /// Two stars that become one: the one that goes, the one it is part of from
 /// then on, and in how many seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -426,9 +475,9 @@ pub struct Crossing {
 }
 
 /// The way a star takes in the time that a region looks ahead.
-struct Swept {
-    course: Course,
-    from: (Point, Point),
+struct Swept<'a> {
+    mark: &'a Mark,
+    // Where it is at the end of that, and how fast.
     to: (Point, Point),
     reach: f64,
     // The first and the last cell it goes through, across and down.
@@ -443,25 +492,21 @@ struct Swept {
 /// goes through, and only those that meet in a cell are compared.
 pub fn crossings(marks: &[Mark], ahead: f64, reach: impl Fn(&Mark) -> f64) -> Vec<Crossing> {
     const NONE: usize = usize::MAX;
-    let mut swept: Vec<Swept> = marks
+    let mut swept: Vec<Swept<'_>> = marks
         .iter()
-        .map(|mark| {
-            let course = Course::along(&mark.path, mark.gone);
-            Swept {
-                course,
-                from: (mark.well.body.at, mark.well.speed),
-                to: course.by(ahead),
-                reach: reach(mark),
-                first: (0, 0),
-                last: (0, 0),
-            }
+        .map(|mark| Swept {
+            mark,
+            to: Course::along(&mark.path, mark.gone).by(ahead),
+            reach: reach(mark),
+            first: (0, 0),
+            last: (0, 0),
         })
         .collect();
     // The corners of all of it.
-    let boxed = |one: &Swept| {
-        let (from, to) = (one.from.0, one.to.0);
+    let boxed = |one: &Swept<'_>| {
+        let (from, to) = (one.mark.well.body.at, one.to.0);
         // On a curve it may be a little outside of its two ends.
-        let room = one.reach + strayed(one.from.1, one.to.1, ahead);
+        let room = one.reach + strayed(one.mark.well.speed, one.to.1, ahead);
         (
             (from.0.min(to.0) - room, from.1.min(to.1) - room),
             (from.0.max(to.0) + room, from.1.max(to.1) + room),
@@ -553,22 +598,25 @@ fn strayed(speed: Point, then: Point, lasts: f64) -> f64 {
 
 /// When and how close two stars pass each other, if that is within the
 /// reach of both.
-fn closest(one: &Swept, other: &Swept, ahead: f64) -> Option<(f64, f64)> {
+fn closest(one: &Swept<'_>, other: &Swept<'_>, ahead: f64) -> Option<(f64, f64)> {
     const SLICES: u32 = 5;
     let reach = one.reach + other.reach;
     // Most are out of reach however they turn.
-    let mean = |swept: &Swept| scaled(plus(swept.to.0, scaled(swept.from.0, -1.0)), 1.0 / ahead);
-    let straight = approach((one.from.0, mean(one)), (other.from.0, mean(other)), ahead);
-    let stray = |swept: &Swept| strayed(swept.from.1, swept.to.1, ahead);
+    let from = |swept: &Swept<'_>| swept.mark.well.body.at;
+    let mean = |swept: &Swept<'_>| scaled(plus(swept.to.0, scaled(from(swept), -1.0)), 1.0 / ahead);
+    let straight = approach((from(one), mean(one)), (from(other), mean(other)), ahead);
+    let stray = |swept: &Swept<'_>| strayed(swept.mark.well.speed, swept.to.1, ahead);
     if straight.1 > reach + stray(one) + stray(other) {
         return None;
     }
     let slice = ahead / f64::from(SLICES);
     let mut best: Option<(f64, f64)> = None;
-    let (mut here, mut there) = (one.from.0, other.from.0);
+    let course = |swept: &Swept<'_>| Course::along(&swept.mark.path, swept.mark.gone);
+    let (course, other_course) = (course(one), course(other));
+    let (mut here, mut there) = (from(one), from(other));
     for nth in 1..=SLICES {
         let time = f64::from(nth) * slice;
-        let (to, other_to) = (one.course.by(time).0, other.course.by(time).0);
+        let (to, other_to) = (course.by(time).0, other_course.by(time).0);
         let pace = |from: Point, to: Point| scaled(plus(to, scaled(from, -1.0)), 1.0 / slice);
         let (when, far) = approach(
             (here, pace(here, to)),
@@ -585,7 +633,7 @@ fn closest(one: &Swept, other: &Swept, ahead: f64) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Meeting};
+    use super::{crossings, halves, meets, reach, swerves, Crossing, Mark, Masses, Meeting};
     use crate::dice::Dice;
     use crate::flight::{Course, Feeler, Pulls};
     use crate::space::{
@@ -622,7 +670,7 @@ mod tests {
     /// What pulls on the star `who` at its place, once as its region's marks
     /// say and once added up one by one.
     fn felt(marks: &[Mark], who: u32) -> (Point, Point) {
-        let sorted = Masses::new(marks);
+        let sorted = Masses::new(marks.to_vec());
         let own = marks.iter().find(|mark| mark.who == who);
         let at = own.map_or((0.0, 0.0), |own| own.well.body.at);
         let mut pulls = Pulls::on(Body { at, mass: 1.0 }, (0.0, 0.0), 0.0);
@@ -646,7 +694,7 @@ mod tests {
         // even if its region has it a little beside where it is.
         let mut marks = many(300);
         marks.push(mark(999, (9.0, 9.0), (0.0, 0.0), 5000.0));
-        let sorted = Masses::new(&marks);
+        let sorted = Masses::new(marks.clone());
         let mut pulls = Pulls::of((9.001, 9.002), []);
         sorted.sense(&mut pulls, 0.0, (|one| one == 999, (9.0, 9.0)), |_, _| ());
         assert!(pulls.close().all(|well| well.body.mass < 100.0));
@@ -656,7 +704,7 @@ mod tests {
     fn far_masses_pull_as_one_and_none_is_left_out_or_counted_twice() {
         let marks = many(800);
         let whole: f64 = marks.iter().map(|mark| mark.well.body.mass).sum();
-        let sorted = Masses::new(&marks);
+        let sorted = Masses::new(marks.clone());
         assert!((sorted.whole().body.mass - whole).abs() < 1e-6);
         let mut each: Vec<u32> = sorted.each().iter().map(|mark| mark.who).collect();
         each.sort_unstable();
@@ -676,7 +724,30 @@ mod tests {
         let usual = squares.sqrt();
         assert!(pulls > 0.003, "{pulls}");
         assert!(usual < 1.0e-4 && worst < 8.0e-4, "{usual} {worst}");
-        assert_eq!(Masses::new(&[]).whole(), Well::default());
+        assert_eq!(Masses::new(Vec::new()).whole(), Well::default());
+    }
+
+    #[test]
+    fn marks_are_sorted_where_they_are_and_none_changes() {
+        let mut sorted = Masses::default();
+        for count in [0, 1, 4, 5, 9, 800, 300, 1000] {
+            let marks = many(count);
+            let mut room = sorted.clear();
+            room.extend_from_slice(&marks);
+            sorted.renew(room);
+            let mut each = sorted.each().to_vec();
+            each.sort_unstable_by_key(|mark| mark.who);
+            assert_eq!(each, marks);
+            assert!(sorted.parts.len() <= halves(marks.len()));
+            // Every end of it holds exactly those that are inside.
+            for part in &sorted.parts {
+                for mark in &sorted.each()[part.marks.0..part.marks.1] {
+                    assert!(part.holds(mark.well.body.at));
+                }
+            }
+            let ends = sorted.parts.iter().map(|part| part.marks.1 - part.marks.0);
+            assert_eq!(ends.sum::<usize>(), marks.len());
+        }
     }
 
     #[test]
@@ -695,7 +766,7 @@ mod tests {
             gone: 0.2,
             ..mark(500, (3.01, 2.001), (0.05, 0.01), 2.0)
         });
-        let sorted = Masses::new(&marks);
+        let sorted = Masses::new(marks.clone());
         let mut pulls = Pulls::of((3.04, 2.01), []);
         let mut seen = 0;
         sorted.sense(&mut pulls, 0.4, (|_| false, (9.0, 9.0)), |mark, far| {
@@ -714,7 +785,7 @@ mod tests {
     #[test]
     fn a_region_finds_the_marks_around_a_place() {
         let marks = many(600);
-        let sorted = Masses::new(&marks);
+        let sorted = Masses::new(marks.clone());
         for (at, far) in [((3.0, 2.0), 0.4), ((0.0, 0.0), 0.7), ((5.9, 1.0), 0.05)] {
             let mut found = Vec::new();
             sorted.near(at, far, |mark, _| found.push(mark.who));
@@ -899,7 +970,7 @@ mod tests {
     fn a_crowd_is_found_wherever_it_is() {
         // Spread evenly over the sky nobody is close to anybody.
         let mut marks = many(400);
-        let least = |marks: &[Mark]| Masses::new(marks).crowded(HUDDLE, QUORUM).count();
+        let least = |marks: &[Mark]| Masses::new(marks.to_vec()).crowded(HUDDLE, QUORUM).count();
         assert_eq!(least(&marks), 0);
         let mut dice = Dice::new(3);
         for who in 0..12 {
@@ -909,7 +980,7 @@ mod tests {
             );
             marks.push(mark(1000 + who, at, (0.0, 0.0), 0.4));
         }
-        let sorted = Masses::new(&marks);
+        let sorted = Masses::new(marks.clone());
         let found = sorted.crowded(HUDDLE, QUORUM).any(|place| {
             let mut crowd = 0;
             sorted.near(place, HUDDLE, |mark, _| {
@@ -944,7 +1015,7 @@ mod tests {
             .zip(0..)
             .map(|(at, who)| mark(who, at, (0.0, 0.0), 0.5))
             .collect();
-        let sorted = Masses::new(&marks);
+        let sorted = Masses::new(marks.clone());
         let corners = ((SKY.wide, 0.0), (2.0 * SKY.wide, SKY.tall));
         let crowd = |well: Well| Mark {
             who: u32::MAX,
