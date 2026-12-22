@@ -12,7 +12,7 @@ const CARE = [
   { how: "one for all", says: "The whole cluster collapses, and every star in it forms again." },
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
-const MOST = 12000;
+const MOST = 100000;
 // How many stars one worker looks after, and how the sky can be divided.
 const STARS_A_WORKER = 12500;
 const GRIDS = [[1, 1], [2, 1], [2, 2], [3, 2], [4, 2]];
@@ -432,13 +432,12 @@ function explain(problem) {
 }
 
 /** Everything the actors have reported about one sky, and what is drawn of it. */
-/**
- * How many workers look after a sky of so many stars, in columns and rows.
- * Some cores are left for the page and for whatever else is running.
- */
+/** The cores that are not needed for the page and for whatever else runs. */
+const spareCores = () => Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
+
+/** How many workers look after a sky of so many stars, in columns and rows. */
 function grid(stars) {
-  const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
-  const wanted = Math.min(cores, stars / STARS_A_WORKER);
+  const wanted = Math.min(spareCores(), stars / STARS_A_WORKER);
   return GRIDS.find(([across, down]) => across * down >= wanted) ?? GRIDS.at(-1);
 }
 
@@ -448,6 +447,10 @@ function blank() {
     alive: new Uint8Array(MOST),
     // Whether it has been drawn where it is now.
     placed: new Uint8Array(MOST),
+    // Whether it was in the window last time, and whether it has only just
+    // formed.
+    inView: new Uint8Array(MOST),
+    fresh: new Uint8Array(MOST),
     // Which star has the number now, counted up with each new one, and
     // which one had the number of the star that this one became part of.
     birth: new Uint32Array(MOST),
@@ -530,7 +533,11 @@ async function open() {
   const mostClusters = Math.ceil(MOST / 6) + 1;
 
   const largest = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
-  const places = new Float32Array(POINTS * 2);
+  // Where every star is, and then what there is to draw this time: which
+  // stars, where, and how they look.
+  const places = new Float32Array(MOST * 2);
+  const shining = new Uint32Array(MOST);
+  const spots = new Float32Array(POINTS * 2);
   const looks = new Float32Array(POINTS * 4).fill(-1);
   const glowPlaces = new Float32Array(mostClusters * 2);
   const glows = new Float32Array(mostClusters * 4);
@@ -803,7 +810,7 @@ async function open() {
         cluster.told = { x, y, radius: (c & 0xffff) / 65535 };
       } else if (kind === 13) {
         // Its stars move back out to the sky, or into another cluster.
-        for (let star = 0; star < MOST; star += 1) {
+        for (let star = 0; star < stars; star += 1) {
           if (s.cluster[star] === who) s.cluster[star] = -1;
         }
         s.clusters.delete(who);
@@ -831,6 +838,7 @@ async function open() {
           s.birth[who] += 1;
           s.into[who] = -1;
           s.placed[who] = 0;
+          s.fresh[who] = 1;
           s.drawn.light[who] = 0;
           s.drawn.swell[who] = 0;
         }
@@ -838,9 +846,15 @@ async function open() {
         // It exploded, or it only let its outer layers drift off.
         const shed = kind === 15;
         if (!shed) s.alive[who] = 0;
+        if (!shed) s[c === 1 ? "supernovae" : "novae"] += 1;
+        // Its gas never gets further than this. If none of that comes into
+        // the window there is nothing to draw.
+        const room = height * (c === 1 && !shed ? 1.8 : 0.8);
+        const [x, y] = [places[who * 2], places[who * 2 + 1]];
+        if (x < -room || x > width + room || y < -room || y > height + room) continue;
         s.blasts[s.blown % NOVAE] = {
-          x: places[who * 2],
-          y: places[who * 2 + 1],
+          x,
+          y,
           vx: s.told.vx[who],
           vy: s.told.vy[who],
           at: now,
@@ -856,7 +870,6 @@ async function open() {
           form: (s.blown * 0.569840291) % 1,
         };
         s.blown += 1;
-        if (!shed) s[c === 1 ? "supernovae" : "novae"] += 1;
       } else if (kind === 4) {
         s.alive[who] = 0;
         s.into[who] = -1;
@@ -884,6 +897,8 @@ async function open() {
 
   // The pointer.
   let hovered = -1;
+  // How many stars are in the window.
+  let inSight = 0;
   let pressed = false;
   let pointerX = 0;
   let pointerY = 0;
@@ -892,7 +907,7 @@ async function open() {
   /** The living stars within `radius` pixels of the pointer, nearest first. */
   function near(radius) {
     const found = [];
-    for (let star = 0; star < MOST; star += 1) {
+    for (const star of shining.subarray(0, inSight)) {
       if (!s.alive[star]) continue;
       const far = Math.hypot(places[star * 2] - pointerX, places[star * 2 + 1] - pointerY);
       if (far <= radius) found.push([far, star]);
@@ -1042,6 +1057,7 @@ async function open() {
   // Where they bend light, and how wide the ring around each is.
   const lenses = [];
   let before = performance.now();
+  let turn = 0;
   function frame(now) {
     // This comes first, so that an error in one frame does not stop the sky.
     requestAnimationFrame(frame);
@@ -1056,35 +1072,47 @@ async function open() {
     let deep = 0;
     discs.length = 0;
     lenses.length = 0;
-    for (let star = 0; star < MOST; star += 1) {
-      const look = star * 4;
-      const [px, py] = [star * 2, star * 2 + 1];
+    let points = 0;
+    turn = (turn + 1) & 7;
+    const { told, way, drawn } = s;
+    for (let star = 0; star < stars; star += 1) {
+      const lit = s.inView[star];
+      // Nothing is fast enough to be missed if the page looks at what is
+      // far outside the window on every eighth frame only.
+      if (!lit && (star & 7) !== turn) continue;
+      const px = star * 2;
+      const py = px + 1;
       const fade = s.alive[star] ? 1 : 1 - (now - s.fadedAt[star]) / FADE_MS;
       if (fade <= 0) {
-        looks[look] = -1;
+        s.inView[star] = 0;
         continue;
       }
       if (s.alive[star]) {
         // It is on the way that it said it would take, or if that has
         // ended goes straight on from there. What is left of the last
         // error is made up for gently.
-        const { told, way } = s;
         const since = (now - s.seenAt[star]) / 1000;
         const over = since - way.lasts[star];
-        let x, y, vx, vy;
+        let x;
+        let y;
+        let vx;
+        let vy;
         if (over > 0) {
           vx = way.thenX[star] * across;
           vy = way.thenY[star] * down;
           x = way.toX[star] * across + vx * over;
           y = way.toY[star] * down + vy * over;
         } else {
-          const [bendX, bendY, turnX, turnY] = [way.bendX[star], way.bendY[star], way.turnX[star], way.turnY[star]];
+          const bendX = way.bendX[star];
+          const bendY = way.bendY[star];
+          const turnX = way.turnX[star];
+          const turnY = way.turnY[star];
           vx = (told.vx[star] + since * (2 * bendX + 3 * since * turnX)) * across;
           vy = (told.vy[star] + since * (2 * bendY + 3 * since * turnY)) * down;
           x = (told.x[star] + since * (told.vx[star] + since * (bendX + since * turnX))) * across;
           y = (told.y[star] + since * (told.vy[star] + since * (bendY + since * turnY))) * down;
         }
-        if (s.placed[star]) {
+        if (s.placed[star] && lit) {
           places[px] += vx * passed;
           places[py] += vy * passed;
           places[px] += (x - places[px]) * glide;
@@ -1100,13 +1128,29 @@ async function open() {
         places[px] += (places[s.into[star] * 2] - places[px]) * glide * 2;
         places[py] += (places[s.into[star] * 2 + 1] - places[py]) * glide * 2;
       }
-      for (const part of ["light", "warmth", "mass", "swell"]) {
-        // A singularity swells for a while when it takes in another.
-        const pace = part === "mass" && s.kind[star] === HOLE ? swell : ease;
-        s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * pace;
-      }
-      const size = Math.sqrt(s.drawn.mass[star]);
       const kind = s.kind[star];
+      // The ring of light around a singularity reaches further than it does.
+      const edge = height * (kind === HOLE ? 0.6 : 0.15);
+      if (places[px] < -edge || places[px] > width + edge || places[py] < -edge || places[py] > height + edge) {
+        s.inView[star] = 0;
+        continue;
+      }
+      // One that comes into view looks as it should from the first.
+      const known = lit || !s.placed[star] || s.fresh[star];
+      s.inView[star] = 1;
+      s.fresh[star] = 0;
+      const pace = known ? ease : 1;
+      drawn.light[star] += (told.light[star] - drawn.light[star]) * pace;
+      drawn.warmth[star] += (told.warmth[star] - drawn.warmth[star]) * pace;
+      drawn.swell[star] += (told.swell[star] - drawn.swell[star]) * pace;
+      // A singularity swells for a while when it takes in another.
+      drawn.mass[star] += (told.mass[star] - drawn.mass[star]) * (known && kind === HOLE ? swell : pace);
+      const look = points * 4;
+      looks[look] = -1;
+      spots[points * 2] = places[px];
+      spots[points * 2 + 1] = places[py];
+      shining[points] = star;
+      points += 1;
       if (kind === HOLE) {
         // It gives off no light. Only what is in its disc does.
         const more = s.inside[star] - s.feast[star];
@@ -1122,7 +1166,6 @@ async function open() {
         discs.push([star, places[px], places[py], (side * DISC) ** 2]);
         s.inside[star] = 0;
         deep += 1;
-        looks[look] = -1;
       } else if (kind === NEUTRON) {
         // It turns, and its beam sweeps past.
         looks[look] = fade * (0.75 + 0.45 * Math.sin(now / 90 + star));
@@ -1136,15 +1179,17 @@ async function open() {
         looks[look] = fade * bright(s.drawn.light[star]);
         looks[look + 1] = s.drawn.warmth[star];
         // A red giant swells ever faster until it ends.
-        looks[look + 2] = (0.55 + 0.75 * size) * (1 + 1.5 * s.drawn.swell[star] ** 2);
+        looks[look + 2] = (0.55 + 0.75 * Math.sqrt(drawn.mass[star])) * (1 + 1.5 * s.drawn.swell[star] ** 2);
       }
       looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
     // Every star that is within a disc now feeds it, and so does one that
     // is falling into its middle.
-    for (let star = 0; discs.length > 0 && star < MOST; star += 1) {
-      if ((!s.alive[star] && s.into[star] < 0) || looks[star * 4] < 0) continue;
-      const [x, y] = [places[star * 2], places[star * 2 + 1]];
+    for (let nth = 0; discs.length > 0 && nth < points; nth += 1) {
+      const star = shining[nth];
+      if ((!s.alive[star] && s.into[star] < 0) || looks[nth * 4] < 0) continue;
+      const x = spots[nth * 2];
+      const y = spots[nth * 2 + 1];
       for (const [hole, left, top, reach] of discs) {
         if ((x - left) ** 2 + (y - top) ** 2 < reach) s.inside[hole] += 1;
       }
@@ -1154,8 +1199,9 @@ async function open() {
     // The more gas there is in the sky, the less each cloud of it shines.
     const glowing = s.blasts.filter((blast) => now - blast.at < GAS_MS).length;
     const shine = Math.min(1, Math.sqrt(140 / Math.max(1, glowing)));
+    inSight = points;
     s.blasts.forEach((blast, index) => {
-      const at = MOST + index;
+      if (now - blast.at >= GAS_MS) return;
       // A frame is dated by when it began, which can be just before the
       // page heard of the explosion.
       const since = Math.max(0, now - blast.at);
@@ -1164,10 +1210,15 @@ async function open() {
       // supernova outshines everything around it.
       const force = blast.supernova ? Math.min(3.6, Math.max(2.8, Math.sqrt(blast.mass))) : Math.min(1.8, Math.sqrt(blast.mass));
       const wide = (13 + 12 * force) * (blast.supernova ? 2 : 1);
-      looks.set([flash < 1 && !blast.shed ? 0.55 + 0.35 * force : -1, 0, wide, Math.min(1, flash)], at * 4);
       const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
-      places[at * 2] = blast.x + blast.vx * across * gone;
-      places[at * 2 + 1] = blast.y + blast.vy * down * gone;
+      const x = blast.x + blast.vx * across * gone;
+      const y = blast.y + blast.vy * down * gone;
+      if (flash < 1 && !blast.shed) {
+        looks.set([0.55 + 0.35 * force, 0, wide, flash], points * 4);
+        spots[points * 2] = x;
+        spots[points * 2 + 1] = y;
+        points += 1;
+      }
       const age = since / GAS_MS;
       if (age >= 0.94) return;
       // When there are more than can be drawn, the oldest quarter fades
@@ -1181,6 +1232,8 @@ async function open() {
       // but a strong wind from the core blows some shells up enormously.
       const shell = 4 * force * (1 - Math.exp(-since / 1500)) + 13 * force * (1 + 8 * blast.vigour ** 4) * age ** 1.2;
       const radius = unit * (blast.shed ? shell : burst + spread * age ** 2);
+      const rim = radius * 1.2;
+      if (x < -rim || x > width + rim || y < -rim || y > height + rim) return;
       // The gas of a heavy star is hotter and takes longer to cool.
       const hot = blast.shed ? blast.form : Math.min(1, Math.max(0, (force - 0.9) / 1.3));
       const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
@@ -1189,7 +1242,7 @@ async function open() {
       for (const [level, part] of [[on, 1 - over], [on + 1, over]]) {
         if (part === 0) continue;
         const sheet = sheets[SHEETS - 1 - level];
-        lay(sheet.clouds, sheet.count, CLOUD_WIDTH, [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, light * part, blast.hydrogen, blast.helium, sort, hot]);
+        lay(sheet.clouds, sheet.count, CLOUD_WIDTH, [x, y, radius, age, (index * 0.618) % 1, light * part, blast.hydrogen, blast.helium, sort, hot]);
         sheet.count += 1;
       }
     });
@@ -1217,10 +1270,10 @@ async function open() {
     // all of its glow. So the stars are drawn on more than the screen shows.
     const spare = Math.ceil(largest / 2);
     gl.viewport(-spare, -spare, canvas.width + 2 * spare, canvas.height + 2 * spare);
-    const light = [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]];
+    const light = [["at", 2, buffers.places, spots.subarray(0, points * 2)], ["look", 4, buffers.looks, looks.subarray(0, points * 4)]];
     for (const [program, total, pairs] of [
       [glowProgram, count, [["at", 2, buffers.glowPlaces, glowPlaces], ["glow", 4, buffers.glows, glows]]],
-      [starProgram, POINTS, light],
+      [starProgram, points, light],
     ]) {
       if (total === 0) continue;
       gl.useProgram(program);
@@ -1277,7 +1330,7 @@ async function open() {
     let free = 0;
     let bound = 0;
     let holes = 0;
-    for (let star = 0; star < MOST; star += 1) {
+    for (let star = 0; star < stars; star += 1) {
       if (!s.alive[star]) continue;
       if (s.cluster[star] < 0) free += 1;
       else bound += 1;
@@ -1305,8 +1358,8 @@ async function open() {
   }
 
   fit();
-  // As many as this window has room for, until someone chooses.
-  crowd.value = windowful();
+  // As many as this computer has cores for, until someone chooses.
+  crowd.value = Math.min(MOST, spareCores() * STARS_A_WORKER);
   show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
