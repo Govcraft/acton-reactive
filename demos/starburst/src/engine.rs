@@ -36,9 +36,9 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    apart, captures, fly, force, gathered, huddle, shove, span, spirals, stride, tears, Body, Bulk,
-    Care, Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE,
-    NEARBY, QUORUM, TOUCH,
+    apart, approach, captures, fly, force, gathered, huddle, shove, span, spirals, stride, tears,
+    Body, Bulk, Care, Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON,
+    GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
     ending, level, overgrown, overloaded, remnant, spilt, steps, sweep, temperature, thirst, Kind,
@@ -643,17 +643,20 @@ struct Where {
     // Where it is and how hard it pulls.
     body: Body,
     speed: Point,
+    bend: Point,
     kind: Kind,
     // The matter it holds.
     mass: f64,
+    // How many seconds it goes on before it says so again.
+    next: f64,
 }
 
 /// The answer: everything that pulls on the star, except for the bodies
-/// it `names`, which say so themselves, and who is close by.
+/// it `names`, which say so themselves, and who is close to its way.
 #[acton_message]
 struct Around {
     pulls: Pulls,
-    names: Vec<u32>,
+    names: Vec<(u32, Well)>,
     near: Arc<[Neighbour]>,
 }
 
@@ -952,6 +955,13 @@ const TICK: Duration = Duration::from_millis(400);
 /// to it again.
 const PATIENT: Duration = Duration::from_secs(3);
 
+/// Two stars that meet within this many seconds are together already.
+const SOON: f64 = 0.03;
+
+/// How long after two stars were to become one they may meet others, in
+/// case that has come to nothing.
+const BEAT_LATE: Duration = Duration::from_millis(200);
+
 /// After this many looks a cluster with fewer stars than this is none.
 const SETTLED: u32 = 20;
 const FEW: usize = 4;
@@ -1074,6 +1084,9 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let (collapses, gas) = model.age(share, now);
         model.beats = model.beats.saturating_add(1);
         watch.report(model.looks());
+        // A fast star says where it is more often,
+        // and so does one that something heavy pulls round.
+        let next = stride(usual, model.speed, strength(model.bend));
         let here = Where {
             star: model.id,
             body: Body {
@@ -1081,15 +1094,14 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
                 mass: model.weight(),
             },
             speed: model.speed,
+            bend: model.bend,
             kind: model.kind,
             mass: model.matter.mass(),
+            next: next.as_secs_f64(),
         };
         let (shine, winds) = model.shine(share);
         let near = Arc::clone(&model.near);
         let (region, sky) = (model.region.clone(), model.sky.clone());
-        // A fast star says where it is more often,
-        // and so does one that something heavy pulls round.
-        let next = stride(usual, model.speed, strength(model.bend));
         if collapses {
             ignite(actor);
         }
@@ -1121,9 +1133,14 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let around = ctx.message();
         let model = &mut actor.model;
         if model.stage.lives() {
+            let since = model.moved(Instant::now());
             let mut news = around.pulls.clone();
-            news.pass(-model.moved(Instant::now()));
-            model.pulls.renew(news, &around.names);
+            news.pass(-since);
+            let names = around.names.iter();
+            let names: Vec<(u32, Well)> = names
+                .map(|(star, well)| (*star, well.later(-since)))
+                .collect();
+            model.pulls.renew(news, &names);
             model.near = Arc::clone(&around.near);
         }
         Reply::ready()
@@ -1550,18 +1567,49 @@ fn awake(actor: &mut ManagedActor<Started, Star>, watch: &Watch) {
     kindle(actor);
 }
 
-/// Tells a star that has met another to become part of it.
-async fn joined(meeting: Option<(ActorHandle, Fuse)>) {
-    if let Some((goes, fuse)) = meeting {
-        tell(&goes, fuse).await;
+/// Tells a star that meets another to become part of it, once they are
+/// together.
+async fn joined(meeting: Option<(ActorHandle, Fuse, Duration)>) {
+    match meeting {
+        Some((goes, fuse, Duration::ZERO)) => tell(&goes, fuse).await,
+        Some((goes, fuse, wait)) => drop(goes.send_after(fuse, wait)),
+        None => {}
     }
+}
+
+/// Two stars meet: the one that goes, the one it becomes part of, and in
+/// how many seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Meeting {
+    goes: u32,
+    stays: u32,
+    when: f64,
+}
+
+/// A body that is close to a star, or will be before that says again
+/// where it is.
+#[derive(Clone, Copy, Debug)]
+struct Passer {
+    star: u32,
+    // Where it is by now, how fast it moves and what it is.
+    body: Body,
+    speed: Point,
+    kind: Kind,
+    // In how many seconds they are closest, and how far apart then.
+    when: f64,
+    far: f64,
 }
 
 /// What a region knows of a star's motion, besides where it is.
 #[derive(Clone, Debug, Default)]
 struct Charted {
     speed: Point,
+    bend: Point,
     kind: Kind,
+    // When it said so.
+    told: Option<Instant>,
+    // It is about to become one with another, and until when.
+    fated: Option<Instant>,
     // The bodies it pulls on by itself, and those that pull on it so.
     pulls: Vec<u32>,
     pulled: Vec<u32>,
@@ -1577,12 +1625,45 @@ struct Chart {
     moves: BTreeMap<u32, Charted>,
 }
 
+impl Charted {
+    /// Where a star is by now that was here when it last said so, and how
+    /// fast it moves.
+    fn by(&self, at: Point, now: Instant) -> (Point, Point) {
+        let since = self
+            .told
+            .map_or(Duration::ZERO, |told| now.saturating_duration_since(told));
+        // One that has not been heard of for long may be anywhere.
+        let since = since.as_secs_f64().min(1.0);
+        let on = |at: f64, speed: f64, bend: f64| {
+            let half = bend * since / 2.0;
+            ((speed + half).mul_add(since, at), speed + half + half)
+        };
+        let (x, across) = on(at.0, self.speed.0, self.bend.0);
+        let (y, down) = on(at.1, self.speed.1, self.bend.1);
+        ((x, y), (across, down))
+    }
+
+    /// Whether it is about to become one with another.
+    fn taken(&self, now: Instant) -> bool {
+        self.fated.is_some_and(|until| now < until)
+    }
+}
+
 impl Chart {
-    fn hear(&mut self, here: &Where) {
+    fn hear(&mut self, here: &Where, now: Instant) {
         self.swarm.place(here.star, here.body);
         let charted = self.moves.entry(here.star).or_default();
         charted.speed = here.speed;
+        charted.bend = here.bend;
         charted.kind = here.kind;
+        charted.told = Some(now);
+    }
+
+    /// How this star pulls by now.
+    fn well(&self, star: u32, now: Instant) -> Option<Well> {
+        let body = self.swarm.body(star)?;
+        let (at, speed) = self.moves.get(&star)?.by(body.at, now);
+        Some(Well::of(Body { at, ..body }, speed))
     }
 
     fn forget(&mut self, star: u32) {
@@ -1590,11 +1671,49 @@ impl Chart {
         self.moves.remove(&star);
     }
 
-    /// The other stars within `radius` of this one, nearest first.
-    fn near(&self, here: &Where, radius: f64) -> Vec<(u32, Body)> {
-        let mut near = self.swarm.near(here.body.at, radius);
-        near.retain(|(other, _)| *other != here.star);
+    /// The other stars that come within `radius` of this one before it
+    /// says again where it is, the closest first.
+    fn near(&self, here: &Where, radius: f64, now: Instant) -> Vec<Passer> {
+        let mut near = self.passing((here.body.at, here.speed), here.next, radius, now);
+        near.retain(|other| other.star != here.star);
         near
+    }
+
+    /// The stars that come within `radius` of a way in the next `ahead`
+    /// seconds, the closest first.
+    fn passing(&self, way: (Point, Point), ahead: f64, radius: f64, now: Instant) -> Vec<Passer> {
+        // Each has moved since it was charted, but not far.
+        let mut passing: Vec<Passer> = self
+            .swarm
+            .near(way.0, radius + STRIDE)
+            .into_iter()
+            .filter_map(|(star, body)| {
+                let charted = self.moves.get(&star)?;
+                let (at, speed) = charted.by(body.at, now);
+                let (when, far) = approach(way, (at, speed), ahead);
+                (far <= radius).then_some(Passer {
+                    star,
+                    body: Body { at, ..body },
+                    speed,
+                    kind: charted.kind,
+                    when,
+                    far,
+                })
+            })
+            .collect();
+        passing.sort_by(|a, b| a.far.total_cmp(&b.far).then(a.star.cmp(&b.star)));
+        passing
+    }
+
+    /// Notes that two stars are about to become one, so that neither is
+    /// taken to meet a third before.
+    fn promise(&mut self, meeting: Meeting, now: Instant) {
+        let until = now + Duration::from_secs_f64(meeting.when) + BEAT_LATE;
+        for star in [meeting.goes, meeting.stays] {
+            if let Some(charted) = self.moves.get_mut(&star) {
+                charted.fated = Some(until);
+            }
+        }
     }
 
     /// Notes which bodies a star pulls on by itself from now on, so that
@@ -1624,13 +1743,6 @@ impl Chart {
             .filter(|other| self.moves.contains_key(other))
             .copied()
             .collect()
-    }
-
-    /// How fast a star last said it was.
-    fn speed(&self, star: u32) -> Point {
-        self.moves
-            .get(&star)
-            .map_or((0.0, 0.0), |charted| charted.speed)
     }
 
     /// Every star with its body.
@@ -1682,40 +1794,56 @@ impl Chart {
     /// Whether this star has met another: the star that goes, and the
     /// one it becomes part of. A singularity takes in whatever it meets,
     /// a neutron star any star, and otherwise the heavier the lighter.
-    fn met(&self, here: &Where, near: &[(u32, Body)]) -> Option<(u32, u32)> {
+    fn met(&self, here: &Where, near: &[Passer], now: Instant) -> Option<Meeting> {
         let rank = |kind: Kind| match kind {
             Kind::Star | Kind::Dwarf => 0,
             Kind::Neutron => 1,
             Kind::Hole => 2,
         };
-        near.iter().find_map(|(other, body)| {
-            let far = span(here.body.at, body.at);
+        // A singularity takes in any number at a time.
+        let taken = |star: u32, kind: Kind| {
+            let charted = self.moves.get(&star);
+            kind != Kind::Hole && charted.is_some_and(|charted| charted.taken(now))
+        };
+        if taken(here.star, here.kind) {
+            return None;
+        }
+        near.iter().find_map(|other| {
+            let (far, kind, body) = (other.far, other.kind, other.body);
             // Only a singularity reaches further, and none is that light.
             let light = here.kind != Kind::Hole && body.mass < HEAVY;
-            if light && far > TOUCH {
+            if light && far > TOUCH || taken(other.star, kind) {
                 return None;
             }
-            let charted = self.moves.get(other)?;
-            let kind = charted.kind;
             // Nothing is too fast for a singularity.
             let fatal = |kind: Kind, weight: f64, mass: f64| {
                 kind == Kind::Hole && far <= tears(weight, mass)
             };
-            let meets = fatal(kind, body.mass, here.body.mass)
+            let then = |body: Body, speed: Point| {
+                let well = Well::of(body, speed).later(other.when);
+                (well.body, speed)
+            };
+            let (one, two) = (then(here.body, here.speed), then(body, other.speed));
+            let whirls = here.kind == Kind::Hole
+                && kind == Kind::Hole
+                && spirals((here.body, here.speed), (body, other.speed));
+            let meets = far <= HIT
+                || fatal(kind, body.mass, here.body.mass)
                 || fatal(here.kind, here.body.mass, body.mass)
-                || captures((here.body, here.speed), (*body, charted.speed), TOUCH)
-                || here.kind == Kind::Hole
-                    && kind == Kind::Hole
-                    && spirals((here.body, here.speed), (*body, charted.speed));
+                || captures(one, two, TOUCH)
+                || whirls;
             if !meets {
                 return None;
             }
-            let mine = (rank(here.kind), here.body.mass);
-            Some(if mine < (rank(kind), body.mass) {
-                (here.star, *other)
+            // Whoever of the two asks, the answer is the same.
+            let mine = (rank(here.kind), here.body.mass, here.star);
+            let (goes, stays) = if mine < (rank(kind), body.mass, other.star) {
+                (here.star, other.star)
             } else {
-                (*other, here.star)
-            })
+                (other.star, here.star)
+            };
+            let when = if whirls { 0.0 } else { other.when };
+            Some(Meeting { goes, stays, when })
         })
     }
 }
@@ -1796,23 +1924,19 @@ impl Region {
     /// singularity. If it does not send this star its pull, because
     /// others are closer to it, the region passes that on. So two that
     /// are close always pull on each other.
-    fn pulls(&self, here: &Where, near: &[(u32, Body)]) -> (Pulls, Vec<u32>) {
+    fn pulls(&self, here: &Where, near: &[Passer], now: Instant) -> (Pulls, Vec<(u32, Well)>) {
         let (star, chart, at) = (here.star, &self.chart, here.body.at);
         let names = chart.pullers(star);
         let single = |other: &u32| *other != star && !names.contains(other);
-        let (close, light): (Vec<_>, Vec<_>) = near
+        let (close, light): (Vec<&Passer>, Vec<&Passer>) = near
             .iter()
-            .filter(|(other, _)| single(other))
-            .partition(|(_, body)| body.mass > HEAVY || span(body.at, at) <= VICINITY);
+            .filter(|other| single(&other.star))
+            .partition(|other| other.body.mass > HEAVY || other.far <= VICINITY);
         let giants = self.giants.iter().copied().filter(single);
-        let others: BTreeSet<u32> = close
-            .iter()
-            .map(|(other, _)| *other)
-            .chain(giants)
-            .collect();
+        let others: BTreeSet<u32> = close.iter().map(|other| other.star).chain(giants).collect();
         let mut wells: Vec<Well> = others
             .iter()
-            .filter_map(|other| Some(Well::of(chart.swarm.body(*other)?, chart.speed(*other))))
+            .filter_map(|other| chart.well(*other, now))
             .collect();
         wells.extend(&self.outside);
         wells.extend(self.clusters.values().map(|inner| inner.hub.well()));
@@ -1833,15 +1957,16 @@ impl Region {
             // Out in the sky nobody pulls for the light ones further off.
             let light = light
                 .into_iter()
-                .map(|(_, body)| Well::of(body, (0.0, 0.0)));
+                .map(|other| Well::of(other.body, (0.0, 0.0)));
             light.fold((0.0, 0.0), |sum, well| well.adds(sum, at))
         };
         let around = apart(at, self.wide, wells.iter().map(|well| well.body.mass).sum());
-        let mut pulls = Pulls::of(at, wells);
+        let mut pulls = Pulls::along(at, here.speed, here.next, wells);
         for (x, y) in [steady, around] {
             pulls.steady = (pulls.steady.0 + x, pulls.steady.1 + y);
         }
-        (pulls, names)
+        let as_told = |star: u32| Some((star, chart.well(star, now)?));
+        (pulls, names.into_iter().filter_map(as_told).collect())
     }
 
     /// The cluster in it that holds this star, if that is too slow to get
@@ -1892,16 +2017,16 @@ impl Region {
     }
 
     /// The bodies this star is to pull on from now on.
-    fn assign(&mut self, star: u32, near: &[(u32, Body)]) -> Arc<[Neighbour]> {
+    fn assign(&mut self, star: u32, near: &[Passer]) -> Arc<[Neighbour]> {
         let closest: Vec<(u32, Neighbour)> = near
             .iter()
-            .filter_map(|(other, body)| {
+            .filter_map(|other| {
                 let neighbour = Neighbour {
-                    handle: self.stars.get(other)?.handle.clone()?,
-                    at: body.at,
-                    weight: body.mass,
+                    handle: self.stars.get(&other.star)?.handle.clone()?,
+                    at: other.body.at,
+                    weight: other.body.mass,
                 };
-                Some((*other, neighbour))
+                Some((other.star, neighbour))
             })
             .take(CLOSEST)
             .collect();
@@ -1910,23 +2035,35 @@ impl Region {
         closest.into_iter().map(|(_, other)| other).collect()
     }
 
+    /// What tells one star to become part of another, and in how long.
+    fn fuse(&self, meeting: Meeting) -> Option<(ActorHandle, Fuse, Duration)> {
+        let known = |star: u32| self.stars.get(&star)?.handle.clone();
+        let (goes, into) = known(meeting.goes).zip(known(meeting.stays))?;
+        let wait = if meeting.when > SOON {
+            Duration::from_secs_f64(meeting.when)
+        } else {
+            Duration::ZERO
+        };
+        let star = meeting.stays;
+        Some((goes, Fuse { star, into }, wait))
+    }
+
     /// The stars a supernova at this place reaches, each with the share
     /// of its force that gets there and the push it gives.
     fn struck(&self, at: Point) -> Vec<(ActorHandle, f64, Point)> {
+        let still = (at, (0.0, 0.0));
         self.chart
-            .swarm
-            .near(at, BLAST)
-            .iter()
-            .filter_map(|(star, body)| Some((*star, self.stars.get(star)?.handle.clone()?, *body)))
+            .passing(still, 0.0, BLAST, Instant::now())
+            .into_iter()
+            .filter_map(|other| Some((other, self.stars.get(&other.star)?.handle.clone()?)))
             .enumerate()
-            .map(|(nth, (star, handle, body))| {
+            .map(|(nth, (Passer { body, kind, .. }, handle))| {
                 let force = force(span(at, body.at));
                 // Nearest first: the first few take the heat as well.
                 let heat = if nth < TOUCHED { force } else { 0.0 };
                 // A heavy star is harder to push, and what has collapsed
                 // is too small to catch any of the blast.
-                let kind = self.chart.moves.get(&star).map(|charted| charted.kind);
-                let push = if matches!(kind, Some(Kind::Neutron | Kind::Hole)) {
+                let push = if matches!(kind, Kind::Neutron | Kind::Hole) {
                     0.0
                 } else {
                     force / (body.mass / COMMON).max(1.0)
@@ -2059,9 +2196,10 @@ impl Making {
             let Some(handle) = member.handle.clone().filter(|_| !leaving) else {
                 return Reply::ready();
             };
+            let now = Instant::now();
             (member.at, member.speed) = (here.body.at, here.speed);
             member.mass = here.mass;
-            model.chart.hear(&here);
+            model.chart.hear(&here, now);
             if let Some(cluster) = model.holder(&here) {
                 let moving = model.send(star, cluster);
                 return Reply::pending(async move {
@@ -2083,24 +2221,26 @@ impl Making {
             } else {
                 NEARBY
             };
-            let mut near = model.chart.near(&here, radius);
-            let mut ending = None;
-            if let Some((goes, stays)) = model.chart.met(&here, &near) {
-                let known = |star: u32| model.stars.get(&star)?.handle.clone();
-                ending = known(goes)
-                    .zip(known(stays))
-                    .map(|(goes, into)| (goes, Fuse { star: stays, into }));
+            let mut near = model.chart.near(&here, radius, now);
+            let meeting = model.chart.met(&here, &near, now);
+            match meeting {
                 // Nobody else is to meet it.
-                model.chart.forget(goes);
-                near.retain(|(other, _)| *other != goes);
+                Some(Meeting { goes, when, .. }) if when <= SOON => {
+                    model.chart.forget(goes);
+                    near.retain(|other| other.star != goes);
+                }
+                // They go on until then, but nobody else is to meet them.
+                Some(meeting) => model.chart.promise(meeting, now),
+                None => {}
             }
+            let ending = meeting.and_then(|meeting| model.fuse(meeting));
             // One that swallows others all the time gathers a cluster too.
             let stays = model.chart.moves.contains_key(&star);
             if stays && model.around.is_none() && making.found(actor, &here, &near) {
                 return Reply::pending(async move { joined(ending).await });
             }
             let model = &mut actor.model;
-            let (pulls, names) = model.pulls(&here, &near);
+            let (pulls, names) = model.pulls(&here, &near, now);
             let around = Around {
                 pulls,
                 names,
@@ -2120,7 +2260,7 @@ impl Making {
         &self,
         actor: &mut ManagedActor<Started, Region>,
         here: &Where,
-        near: &[(u32, Body)],
+        near: &[Passer],
     ) -> bool {
         let model = &actor.model;
         // A singularity gathers stars from further away the heavier it
@@ -2133,8 +2273,8 @@ impl Making {
         };
         let mut crowd: Vec<(u32, (Body, Point))> = near
             .iter()
-            .filter(|(_, body)| span(body.at, here.body.at) <= within)
-            .filter_map(|(star, body)| Some((*star, (*body, model.chart.moves.get(star)?.speed))))
+            .filter(|other| span(other.body.at, here.body.at) <= within)
+            .map(|other| (other.star, (other.body, other.speed)))
             .collect();
         crowd.push((here.star, (here.body, here.speed)));
         if crowd.len() < QUORUM {
@@ -2980,7 +3120,7 @@ pub async fn tend(
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Chart, Kind, Matter, Sighting, Where};
+    use super::{Body, Chart, Instant, Kind, Matter, Sighting, Where, NEARBY};
 
     #[test]
     fn a_heavy_star_that_moved_leaves_no_weight_behind() {
@@ -2988,23 +3128,63 @@ mod tests {
             star,
             body: Body { at: (x, 0.5), mass },
             speed: (0.0, 0.0),
+            bend: (0.0, 0.0),
             kind: Kind::Star,
             mass,
+            next: 0.9,
         };
+        let now = Instant::now();
         let mut chart = Chart::default();
         for told in [here(1, 0.4, 300.0), here(2, 0.5, 1.0), here(3, 0.6, 1.0)] {
-            chart.hear(&told);
+            chart.hear(&told, now);
         }
         let hub = chart.count().body;
         // The heavy one goes on, and another star comes in.
-        chart.hear(&here(1, 0.45, 300.0));
-        chart.hear(&here(4, 0.7, 50.0));
+        chart.hear(&here(1, 0.45, 300.0), now);
+        chart.hear(&here(4, 0.7, 50.0), now);
         let rest = chart.rest(hub, &[1, 4]);
         assert!((rest.at.0 - 0.55).abs() < 1e-6 && (rest.at.1 - 0.5).abs() < 1e-6);
         assert!((rest.mass - 2.0).abs() < 1e-6);
         // Once the region has counted again it knows of both.
         let hub = chart.count().body;
         assert!((chart.rest(hub, &[1, 2, 3]).mass - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stars_that_run_into_each_other_between_two_reports_become_one() {
+        let here = |star: u32, x: f64, y: f64, speed: f64, mass: f64| Where {
+            star,
+            body: Body { at: (x, y), mass },
+            speed: (speed, 0.0),
+            bend: (0.0, 0.0),
+            kind: Kind::Star,
+            mass,
+            next: 0.5,
+        };
+        let now = Instant::now();
+        let mut chart = Chart::default();
+        // Two grains apart and a good deal too fast to hold each other,
+        // the lighter one comes straight for the other.
+        let (still, coming) = (here(1, 0.5, 0.5, 0.0, 1.0), here(2, 0.488, 0.5, 0.05, 0.4));
+        chart.hear(&still, now);
+        chart.hear(&coming, now);
+        let meets = |chart: &Chart, one: &Where| chart.met(one, &chart.near(one, NEARBY, now), now);
+        let meeting = meets(&chart, &coming).unwrap();
+        assert_eq!((meeting.goes, meeting.stays), (2, 1));
+        assert!((meeting.when - 0.24).abs() < 1e-6, "in {} s", meeting.when);
+        // Whichever of them is asked.
+        assert_eq!(meets(&chart, &still), Some(meeting));
+        // Until then neither is there for a third.
+        chart.promise(meeting, now);
+        let third = here(3, 0.512, 0.5, -0.05, 0.4);
+        chart.hear(&third, now);
+        assert_eq!(meets(&chart, &third), None);
+        // As fast, but past it by a whole grain: they go their ways.
+        let mut chart = Chart::default();
+        chart.hear(&still, now);
+        let past = here(2, 0.488, 0.506, 0.05, 0.4);
+        chart.hear(&past, now);
+        assert_eq!(meets(&chart, &past), None);
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub const CLEARANCE: f64 = 0.08;
 pub const KICK: f64 = 0.02;
 
 /// How far a free star drifts between two reports of where it is.
-const STRIDE: f64 = 0.02;
+pub const STRIDE: f64 = 0.02;
 
 /// How far a pull bends the way of a star before it says again where it
 /// is, and the shortest it ever waits for that, in seconds.
@@ -87,6 +87,10 @@ const TURN: f64 = 0.12;
 /// away from each other.
 pub const TOUCH: f64 = 0.25 * GRAIN;
 
+/// Two stars whose ways cross this closely run right into each other and
+/// become one however fast they are.
+pub const HIT: f64 = 0.2 * GRAIN;
+
 /// Two singularities closer than this that cannot get away from each other
 /// become one.
 pub const SPIRAL: f64 = 3.0 * GRAIN;
@@ -98,7 +102,7 @@ pub const COMMON: f64 = 0.4;
 const HEFT: f64 = 2.0;
 
 /// How close the pull of a star stops growing.
-pub const SOFT: f64 = 0.55 * GRAIN;
+pub const SOFT: f64 = 0.27 * GRAIN;
 
 /// The least a cluster counts as across, however tightly its stars sit.
 pub const TIGHT: f64 = 2.0 * GRAIN;
@@ -269,6 +273,16 @@ pub fn tears(weight: f64, mass: f64) -> f64 {
     horizon(weight).max(TOUCH * times.cbrt().max(1.0))
 }
 
+/// When two bodies are closest within the next `ahead` seconds, each at
+/// its own place and speed, and how far apart they are then.
+pub fn approach(one: (Point, Point), other: (Point, Point), ahead: f64) -> (f64, f64) {
+    let apart = plus(other.0, scaled(one.0, -1.0));
+    let way = plus(other.1, scaled(one.1, -1.0));
+    let when = (-dot(apart, way) / dot(way, way).max(1e-12)).clamp(0.0, ahead.max(0.0));
+    let then = plus(apart, scaled(way, when));
+    (when, dot(then, then).sqrt())
+}
+
 /// Whether a body that is this close to another is too slow to get away
 /// from it, so that the two become one.
 pub fn captures(one: (Body, Point), other: (Body, Point), reach: f64) -> bool {
@@ -345,11 +359,19 @@ pub struct Pulls {
 impl Pulls {
     /// What these make up together for a star at this place.
     pub fn of(at: Point, wells: Vec<Well>) -> Self {
+        Self::along(at, (0.0, 0.0), 0.0, wells)
+    }
+
+    /// What these make up together for a star on its way from this place
+    /// for the next `ahead` seconds. What it passes closely counts as
+    /// close, however far off that still is.
+    pub fn along(at: Point, speed: Point, ahead: f64, wells: Vec<Well>) -> Self {
         let mut by_strength: Vec<(f64, Well)> = wells
             .into_iter()
             .map(|well| {
-                let field = well.field(at);
-                (dot(field, field), well)
+                let (_, far) = approach((at, speed), (well.body.at, well.speed), ahead);
+                let room = dot((far, well.soft), (far, well.soft)).max(1e-12);
+                (well.body.mass / room, well)
             })
             .collect();
         let far = if by_strength.len() > CLOSE {
@@ -368,10 +390,15 @@ impl Pulls {
     }
 
     /// Takes over what a region says pulls on a star. Of the bodies that
-    /// say so themselves only those it `names` still count.
-    pub fn renew(&mut self, news: Self, names: &[u32]) {
+    /// say so themselves only those it `names` still count. One that has
+    /// not said so yet pulls the way the region says until it does.
+    pub fn renew(&mut self, news: Self, names: &[(u32, Well)]) {
         (self.steady, self.wells) = (news.steady, news.wells);
-        self.close.retain(|(star, _)| names.contains(star));
+        let told = std::mem::take(&mut self.close);
+        self.close.extend(names.iter().map(|(star, well)| {
+            let own = told.iter().find(|(other, _)| other == star);
+            own.map_or((*star, *well), |own| *own)
+        }));
     }
 
     /// Takes in how a body close by pulls now.
@@ -853,10 +880,11 @@ impl Add for Bulk {
 #[cfg(test)]
 mod tests {
     use super::{
-        apart, captures, dot, drift, fly, force, gathered, horizon, huddle, middle, plus, pull,
-        scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, Body, Bulk, Currents,
-        Dice, Duration, Flight, Gathering, Matter, Point, Pulls, Swarm, Well, BLAST, CLOSE, COMMON,
-        GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
+        apart, approach, captures, dot, drift, fly, force, gathered, horizon, huddle, middle, plus,
+        pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, Body, Bulk,
+        Currents, Dice, Duration, Flight, Gathering, Matter, Point, Pulls, Swarm, Well, BLAST,
+        CLOSE, COMMON, GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE,
+        TIGHT, TOUCH,
     };
     use crate::stellar::steps;
 
@@ -976,8 +1004,11 @@ mod tests {
         pulls.hear(3, well(0.7, 0.5, 2.0));
         assert_eq!(pulls.close.len(), 2);
         let news = Pulls::of((0.1, 0.1), vec![well(0.2, 0.2, 5.0)]);
-        pulls.renew(news.clone(), &[3, 9]);
-        assert_eq!(pulls.close, vec![(3, well(0.7, 0.5, 2.0))]);
+        let named = [(3, well(0.1, 0.1, 9.0)), (9, well(0.4, 0.5, 3.0))];
+        pulls.renew(news.clone(), &named);
+        // What one has said itself counts for more than what the region
+        // says of it.
+        assert_eq!(pulls.close, vec![(3, well(0.7, 0.5, 2.0)), named[1]]);
         assert_eq!(pulls.wells, news.wells);
         // Everything in it goes on moving until it is heard of again.
         pulls.close[0].1.speed = (0.1, -0.2);
@@ -1113,7 +1144,8 @@ mod tests {
             at: (0.8, 0.5),
             mass: 0.4,
         };
-        assert!(close(Well::of(light, still).soft, SOFT));
+        let faint = Body { mass: 0.2, ..light };
+        assert!(close(Well::of(faint, still).soft, SOFT));
         // Through the middle of a hundred suns and out the other side, a
         // beat at a time: it comes out no faster than it went in.
         let heavy = Well::of(
@@ -1373,6 +1405,37 @@ mod tests {
             let twice = strength(2.0 * mass, 0.2) / strength(mass, 0.2);
             assert!(twice > 1.85, "{mass} suns twice over: {twice}");
         }
+    }
+
+    #[test]
+    fn two_that_will_meet_are_seen_to_before_they_do() {
+        let still = ((0.5, 0.5), (0.0, 0.0));
+        // It comes from the left and passes a hundredth below in half a
+        // second.
+        let coming = ((0.45, 0.51), (0.1, 0.0));
+        let (when, far) = approach(still, coming, 0.9);
+        assert!(close(when, 0.5) && close(far, 0.01));
+        assert_eq!(approach(still, coming, 0.9), approach(coming, still, 0.9));
+        // Within a fifth of a second it only gets nearer.
+        let (when, far) = approach(still, coming, 0.2);
+        assert!(close(when, 0.2) && close(far, 0.03f64.hypot(0.01)));
+        // One that goes away is closest now, and so is one that stays.
+        let leaving = ((0.45, 0.51), (-0.1, 0.0));
+        assert!(close(approach(still, leaving, 0.9).0, 0.0));
+        assert!(close(approach(still, still, 0.9).1, 0.0));
+        // What a star will pass by counts as close, even if something
+        // heavier is nearer now.
+        let passed = Well {
+            soft: SOFT,
+            ..well(0.54, 0.5, 0.4)
+        };
+        let others = (1..=6u32).map(|nth| well(0.5, f64::from(nth).mul_add(0.01, 0.51), 1.0));
+        let wells: Vec<Well> = others.chain([passed]).collect();
+        let at = (0.5, 0.5);
+        assert!(!Pulls::of(at, wells.clone()).wells.contains(&passed));
+        assert!(Pulls::along(at, (0.05, 0.0), 0.9, wells)
+            .wells
+            .contains(&passed));
     }
 
     #[test]
