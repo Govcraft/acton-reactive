@@ -36,11 +36,9 @@ const notice = $("notice");
 const whole = new Intl.NumberFormat("en-US");
 
 // Every star is one point. The shader gives a star a core and a halo in
-// the colour of its temperature, and a supernova its flash. A singularity
-// gets a tilted disc of gas around nothing, the brighter the more stars it
-// is swallowing. The last number of its look is the age of a flash, or
-// below zero -1 for a star, -2 for a white dwarf, -3 for a neutron star
-// and -4 for a singularity.
+// the colour of its temperature, and a supernova its flash. The last
+// number of its look is the age of a flash, or below zero -1 for a star,
+// -2 for a white dwarf and -3 for a neutron star.
 const STAR_VERTEX = `
 attribute vec2 at;
 attribute vec4 look;
@@ -48,15 +46,13 @@ uniform vec2 view;
 uniform float unit;
 uniform float ratio;
 uniform float widest;
-uniform float holes;
 varying vec4 seen;
 void main() {
   seen = look;
   float nova = look.w;
-  float size = nova >= 0.0 ? unit * look.z : nova < -1.5 ? max(nova < -3.5 ? 9.0 : 5.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
+  float size = nova >= 0.0 ? unit * look.z : nova < -1.5 ? max(5.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
   vec2 clip = at / view * 2.0 - 1.0;
-  bool hidden = look.x < 0.0 || (look.w < -3.5) != (holes > 0.5);
-  gl_Position = hidden ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
+  gl_Position = look.x < 0.0 ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
   gl_PointSize = min(widest, size * ratio);
 }`;
 
@@ -86,21 +82,6 @@ void main() {
     float rays = exp(-abs(p.x) * 70.0 - abs(p.y) * 5.0) + exp(-abs(p.y) * 70.0 - abs(p.x) * 5.0);
     float ember = exp(-d * d * 700.0) * pow(1.0 - age, 2.0);
     colour = (vec3(0.88, 0.94, 1.0) * (flash + rays * 0.8) * blaze + vec3(0.8, 0.9, 1.0) * ember) * seen.x;
-  } else if (seen.w < -3.5) {
-    // A tilted disc of hot gas, brighter where it turns towards us,
-    // around a core that lets no light out.
-    vec2 p = (gl_PointCoord - 0.5) * 2.0;
-    vec2 q = vec2(p.x * 0.94 + p.y * 0.34, p.y * 0.94 - p.x * 0.34);
-    float r = length(vec2(q.x, q.y * 2.6));
-    float disc = exp(-pow((r - 0.44) * 4.2, 2.0)) * (0.62 - 0.55 * q.x);
-    float lens = exp(-pow((length(p) - 0.2) * 15.0, 2.0)) * 0.55;
-    float core = smoothstep(0.17, 0.2, length(p));
-    // The more falls in at a time, the hotter it gets.
-    vec3 gas = mix(vec3(1.0, 0.36, 0.12), vec3(1.0, 0.94, 0.86), clamp(disc * seen.x * 1.1, 0.0, 1.0));
-    colour = (gas * disc + vec3(1.0, 0.82, 0.6) * lens + vec3(0.5, 0.34, 0.8) * exp(-d * d * 4.0) * 0.12) * seen.x * core * edge;
-    // Its middle is black and hides whatever is there.
-    gl_FragColor = vec4(colour, max(1.0 - core, max(colour.r, max(colour.g, colour.b))));
-    return;
   } else if (seen.w < -1.5) {
     float core = exp(-d * d * 26.0);
     float halo = exp(-d * d * 5.0);
@@ -115,6 +96,44 @@ void main() {
   }
   colour *= edge;
   gl_FragColor = vec4(colour, max(colour.r, max(colour.g, colour.b)));
+}`;
+
+// A singularity is a tilted disc of gas around nothing, the brighter the
+// more stars it is swallowing. A graphics card draws points only up to a
+// size, and a singularity grows with its mass without end, so it is a
+// square of its own. A tenth of its side is the width of the dark core.
+const HOLE_VERTEX = `
+attribute vec2 corner;
+attribute vec2 at;
+attribute vec2 hole;
+uniform vec2 view;
+varying vec2 place;
+varying float light;
+void main() {
+  place = corner;
+  light = hole.x;
+  vec2 clip = (at + corner * hole.y) / view * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+}`;
+
+const HOLE_FRAGMENT = `
+precision mediump float;
+varying vec2 place;
+varying float light;
+void main() {
+  float d = length(place);
+  // The gas is brighter where it turns towards us.
+  vec2 q = vec2(place.x * 0.94 + place.y * 0.34, place.y * 0.94 - place.x * 0.34);
+  float r = length(vec2(q.x, q.y * 2.6));
+  float disc = exp(-pow((r - 0.44) * 4.2, 2.0)) * (0.62 - 0.55 * q.x);
+  float lens = exp(-pow((d - 0.22) * 15.0, 2.0)) * 0.55;
+  float core = smoothstep(0.195, 0.21, d);
+  float edge = 1.0 - smoothstep(0.82, 1.0, d);
+  // The more falls in at a time, the hotter it gets.
+  vec3 gas = mix(vec3(1.0, 0.36, 0.12), vec3(1.0, 0.94, 0.86), clamp(disc * light * 1.1, 0.0, 1.0));
+  vec3 colour = (gas * disc + vec3(1.0, 0.82, 0.6) * lens + vec3(0.5, 0.34, 0.8) * exp(-d * d * 4.0) * 0.12) * light * core * edge;
+  // Its middle is black and hides whatever is there.
+  gl_FragColor = vec4(colour, max(1.0 - core, max(colour.r, max(colour.g, colour.b))));
 }`;
 
 // The gas a supernova throws out is a cloud of its own, drawn in a square
@@ -221,6 +240,10 @@ const CORNERS = [-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1];
 // The numbers each corner of a cloud takes, and how many there are in all.
 const CLOUD = [["corner", 2], ["at", 2], ["cloud", 4], ["made", 4]];
 const CLOUD_WIDTH = 12;
+// The same for a singularity, and how many can be drawn at once.
+const PIT = [["corner", 2], ["at", 2], ["hole", 2]];
+const PIT_WIDTH = 6;
+const PITS = 1024;
 
 // The gas of each cluster is a soft disc.
 const GLOW_VERTEX = `
@@ -329,11 +352,13 @@ async function open() {
   let glowProgram;
   let gasProgram;
   let sheetProgram;
+  let holeProgram;
   try {
     starProgram = painter(gl, STAR_VERTEX, STAR_FRAGMENT);
     glowProgram = painter(gl, GLOW_VERTEX, GLOW_FRAGMENT);
     gasProgram = painter(gl, GAS_VERTEX, GAS_FRAGMENT);
     sheetProgram = painter(gl, SHEET_VERTEX, SHEET_FRAGMENT);
+    holeProgram = painter(gl, HOLE_VERTEX, HOLE_FRAGMENT);
   } catch (error) {
     explain(`This browser could not prepare the drawing of the sky: ${error.message}`);
     return;
@@ -361,8 +386,9 @@ async function open() {
   // Gas is soft and covers a lot of sky, so it is drawn at half the size
   // on a sheet of its own.
   const clouds = new Float32Array(NOVAE * 6 * CLOUD_WIDTH);
+  const pits = new Float32Array(PITS * 6 * PIT_WIDTH);
   const square = new Float32Array(CORNERS);
-  const [cloudBuffer, squareBuffer, sheet, easel] = [gl.createBuffer(), gl.createBuffer(), gl.createTexture(), gl.createFramebuffer()];
+  const [cloudBuffer, pitBuffer, squareBuffer, sheet, easel] = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer(), gl.createTexture(), gl.createFramebuffer()];
   gl.bindTexture(gl.TEXTURE_2D, sheet);
   for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
     gl.texParameteri(gl.TEXTURE_2D, name, value);
@@ -372,26 +398,38 @@ async function open() {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, Uint8Array.from({ length: 256 * 256 * 4 }, () => Math.random() * 256));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  /** Puts a square with these numbers at each corner into a list. */
+  const lay = (list, index, stride, numbers) => {
+    for (let corner = 0; corner < 6; corner += 1) {
+      const to = (index * 6 + corner) * stride;
+      list[to] = CORNERS[corner * 2];
+      list[to + 1] = CORNERS[corner * 2 + 1];
+      list.set(numbers, to + 2);
+    }
+  };
+  /** Draws this many squares of a list. */
+  const drawSquares = (program, buffer, list, parts, stride, count) => {
+    if (count === 0) return;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, list.subarray(0, count * 6 * stride), gl.DYNAMIC_DRAW);
+    let from = 0;
+    for (const [name, size] of parts) {
+      const at = gl.getAttribLocation(program, name);
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, size, gl.FLOAT, false, stride * 4, from * 4);
+      from += size;
+    }
+    gl.uniform2f(gl.getUniformLocation(program, "view"), width, height);
+    gl.drawArrays(gl.TRIANGLES, 0, count * 6);
+  };
   /** Draws the gas of this many supernovae on the sheet. */
   const drawGas = (count) => {
     gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
     gl.viewport(0, 0, Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2));
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (count > 0) {
-      gl.useProgram(gasProgram);
-      gl.bindTexture(gl.TEXTURE_2D, noise);
-      gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, clouds.subarray(0, count * 6 * CLOUD_WIDTH), gl.DYNAMIC_DRAW);
-      let from = 0;
-      for (const [name, size] of CLOUD) {
-        const at = gl.getAttribLocation(gasProgram, name);
-        gl.enableVertexAttribArray(at);
-        gl.vertexAttribPointer(at, size, gl.FLOAT, false, CLOUD_WIDTH * 4, from * 4);
-        from += size;
-      }
-      gl.uniform2f(gl.getUniformLocation(gasProgram, "view"), width, height);
-      gl.drawArrays(gl.TRIANGLES, 0, count * 6);
-    }
+    gl.bindTexture(gl.TEXTURE_2D, noise);
+    drawSquares(gasProgram, cloudBuffer, clouds, CLOUD, CLOUD_WIDTH, count);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
   };
@@ -699,6 +737,7 @@ async function open() {
     const swell = 1 - Math.exp(-passed * 1.2);
     const drained = Math.exp((-passed * 1000) / FEAST_MS);
     const across = width / wide;
+    let deep = 0;
     for (let star = 0; star < MOST; star += 1) {
       const look = star * 4;
       const [px, py] = [star * 2, star * 2 + 1];
@@ -742,10 +781,12 @@ async function open() {
       const kind = s.kind[star];
       if (kind === HOLE) {
         // It gives off no light. Only what falls into it does.
-        looks[look] = (fade * 1.8 * s.feast[star]) / (s.feast[star] + FEAST);
-        // Its dark core, a tenth of the whole across, is as wide as its
-        // Schwarzschild radius says.
-        looks[look + 2] = (Field.horizon(s.drawn.mass[star]) / grain) * 10;
+        const light = (fade * 1.8 * s.feast[star]) / (s.feast[star] + FEAST);
+        // Its dark core is as wide as its Schwarzschild radius says.
+        const core = Field.horizon(s.drawn.mass[star]) * height;
+        if (deep < PITS) lay(pits, deep, PIT_WIDTH, [places[px], places[py], light, Math.max(4.5 / ratio, core * 5)]);
+        deep += 1;
+        looks[look] = -1;
       } else if (kind === NEUTRON) {
         // It turns, and its beam sweeps past.
         looks[look] = fade * (0.75 + 0.45 * Math.sin(now / 90 + star));
@@ -784,12 +825,7 @@ async function open() {
       const all = Math.max(0.01, hydrogen + helium + metals);
       const hot = Math.min(1, Math.max(0, (force - 0.45) / 0.8));
       const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, 0.7 + 0.35 * force, hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
-      for (let corner = 0; corner < 6; corner += 1) {
-        const to = (puffs * 6 + corner) * CLOUD_WIDTH;
-        clouds[to] = CORNERS[corner * 2];
-        clouds[to + 1] = CORNERS[corner * 2 + 1];
-        clouds.set(cloud, to + 2);
-      }
+      lay(clouds, puffs, CLOUD_WIDTH, cloud);
       puffs += 1;
     });
 
@@ -816,11 +852,9 @@ async function open() {
     bind(sheetProgram, "corner", 2, squareBuffer, square);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     const light = [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]];
-    for (const [program, total, pairs, holes] of [
+    for (const [program, total, pairs] of [
       [glowProgram, count, [["at", 2, buffers.glowPlaces, glowPlaces], ["glow", 4, buffers.glows, glows]]],
-      [starProgram, POINTS, light, 0],
-      // The singularities come last, over everything else.
-      [starProgram, MOST, light, 1],
+      [starProgram, POINTS, light],
     ]) {
       if (total === 0) continue;
       gl.useProgram(program);
@@ -829,10 +863,11 @@ async function open() {
       gl.uniform1f(gl.getUniformLocation(program, "unit"), unit);
       gl.uniform1f(gl.getUniformLocation(program, "ratio"), ratio);
       gl.uniform1f(gl.getUniformLocation(program, "widest"), largest);
-      if (holes !== undefined) gl.uniform1f(gl.getUniformLocation(program, "holes"), holes);
-      gl.blendFunc(gl.ONE, holes ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
       gl.drawArrays(gl.POINTS, 0, total);
     }
+    // The singularities come last, over everything else.
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    drawSquares(holeProgram, pitBuffer, pits, PIT, PIT_WIDTH, Math.min(PITS, deep));
     gl.blendFunc(gl.ONE, gl.ONE);
 
     mark();
