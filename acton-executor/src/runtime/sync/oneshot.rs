@@ -19,7 +19,11 @@ enum State<T> {
 type Slot<T> = Arc<AssertUnwindSafe<Mutex<State<T>>>>;
 
 /// The sending end. Callers may share this handle to race for the first answer.
-pub struct Sender<T>(Slot<T>);
+// Take the sender's reference exactly once. Release it before notifying the
+// receiver so a completed request can reclaim the slot on the allocating
+// thread, even if the handler keeps its reply address. Holding a second
+// reference across the wake makes both threads race to free the slot.
+pub struct Sender<T>(AssertUnwindSafe<Mutex<Option<Slot<T>>>>);
 
 /// A future yielding the first value, or `None` if no sender remains.
 /// Dropping it rejects later sends and releases any unread value.
@@ -29,7 +33,10 @@ pub struct Receiver<T>(Option<Slot<T>>);
 /// waker or the value, so delivery needs no separate queue.
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let slot = Arc::new(AssertUnwindSafe(Mutex::new(State::Waiting(None))));
-    (Sender(slot.clone()), Receiver(Some(slot)))
+    (
+        Sender(AssertUnwindSafe(Mutex::new(Some(slot.clone())))),
+        Receiver(Some(slot)),
+    )
 }
 
 impl<T> fmt::Debug for Sender<T> {
@@ -42,8 +49,11 @@ impl<T> Sender<T> {
     /// Deposits the first value and wakes the receiver. Returns the value
     /// unchanged if another send won or the receiver was dropped.
     pub fn send(&self, value: T) -> Result<(), T> {
+        let Some(slot) = self.0.lock().take() else {
+            return Err(value);
+        };
         let wake = {
-            let mut state = self.0.lock();
+            let mut state = slot.lock();
             let State::Waiting(reader) = &mut *state else {
                 return Err(value);
             };
@@ -51,6 +61,7 @@ impl<T> Sender<T> {
             *state = State::Sent(value);
             wake
         };
+        drop(slot);
         if let Some(wake) = wake {
             super::super::hint_handoff();
             wake.wake();
@@ -61,8 +72,11 @@ impl<T> Sender<T> {
 
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
+        let Some(slot) = self.0.get_mut().take() else {
+            return;
+        };
         let wake = {
-            let mut state = self.0.lock();
+            let mut state = slot.lock();
             let State::Waiting(reader) = &mut *state else {
                 return;
             };
@@ -70,6 +84,7 @@ impl<T> Drop for Sender<T> {
             *state = State::Closed;
             wake
         };
+        drop(slot);
         if let Some(wake) = wake {
             wake.wake();
         }
@@ -154,6 +169,34 @@ mod tests {
             assert_eq!(old.0.load(Ordering::Relaxed), 0);
             assert_eq!(new.0.load(Ordering::Relaxed), 1);
             assert_eq!(poll(&mut receiver, Waker::noop()), Poll::Ready(reply));
+        }
+    }
+
+    #[test]
+    fn a_woken_receiver_is_the_only_owner_of_the_slot() {
+        struct Check<F: Fn() + Send + Sync>(F);
+
+        impl<F: Fn() + Send + Sync> Wake for Check<F> {
+            fn wake(self: Arc<Self>) {
+                (self.0)();
+            }
+        }
+
+        for reply in [None, Some(4)] {
+            let (sender, mut receiver) = channel();
+            let slot = Arc::downgrade(receiver.0.as_ref().unwrap());
+            let guard = slot.clone();
+            let wake = Waker::from(Arc::new(Check(move || assert_eq!(guard.strong_count(), 1))));
+            assert!(poll(&mut receiver, &wake).is_pending());
+            if let Some(value) = reply {
+                sender.send(value).unwrap();
+                assert_eq!(poll(&mut receiver, Waker::noop()), Poll::Ready(reply));
+                assert_eq!(slot.strong_count(), 0);
+                assert_eq!(sender.send(5), Err(5));
+            } else {
+                drop(sender);
+                assert_eq!(poll(&mut receiver, Waker::noop()), Poll::Ready(None));
+            }
         }
     }
 
