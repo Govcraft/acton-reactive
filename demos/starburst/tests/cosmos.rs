@@ -332,6 +332,27 @@ async fn rest_for_one_starts_the_star_and_those_that_joined_after_it() {
 }
 
 #[acton_test]
+async fn a_sky_that_is_given_up_starts_no_more_stars() {
+    let places = scatter(5000, 1.0, &mut Dice::new(5));
+    let night = Night::begin(places, Care::OneForOne, quiet());
+    let Night {
+        orders,
+        mut seen,
+        tending,
+        ..
+    } = night;
+    // The page starts another sky before this one is complete.
+    drop(orders);
+    let ended = timeout(PATIENT, tending).await.expect("it stops");
+    ended.expect("it was running").expect("without trouble");
+    let mut formed = 0;
+    while let Ok(sighting) = seen.try_recv() {
+        formed += u32::from(matches!(sighting, Sighting::Formed { .. }));
+    }
+    assert!(formed < 5000, "all of them started");
+}
+
+#[acton_test]
 async fn a_busy_sky_neither_loses_nor_makes_matter() {
     // Half of these are giants, so many explode and some collapse.
     let laws = Laws {

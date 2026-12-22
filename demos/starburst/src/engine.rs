@@ -2990,12 +2990,14 @@ async fn endowed(served: Vec<(ActorHandle, Matter)>, me: &ActorHandle) {
     recover(Some(me), lost).await;
 }
 
-/// Starts the sky, then every star it begins with.
+/// Starts the sky, then every star it begins with, for as long as
+/// someone is there to give it orders.
 async fn begin(
     app: &mut ActorRuntime,
     dawn: &Dawn,
     laws: Laws,
     watch: &Watch,
+    orders: &UnboundedReceiver<Order>,
 ) -> Result<ActorHandle, Trouble> {
     let making = Making {
         care: dawn.care,
@@ -3018,6 +3020,9 @@ async fn begin(
     let sky = sky.start().await;
 
     for (index, at) in dawn.stars.iter().enumerate() {
+        if orders.is_closed() {
+            return Ok(sky);
+        }
         let star = u32::try_from(index)?;
         let matter = Matter::pristine(laws.appetite(dice.roll()));
         let enrol = Enrol {
@@ -3093,7 +3098,7 @@ pub async fn tend(
     reports: UnboundedSender<Report>,
 ) -> Result<(), Trouble> {
     let mut app = ActonApp::launch_async().await;
-    let sky = begin(&mut app, &dawn, laws, &watch).await?;
+    let sky = begin(&mut app, &dawn, laws, &watch, &orders).await?;
     let broker = app.broker();
     while let Some(order) = orders.recv().await {
         match order {
