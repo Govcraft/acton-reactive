@@ -3,6 +3,7 @@
 use core::future::{poll_fn, Future};
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
+use pin_project_lite::pin_project;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -108,14 +109,19 @@ impl<T> Future for JoinHandle<T> {
 }
 
 pub(super) trait Runnable: Send {
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()>;
-    fn finish(self: Box<Self>, outcome: Result<(), JoinError>);
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()>;
+    fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>);
 }
 
-struct Owned<F: Future> {
-    future: Pin<Box<F>>,
-    output: Option<F::Output>,
-    reply: Weak<Completion<F::Output>>,
+pin_project! {
+    // Pin the whole job once. The output and join state can be taken
+    // independently while the future stays in place through destruction.
+    struct Owned<F: Future> {
+        #[pin]
+        future: F,
+        output: Option<F::Output>,
+        reply: Weak<Completion<F::Output>>,
+    }
 }
 
 impl<F> Runnable for Owned<F>
@@ -123,18 +129,17 @@ where
     F: Future + Send,
     F::Output: Send,
 {
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.output = Some(core::task::ready!(self.future.as_mut().poll(cx)));
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.project();
+        *this.output = Some(core::task::ready!(this.future.poll(cx)));
         Poll::Ready(())
     }
 
-    fn finish(self: Box<Self>, outcome: Result<(), JoinError>) {
-        let Self {
-            future,
-            output,
-            reply,
-        } = *self;
-        let result = if catch_unwind(AssertUnwindSafe(|| drop(future))).is_ok() {
+    fn finish(mut self: Pin<Box<Self>>, outcome: Result<(), JoinError>) {
+        let this = self.as_mut().project();
+        let output = this.output.take();
+        let reply = core::mem::take(this.reply);
+        let result = if catch_unwind(AssertUnwindSafe(|| drop(self))).is_ok() {
             outcome.and_then(|()| output.ok_or(JoinError::Cancelled))
         } else {
             Err(JoinError::Panicked)
@@ -155,19 +160,19 @@ where
 pub(super) fn prepare<F>(
     ticket: Arc<Ticket>,
     future: F,
-) -> (Box<dyn Runnable>, JoinHandle<F::Output>)
+) -> (Pin<Box<dyn Runnable>>, JoinHandle<F::Output>)
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
     let outcome = Arc::new(Mutex::new(Outcome::Pending(None)));
     let task = Owned {
-        future: Box::pin(future),
+        future,
         output: None,
         reply: Arc::downgrade(&outcome),
     };
     let handle = JoinHandle { ticket, outcome };
-    (Box::new(task), handle)
+    (Box::pin(task), handle)
 }
 
 /// Yields the current turn. A runnable peer can take the next turn.

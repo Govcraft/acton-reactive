@@ -315,6 +315,47 @@ impl Drop for DropCount {
 }
 
 #[test]
+fn a_borrow_across_yields_survives_task_table_growth() {
+    let rt = local();
+    let job = rt.spawn(async {
+        let data = [42_u8; 128];
+        let slice = std::hint::black_box(&data[..]);
+        for _ in 0..128 {
+            drop(runtime::spawn(ready(())));
+        }
+        task::yield_now().await;
+        assert_eq!(slice.as_ptr(), data.as_ptr());
+        slice[0]
+    });
+    assert_eq!(rt.block_on(job), Ok(42));
+}
+
+#[test]
+fn a_panicking_future_destructor_fails_the_join_and_discards_its_output() {
+    struct FailsOnDrop(Arc<AtomicUsize>);
+    impl Future for FailsOnDrop {
+        type Output = DropCount;
+        fn poll(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<DropCount> {
+            Poll::Ready(DropCount(self.0.clone()))
+        }
+    }
+    impl Drop for FailsOnDrop {
+        fn drop(&mut self) {
+            panic!("failed to drop the future");
+        }
+    }
+    let rt = local();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let ready = rt.spawn(FailsOnDrop(drops.clone()));
+    assert!(matches!(rt.block_on(ready), Err(JoinError::Panicked)));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    let cancelled = rt.spawn(FailsOnDrop(drops.clone()));
+    cancelled.abort();
+    assert!(matches!(rt.block_on(cancelled), Err(JoinError::Panicked)));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn an_absolute_deadline_does_not_restart_when_another_stage_begins() {
     let rt = Builder::new_current_thread().build().unwrap();
     let deadline = Instant::now();

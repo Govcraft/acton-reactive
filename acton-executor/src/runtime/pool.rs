@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Wake, Waker};
@@ -44,7 +45,7 @@ impl Wake for Ticket {
 }
 
 struct Job {
-    future: Box<dyn Runnable>,
+    future: Pin<Box<dyn Runnable>>,
     waker: Waker,
 }
 
@@ -268,7 +269,7 @@ impl Pool {
             Err(JoinError::Cancelled)
         } else {
             let mut cx = Context::from_waker(&turn.job.waker);
-            catch_unwind(AssertUnwindSafe(|| turn.job.future.poll(&mut cx)))
+            catch_unwind(AssertUnwindSafe(|| turn.job.future.as_mut().poll(&mut cx)))
                 .map_err(|_| JoinError::Panicked)
         };
         let mut queue = self.lock();
