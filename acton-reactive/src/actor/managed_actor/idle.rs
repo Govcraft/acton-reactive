@@ -15,12 +15,11 @@
  */
 
 use std::any::TypeId;
-use std::collections::HashMap;
 use std::fmt::Debug;
 use std::future::Future;
 use std::marker::PhantomData;
-use std::mem;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use crate::runtime::mpsc::channel;
 use crate::runtime::task::TaskTracker;
@@ -177,9 +176,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 }
             },
         );
-        self.message_handlers
-            .insert(type_id, ReactorItem::Mutable(handler_box));
-        self
+        self.edit_handlers(|own| own.react(type_id, ReactorItem::Mutable(handler_box)))
     }
 
     /// Registers a synchronous message handler for a specific message type `M`.
@@ -236,9 +233,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 }
             },
         );
-        self.message_handlers
-            .insert(type_id, ReactorItem::MutableSync(handler_box));
-        self
+        self.edit_handlers(|own| own.react(type_id, ReactorItem::MutableSync(handler_box)))
     }
 
     /// Registers an asynchronous error handler for a specific error type `E`.
@@ -299,9 +294,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     Box::pin(async {})
                 }
             });
-        self.error_handler_map
-            .insert((message_type_id, error_type_id), handler_box);
-        self
+        self.edit_handlers(|own| own.recover((message_type_id, error_type_id), handler_box))
     }
 
     /// Registers an asynchronous read-only message handler for a specific message type `M`.
@@ -381,9 +374,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 message_processor(actor, &mut msg_context)
             },
         );
-        self.read_only_handlers
-            .insert(type_id, ReactorItem::ReadOnly(handler_box));
-        self
+        self.edit_handlers(|own| own.react(type_id, ReactorItem::ReadOnly(handler_box)))
     }
     /// Registers a synchronous read-only message handler for a specific message type `M`.
     ///
@@ -439,9 +430,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 }
             },
         );
-        self.read_only_handlers
-            .insert(type_id, ReactorItem::ReadOnlySync(handler_box));
-        self
+        self.edit_handlers(|own| own.react(type_id, ReactorItem::ReadOnlySync(handler_box)))
     }
 
     /// Registers an asynchronous read-only message handler for a specific message type `M` that returns a Result.
@@ -541,9 +530,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 })
             },
         );
-        self.read_only_handlers
-            .insert(type_id, ReactorItem::ReadOnlyFallible(handler_box));
-        self
+        self.edit_handlers(|own| own.react(type_id, ReactorItem::ReadOnlyFallible(handler_box)))
     }
 
     /// Registers an asynchronous message handler for a specific message type `M` that returns a Result (new style, preferred).
@@ -606,9 +593,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 }
             },
         );
-        self.message_handlers
-            .insert(type_id, ReactorItem::MutableFallible(handler_box));
-        self
+        self.edit_handlers(|own| own.react(type_id, ReactorItem::MutableFallible(handler_box)))
     }
 
     /// Registers an asynchronous hook to be executed *after* the actor successfully starts its message loop.
@@ -629,8 +614,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.after_start = Some(Box::new(move |actor| Box::pin(f(actor))));
-        self
+        self.edit_handlers(|own| own.after_start = Some(Box::new(move |actor| Box::pin(f(actor)))))
     }
 
     /// Registers an asynchronous hook to be executed *before* the actor starts its message loop.
@@ -651,8 +635,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.before_start = Some(Box::new(move |actor| Box::pin(f(actor))));
-        self
+        self.edit_handlers(|own| own.before_start = Some(Box::new(move |actor| Box::pin(f(actor)))))
     }
 
     /// Registers an asynchronous hook to be executed *after* the actor stops processing messages.
@@ -673,8 +656,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.after_stop = Some(Box::new(move |actor| Box::pin(f(actor))));
-        self
+        self.edit_handlers(|own| own.after_stop = Some(Box::new(move |actor| Box::pin(f(actor)))))
     }
 
     /// Registers an asynchronous hook to be executed *before* the actor stops processing messages.
@@ -695,8 +677,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.before_stop = Some(Box::new(move |actor| Box::pin(f(actor))));
-        self
+        self.edit_handlers(|own| own.before_stop = Some(Box::new(move |actor| Box::pin(f(actor)))))
     }
 
     /// Marks this actor to be automatically exposed for IPC access when started.
@@ -832,20 +813,14 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             registration: None,
             id,
             inbox,
-            before_start: None,
-            after_start: None,
-            before_stop: None,
-            after_stop: None,
             model: State::default(),
             broker: broker.or(system_broker).cloned().unwrap_or_default(),
-            error_handler_map: HashMap::new(),
             parent: config.and_then(ActorConfig::parent).cloned(),
             runtime: runtime.cloned().unwrap_or_default(),
             halt_signal: AtomicBool::default(),
             start_tasks: TaskTracker::default(),
             cancellation_token: runtime.map(|app| app.0.cancellation_token.child_token()),
-            message_handlers: HashMap::new(),
-            read_only_handlers: HashMap::new(),
+            handlers: Arc::default(),
             turn_budget: config.map_or_else(TurnBudget::default, ActorConfig::turn_budget),
             restart_policy: config.map_or_else(RestartPolicy::default, ActorConfig::restart_policy),
             supervision_strategy: config.map_or_else(
@@ -883,7 +858,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// An [`ActorHandle`] that can be used to interact with the now-running actor.
     #[instrument(skip(self))]
-    pub async fn start(mut self) -> ActorHandle {
+    pub async fn start(self) -> ActorHandle {
         trace!("Starting actor: {}", self.id());
         trace!("Model state before start: {:?}", self.model);
 
@@ -892,9 +867,6 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             return self.handle;
         }
 
-        // Take ownership of handlers before converting state.
-        let message_handlers = mem::take(&mut self.message_handlers);
-        let read_only_handlers = mem::take(&mut self.read_only_handlers);
         let actor_ref = self.handle.clone(); // Clone handle before consuming self.
 
         // Capture IPC exposure settings before consuming self
@@ -909,7 +881,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let mut active_actor: ManagedActor<Started, State> = self.into();
 
         // Execute before_start hook if registered.
-        if let Some(ref hook) = active_actor.before_start {
+        if let Some(hook) = active_actor.handlers.before_start() {
             trace!(
                 "Executing before_start hook for actor: {}",
                 active_actor.id()
@@ -921,9 +893,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let executor = actor_ref.executor();
         let submitted = tracker.try_spawn_on(
             async move {
-                active_actor
-                    .wake(message_handlers, read_only_handlers)
-                    .await;
+                active_actor.wake().await;
             },
             &executor,
         );
@@ -1009,14 +979,8 @@ impl<State: Default + Send + Debug + 'static> From<ManagedActor<Idle, State>>
             model: value.model,
             start_tasks: value.start_tasks,
             inbox: value.inbox,
-            before_start: value.before_start,
-            after_start: value.after_start,
-            before_stop: value.before_stop,
-            after_stop: value.after_stop,
             broker: value.broker,
-            message_handlers: value.message_handlers,
-            read_only_handlers: value.read_only_handlers,
-            error_handler_map: value.error_handler_map, // transfer error handlers
+            handlers: value.handlers,
             cancellation_token: value.cancellation_token,
             turn_budget: value.turn_budget,
             restart_policy: value.restart_policy,

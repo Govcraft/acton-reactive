@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event loop drive a current-thread runtime. `runtime::turn` and
   `runtime::on_wake` do the same for the process-wide runtime.
 
+- `Behavior` declares handlers and lifecycle hooks once, and
+  `ManagedActor::follow` lets any number of actors share them. An actor
+  with a dozen handlers of its own spends about a kilobyte on the table.
+  One that follows a behavior spends a pointer.
+
 ### Changed
 
 - **Breaking:** an `ActorHandle` is one pointer to a record that its clones

@@ -17,22 +17,23 @@
 use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
+use std::sync::Arc;
 
 use crate::runtime::mpsc::Receiver;
 use crate::runtime::task::TaskTracker;
 use acton_ern::prelude::*;
 use acton_executor::TurnBudget;
 
+pub use behavior::Behavior;
 pub use idle::Idle;
 
 use crate::actor::supervision::SupervisionRegistry;
 use crate::actor::{Escalation, RestartLimiterConfig, RestartPolicy, SupervisionStrategy};
-use crate::common::{
-    ActorHandle, AsyncLifecycleHandler, BrokerRef, HaltSignal, ParentRef, ReactorMap,
-};
+use crate::common::{ActorHandle, BrokerRef, HaltSignal, ParentRef};
 use crate::message::Envelope;
 use crate::prelude::ActorRuntime;
 
+mod behavior;
 mod idle;
 /// Contains the `Started` type-state marker and associated implementations for running actors.
 pub mod started;
@@ -101,23 +102,9 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
     pub(crate) inbox: Receiver<Envelope>,
     /// Maximum number of consecutive ready turns.
     pub(crate) turn_budget: TurnBudget,
-    /// Asynchronous hook executed before the actor starts its message loop.
-    pub(crate) before_start: AsyncLifecycleHandler<Model>,
-    /// Asynchronous hook executed after the actor starts its message loop.
-    pub(crate) after_start: AsyncLifecycleHandler<Model>,
-    /// Asynchronous hook executed just before the actor stops its message loop.
-    pub(crate) before_stop: AsyncLifecycleHandler<Model>,
-    /// Asynchronous hook executed after the actor stops its message loop.
-    pub(crate) after_stop: AsyncLifecycleHandler<Model>,
-    /// Map storing registered mutable message handlers (`TypeId` -> handler function).
-    pub(crate) message_handlers: ReactorMap<Model>,
-    /// Map storing registered read-only message handlers (`TypeId` -> handler function).
-    pub(crate) read_only_handlers: ReactorMap<Model>,
-    /// Map storing registered error handlers (`TypeId` -> error handler closure, wrapped in Arc for clone safety).
-    pub(crate) error_handler_map: std::collections::HashMap<
-        (std::any::TypeId, std::any::TypeId),
-        Box<crate::common::ErrorHandler<Model>>,
-    >,
+    /// The message handlers, error handlers and lifecycle hooks this actor
+    /// follows, possibly together with many others. See [`Behavior`].
+    pub(crate) handlers: Arc<behavior::Handlers<Model>>,
     /// Acton cancellation token for managing shutdown/cancellation.
     /// This will be set to Some(token) when the actor is created, by cloning the root token.
     pub(crate) cancellation_token: Option<crate::runtime::sync::CancellationToken>,

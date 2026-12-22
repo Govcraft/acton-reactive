@@ -140,7 +140,7 @@ impl ActorHandle {
     pub(crate) fn connected(
         id: Ern,
         outbox: ActorSender,
-        broker: Option<BrokerRef>,
+        broker: Option<Self>,
         executor: Option<crate::runtime::Handle>,
     ) -> Self {
         Self(Arc::new(Core {
@@ -186,7 +186,7 @@ impl ActorHandle {
         self.change(|core| core.root = Some(root));
     }
 
-    pub(super) fn set_broker(&mut self, broker: BrokerRef) {
+    pub(super) fn set_broker(&mut self, broker: Self) {
         self.change(|core| core.broker = Some(broker));
     }
 
@@ -199,7 +199,7 @@ impl ActorHandle {
     /// Returns `None` for an actor that was created without one. Use
     /// [`get_broker`](Subscriber::get_broker) for an owned handle.
     #[must_use]
-    pub fn broker(&self) -> Option<&BrokerRef> {
+    pub fn broker(&self) -> Option<&Self> {
         self.0.broker.as_ref()
     }
 

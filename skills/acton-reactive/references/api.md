@@ -195,6 +195,29 @@ a handler or tracked task. The tracker does not cancel tasks, supervise
 panics or bound concurrency. Give the actor admission control, arrange
 cancellation when the actor drops, and report outcomes by message.
 
+### Sharing handlers between many actors
+
+Unreleased, after 11.1.0. Registering handlers builds a table for one actor.
+For thousands of actors of one kind, declare the table once:
+
+```rust
+let counting = Behavior::<Counter>::new(|actor| {
+    actor.mutate_on::<Increment>(|actor, _| {
+        actor.model.count += 1;
+        Reply::ready()
+    });
+});
+
+let mut counter = app.new_actor::<Counter>();
+counter.follow(&counting);
+```
+
+The closure runs once on a stand-in that never starts. Only its handlers and
+lifecycle hooks are kept. Every follower shares the captured values, so keep
+what belongs to one actor in its model. A handler registered on the actor
+itself wins over the behavior, in either order. A second `follow` replaces
+the first.
+
 ## Runtime lifetime
 
 Runtime clones share a registry. `actor_count()` counts registered idle

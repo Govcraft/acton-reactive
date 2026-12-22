@@ -6,50 +6,50 @@ use futures_util::FutureExt;
 use std::any::TypeId;
 use std::fmt::Debug;
 use std::pin::{pin, Pin};
+use std::sync::Arc;
 
 use crate::runtime::sync::WaitForCancellationFutureOwned;
 use acton_executor::{Driver, Turn};
 use futures_util::stream::FuturesUnordered;
 use tracing::trace;
 
+use super::super::behavior::Handlers;
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
 use crate::actor::{ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
-use crate::common::{Envelope, FutureBoxReadOnlyOutcome, ReactorMap};
+use crate::common::{Envelope, FutureBoxReadOnlyOutcome};
 use crate::message::{
     BrokerRequestEnvelope, ChildTerminated, RegisterSupervisedChild, RestartDue,
     SupervisedChildStarted, UnregisterSupervisedChild,
 };
 
+type Reads = FuturesUnordered<FutureBoxReadOnlyOutcome>;
+
 struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     actor: &'a mut ManagedActor<Started, Model>,
-    mutable: &'a ReactorMap<Model>,
-    read_only: &'a ReactorMap<Model>,
-    reads: FuturesUnordered<FutureBoxReadOnlyOutcome>,
-    high_water_mark: usize,
-    max_wait: Duration,
+    handlers: &'a Handlers<Model>,
+    /// Read-only work in flight. Most actors never have any, so the set is
+    /// made by the first one that does.
+    reads: Option<Reads>,
     last_flush: Instant,
     cancelled: Pin<&'a mut WaitForCancellationFutureOwned>,
 }
 
 pub(super) async fn run<Model: Default + Send + Debug + 'static>(
     actor: &mut ManagedActor<Started, Model>,
-    mutable: &ReactorMap<Model>,
-    read_only: &ReactorMap<Model>,
 ) -> TerminationReason {
     let Some(token) = actor.cancellation_token.clone() else {
         panic!("ManagedActor in Started state must always have a cancellation_token");
     };
     let budget = actor.turn_budget();
+    // Held for the whole loop, because handling a message borrows the actor.
+    let handlers = Arc::clone(&actor.handlers);
     let mut driver = ManagedDriver {
         actor,
-        mutable,
-        read_only,
-        reads: FuturesUnordered::new(),
-        high_water_mark: CONFIG.limits.concurrent_handlers_high_water_mark,
-        max_wait: Duration::from_millis(CONFIG.timeouts.read_only_handler_flush),
+        handlers: &handlers,
+        reads: None,
         last_flush: Instant::now(),
         cancelled: pin!(token.cancelled_owned()),
     };
@@ -67,7 +67,10 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             self.actor.launch_pending_starts();
         }
 
-        let deadline = (!self.reads.is_empty()).then(|| self.last_flush + self.max_wait);
+        let deadline = self.is_reading().then(|| {
+            let wait = CONFIG.timeouts.read_only_handler_flush;
+            self.last_flush + Duration::from_millis(wait)
+        });
         let flush = async move {
             match deadline {
                 Some(at) => crate::runtime::time::sleep_until(at).await,
@@ -103,7 +106,8 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             return Turn::Continue;
         }
 
-        if let Some(reactor) = self.mutable.get(&type_id) {
+        let reactor = self.handlers.reactor(type_id);
+        if let Some(reactor) = reactor.filter(|reactor| reactor.is_mutable()) {
             self.flush().await;
             // A caller may have lost access while previous reads finished.
             #[cfg(feature = "ipc")]
@@ -113,10 +117,11 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             self.actor
                 .dispatch_mutable_handler(reactor, &mut envelope)
                 .await;
-        } else if let Some(reactor) = self.read_only.get(&type_id) {
+        } else if let Some(reactor) = reactor {
+            let reads = self.reads.get_or_insert_with(Reads::new);
             self.actor
-                .enqueue_read_only_handler(reactor, &mut envelope, &self.reads);
-            if self.reads.len() >= self.high_water_mark {
+                .enqueue_read_only_handler(reactor, &mut envelope, reads);
+            if reads.len() >= CONFIG.limits.concurrent_handlers_high_water_mark {
                 return Turn::Flush;
             }
         } else if let Some(reason) = graceful_stop_reason(
@@ -139,8 +144,9 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
     }
 
     async fn flush(&mut self) {
-        if !self.reads.is_empty() {
-            self.actor.flush_read_only_handlers(&mut self.reads).await;
+        if let Some(reads) = self.reads.as_mut().filter(|reads| !reads.is_empty()) {
+            // On the heap, so that waiting for mail does not reserve room for it.
+            Box::pin(self.actor.flush_read_only_handlers(reads)).await;
         }
         self.last_flush = Instant::now();
     }
@@ -158,6 +164,11 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
 }
 
 impl<Model: Default + Send + Debug + 'static> ManagedDriver<'_, Model> {
+    /// Whether read-only work is still in flight.
+    fn is_reading(&self) -> bool {
+        self.reads.as_ref().is_some_and(|reads| !reads.is_empty())
+    }
+
     /// Returns true for private notices. Public termination notices also go
     /// through user dispatch, after the restart decision is visible.
     fn handle_supervision(&mut self, type_id: TypeId, envelope: &Envelope) -> bool {
@@ -199,10 +210,8 @@ fn revoked(envelope: &Envelope) -> bool {
 #[cfg(test)]
 mod tests {
     use std::future::Future;
-    use std::mem;
     use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -233,11 +242,9 @@ mod tests {
         sender.send(2_u32).await;
         sender.send(SystemSignal::Terminate).await;
         sender.send(3_u32).await;
-        let handlers = mem::take(&mut idle.message_handlers);
-        let reads = mem::take(&mut idle.read_only_handlers);
         let mut actor: ManagedActor<Started, ()> = idle.into();
         assert_eq!(actor.turn_budget(), budget);
-        let mut task = pin!(run(&mut actor, &handlers, &reads));
+        let mut task = pin!(run(&mut actor));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(task.as_mut().poll(&mut cx).is_pending());
         assert_eq!(count.load(Ordering::Relaxed), 1);
@@ -277,13 +284,8 @@ mod tests {
         sender.send(2_u8).await;
         sender.send(3_u32).await;
         sender.send(SystemSignal::Terminate).await;
-        let handlers = mem::take(&mut idle.message_handlers);
-        let reads = mem::take(&mut idle.read_only_handlers);
         let mut actor: ManagedActor<Started, usize> = idle.into();
-        assert_eq!(
-            run(&mut actor, &handlers, &reads).await,
-            TerminationReason::Normal
-        );
+        assert_eq!(run(&mut actor).await, TerminationReason::Normal);
         assert_eq!(actor.model, 2);
     }
 }
