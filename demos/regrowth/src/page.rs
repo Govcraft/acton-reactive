@@ -2,6 +2,7 @@
 //! tissues: it starts them and carries words between the page and the
 //! actors.
 
+use crate::growth::{slide, Sizes};
 use crate::tissue::{prepare, Event, Pace, Poke};
 use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -17,16 +18,34 @@ pub struct Slide {
 
 #[wasm_bindgen]
 impl Slide {
-    /// Starts the tissues.
+    /// Starts so many cells around each villus of a gut, in each cyst of a
+    /// testis, in an arm and in each of its fingers. The cells are numbered
+    /// in this order, and those of the arm and its fingers outwards. Of the
+    /// arm, `row` lie side by side, and `finger_row` of a finger.
     #[wasm_bindgen(constructor)]
-    pub fn open() -> Self {
+    pub fn open(
+        villi: Vec<u32>,
+        cysts: Vec<u32>,
+        arm: u32,
+        fingers: Vec<u32>,
+        row: u32,
+        finger_row: u32,
+    ) -> Self {
+        let sizes = Sizes {
+            villi,
+            cysts,
+            arm,
+            fingers,
+            row,
+            finger_row,
+        };
         let pace = Pace::default();
         let (watch, seen) = unbounded_channel();
         let (pokes, mut orders) = unbounded_channel();
         let begun = pace.clone();
         acton_web::spawn(async move {
             let mut app = ActonApp::launch_async().await;
-            let slide = prepare(&mut app, begun, watch).await;
+            let slide = prepare(&mut app, slide(&sizes), begun, watch).await;
             while let Some(poke) = orders.recv().await {
                 slide.send(poke).await;
             }
@@ -36,16 +55,16 @@ impl Slide {
         Self { pokes, seen, pace }
     }
 
-    /// Hurts a cell. Both numbers count from 0.
-    pub fn poke(&self, tissue: u32, cell: u32) {
-        self.pokes.send(Poke { tissue, cell }).ok();
+    /// Hurts a cell.
+    pub fn poke(&self, cell: u32) {
+        self.pokes.send(Poke { cell }).ok();
     }
 
-    /// What happened since the last call, five numbers for each event: what
-    /// it was, its tissue, its cell and two more. What it was is 0 for a
-    /// tissue that started, 1 for one that stopped, 2 for a cell that started,
-    /// 3 for one that grew, 4 for one that was hurt and 5 for one that
-    /// stopped.
+    /// What happened since the last call, three numbers for each event: what
+    /// it was, its cell and one more. What it was is 0 for a cell that
+    /// started, 1 for one that reached a stage, 2 for one that was hurt, 3
+    /// for one that stopped, and 4 for a supervisor that gave up, with its
+    /// first cell and how many it has.
     pub fn events(&mut self) -> Vec<u32> {
         let mut words = Vec::new();
         while let Ok(event) = self.seen.try_recv() {
@@ -54,7 +73,7 @@ impl Slide {
         words
     }
 
-    /// How often a tissue replaces the same cell within
+    /// How often a supervisor replaces the same cell within
     /// [`span`](Self::span).
     #[wasm_bindgen(getter)]
     pub fn allowance(&self) -> u32 {

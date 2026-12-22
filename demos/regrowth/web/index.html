@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Regrowth: three supervision strategies in living tissue</title>
-  <meta name="description" content="Three tissues of supervised Acton actors in one browser tab. Hurt a cell and see which others are started again under one for one, one for all and rest for one.">
+  <meta name="description" content="Three tissues of thousands of supervised Acton actors in one browser tab. Cut through the cells and see which others are started again under one for one, one for all and rest for one.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.4' fill='%23eda6c3' stroke='%23a83a70' stroke-width='1'/%3E%3Ccircle cx='9' cy='9' r='3.2' fill='%23512f86'/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/brygada-1918.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
@@ -12,42 +12,40 @@
 <body>
   <main>
     <header>
-      <h1>Hurt a cell and see what grows back</h1>
+      <h1>Cut the tissue and see what grows back</h1>
       <div class="start">
-        <p>Each tissue is an Acton supervisor running in this tab, and its eight parts are actors that it started in order, 1 to 8. Click a part to make it fail. The supervisor's strategy decides which parts are started again.</p>
-        <div class="same">
-          <p id="same">Hurt the same part in all three</p>
-          <div class="all" role="group" aria-labelledby="same"></div>
-        </div>
+        <p>Every cell you see is an Acton actor running in this tab, <span id="count">thousands</span> in all. Click one to make it fail, or drag to cut through many. Its supervisor's strategy decides which cells are started again.</p>
+        <button type="button" id="one">Hurt one cell in each tissue</button>
       </div>
+      <p id="trouble" role="alert"></p>
     </header>
 
     <div class="tissues">
       <section class="tissue" data-tissue="0" aria-labelledby="name-0">
-        <canvas role="img" aria-label="Eight tall cells side by side along the top of a fold"></canvas>
+        <canvas role="img" aria-label="The lining of a gut, cut across: dozens of rings of tall cells"></canvas>
         <h2 id="name-0">One for one</h2>
-        <p class="about"><b>The lining of a gut.</b> Every cell works for itself, so only the lost one is replaced. Yours is <a href="https://pubmed.ncbi.nlm.nih.gov/25428410/">renewed cell by cell</a> all the time. Use it when children don't need each other.</p>
-        <div class="parts" role="group" aria-label="Parts of the gut lining"></div>
+        <p><b>The lining of a gut.</b> Every cell works for itself, so only the lost one is replaced. Yours is <a href="https://pubmed.ncbi.nlm.nih.gov/25428410/">renewed cell by cell</a> all the time. Use it when children don't need each other.</p>
+        <p class="alive"></p>
         <p class="says" role="status"></p>
       </section>
       <section class="tissue" data-tissue="1" aria-labelledby="name-1">
-        <canvas role="img" aria-label="Eight round cells joined to each other in one group"></canvas>
+        <canvas role="img" aria-label="Germ cells of a fruit fly in joined groups of sixteen"></canvas>
         <h2 id="name-1">One for all</h2>
-        <p class="about"><b>Germ cells of a fruit fly.</b> These eight are joined and ripen in step. When one is badly damaged, <a href="https://elifesciences.org/articles/27960">all of them die</a>, and a new group begins. Use it when no child is any good without the others.</p>
-        <div class="parts" role="group" aria-label="Germ cells"></div>
+        <p><b>Germ cells of a fruit fly.</b> Each sixteen are joined and ripen in step. When one is badly damaged, <a href="https://elifesciences.org/articles/27960">its whole group dies</a> and a new one begins. Use it when no child is any good without the others.</p>
+        <p class="alive"></p>
         <p class="says" role="status"></p>
       </section>
       <section class="tissue" data-tissue="2" aria-labelledby="name-2">
-        <canvas role="img" aria-label="The arm of a salamander in eight parts, from the shoulder to the fingers"></canvas>
+        <canvas role="img" aria-label="The arm of a salamander, from the shoulder down to four fingers, with blue bones of cartilage"></canvas>
         <h2 id="name-2">Rest for one</h2>
-        <p class="about"><b>The arm of a salamander.</b> A cut takes everything beyond it, and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9248832/figure/PIBREGA040899F2">just that grows back</a>. What is nearer the body stays. Use it when later children depend on earlier ones.</p>
-        <div class="parts" role="group" aria-label="Parts of the arm"></div>
+        <p><b>The arm of a salamander.</b> A cut takes everything beyond it, and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9248832/figure/PIBREGA040899F2">just that grows back</a>. What is nearer the body stays. Use it when later children depend on earlier ones.</p>
+        <p class="alive"></p>
         <p class="says" role="status"></p>
       </section>
     </div>
 
     <footer>
-      <p>Under each number is how many seconds that part has lived. One that was started again begins at zero and has forgotten everything. <span id="limit"></span></p>
+      <p>A cell that was started again is pale at first. It has forgotten everything and grows up anew. <span id="limit"></span></p>
     </footer>
   </main>
   <script type="module" src="main.js"></script>

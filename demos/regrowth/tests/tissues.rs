@@ -1,22 +1,41 @@
-//! What each tissue does when it loses a cell, from the outside.
+//! What each tissue does when it loses cells, from the outside.
 
 use acton_reactive::prelude::*;
 use acton_test::prelude::*;
-use regrowth::growth::{Kind, CELLS, GROWN};
+use regrowth::growth::{slide, Sizes, GROWN};
 use regrowth::tissue::{prepare, Event, Pace, Poke};
 use runtime::mpsc::{unbounded_channel, UnboundedReceiver};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 const PATIENT: Duration = Duration::from_secs(20);
-const HURT: u32 = 3;
+
+// Where the cells of a small slide are.
+const VILLUS: Range<u32> = 0..30;
+const CYST: Range<u32> = 60..76;
+const ARM: Range<u32> = 92..292;
+const FINGER: Range<u32> = 292..312;
+const ALL: Range<u32> = 0..332;
+
+fn small() -> Sizes {
+    Sizes {
+        villi: vec![30, 30],
+        cysts: vec![16, 16],
+        arm: 200,
+        fingers: vec![20, 20],
+        row: 10,
+        finger_row: 3,
+    }
+}
 
 fn quick() -> Pace {
     Pace {
         stage: Duration::from_millis(4),
+        outwards: Duration::from_millis(1),
         patience: Arc::new(RestartLimiterConfig {
-            initial_backoff_ms: 20,
-            max_backoff_ms: 20,
+            initial_backoff_ms: 40,
+            max_backoff_ms: 40,
             ..(*Pace::default().patience).clone()
         }),
     }
@@ -30,45 +49,40 @@ struct Bench {
 }
 
 impl Bench {
-    /// A slide whose tissues are all grown.
+    /// A slide whose cells are all grown.
     async fn new() -> Self {
         let mut app = ActonApp::launch_async().await;
         let (watch, seen) = unbounded_channel();
-        let slide = prepare(&mut app, quick(), watch).await;
+        let slide = prepare(&mut app, slide(&small()), quick(), watch).await;
         let mut bench = Self { app, slide, seen };
-        bench.grown(3 * CELLS).await;
+        bench.grown(ALL).await;
         bench
     }
 
-    /// Everything until this many cells have grown.
-    async fn grown(&mut self, cells: usize) -> Vec<Event> {
-        let mut left = cells;
-        self.until(|event| {
-            left -= usize::from(
-                matches!(event, Event::Grew { stage, .. } if *stage == u32::from(GROWN)),
-            );
-            left == 0
-        })
-        .await
-    }
-
-    async fn until(&mut self, mut done: impl FnMut(&Event) -> bool) -> Vec<Event> {
+    /// Everything until all of these cells have grown, each after it was
+    /// last born.
+    async fn grown(&mut self, cells: Range<u32>) -> Vec<Event> {
+        let mut left: Vec<u32> = cells.collect();
         let mut events = Vec::new();
-        loop {
+        while !left.is_empty() {
             let next = runtime::time::timeout(PATIENT, self.seen.recv()).await;
             let Ok(Some(event)) = next else {
-                panic!("it never came to that: {events:?}");
+                panic!("{left:?} never grew: {events:?}");
             };
             events.push(event);
-            if done(&event) {
-                return events;
+            if let Event::Grew { cell, stage } = event {
+                if stage == u32::from(GROWN) {
+                    left.retain(|it| *it != cell);
+                }
             }
         }
+        events
     }
 
-    async fn poke(&self, kind: Kind, cell: u32) {
-        let tissue = kind.number();
-        self.slide.send(Poke { tissue, cell }).await;
+    async fn poke(&self, cells: impl IntoIterator<Item = u32>) {
+        for cell in cells {
+            self.slide.send(Poke { cell }).await;
+        }
     }
 
     async fn end(mut self) {
@@ -78,101 +92,115 @@ impl Bench {
 
 fn stopped(events: &[Event]) -> Vec<u32> {
     let cell = |event: &Event| match event {
-        Event::Stopped { cell, .. } => Some(*cell),
+        Event::Stopped { cell } => Some(*cell),
         _ => None,
     };
     events.iter().filter_map(cell).collect()
 }
 
-/// Which cells were started. A tissue launches them in this order, but side
-/// by side, so on several threads any of them can be the first to be there.
+/// Which cells were started. A supervisor launches them
+/// in this order, but side by side, so on several threads any of them can be
+/// the first to be there.
 fn born(events: &[Event]) -> Vec<u32> {
     let cell = |event: &Event| match event {
-        Event::Born { cell, life, .. } => {
-            assert_eq!(*life, 1, "each is replaced once");
-            Some(*cell)
-        }
+        Event::Born { cell } => Some(*cell),
         _ => None,
     };
-    let mut cells: Vec<u32> = events.iter().filter_map(cell).collect();
+    sorted(events.iter().filter_map(cell).collect())
+}
+
+fn sorted(mut cells: Vec<u32>) -> Vec<u32> {
     cells.sort_unstable();
     cells
 }
 
-fn finished(events: &[Event]) -> Vec<u32> {
-    let cell = |event: &Event| match event {
-        Event::Grew { cell, stage, .. } if *stage == u32::from(GROWN) => Some(*cell),
-        _ => None,
-    };
-    events.iter().filter_map(cell).collect()
-}
-
-/// Hurts one cell of a grown tissue, and tells everything that happens until
-/// so many cells have grown again. Nothing may happen to the other tissues.
-async fn hurt(kind: Kind, replaced: usize) -> Vec<Event> {
+/// Hurts one cell of a grown slide, and tells everything that happens until
+/// these cells have grown again.
+async fn hurt(cell: u32, replaced: Range<u32>) -> Vec<Event> {
     let mut bench = Bench::new().await;
-    bench.poke(kind, HURT).await;
-    let events = bench.grown(replaced).await;
-    let elsewhere = events.iter().filter(|it| it.packed()[1] != kind.number());
-    assert_eq!(elsewhere.count(), 0, "{events:?}");
-    assert_eq!(
-        events[0],
-        Event::Hurt {
-            tissue: kind.number(),
-            cell: HURT
-        }
-    );
+    bench.poke([cell]).await;
+    let events = bench.grown(replaced.clone()).await;
+    assert_eq!(events[0], Event::Hurt { cell });
+    assert_eq!(born(&events), replaced.clone().collect::<Vec<_>>());
+    assert_eq!(sorted(stopped(&events)), replaced.collect::<Vec<_>>());
     bench.end().await;
     events
 }
 
 #[acton_test]
 async fn a_lining_replaces_only_the_cell_that_was_hurt() {
-    let events = hurt(Kind::Lining, 1).await;
-    assert_eq!(stopped(&events), [HURT]);
-    assert_eq!(born(&events), [HURT]);
+    hurt(VILLUS.start + 7, VILLUS.start + 7..VILLUS.start + 8).await;
 }
 
 #[acton_test]
-async fn a_cyst_starts_again_with_all_its_cells() {
-    let events = hurt(Kind::Cyst, CELLS).await;
-    assert_eq!(stopped(&events), [HURT, 7, 6, 5, 4, 2, 1, 0]);
-    assert_eq!(born(&events), [0, 1, 2, 3, 4, 5, 6, 7]);
+async fn a_cyst_starts_again_with_all_its_cells_and_no_other_cyst_does() {
+    let cell = CYST.start + 5;
+    let events = hurt(cell, CYST).await;
+    let mut order = vec![cell];
+    order.extend(CYST.rev().filter(|it| *it != cell));
+    assert_eq!(stopped(&events), order);
 }
 
 #[acton_test]
-async fn a_limb_regrows_what_was_beyond_the_cut_from_there_outwards() {
-    let events = hurt(Kind::Limb, 5).await;
-    assert_eq!(stopped(&events), [HURT, 7, 6, 5, 4]);
-    assert_eq!(born(&events), [HURT, 4, 5, 6, 7]);
-    assert_eq!(finished(&events), [HURT, 4, 5, 6, 7]);
+async fn an_arm_regrows_what_was_beyond_the_cut_with_the_whole_hand() {
+    let cut = ARM.start + 120;
+    let events = hurt(cut, cut..ALL.end).await;
+    // No finger grows before the arm it grows from is finished.
+    let last = |event: &Event| matches!(event, Event::Grew { cell, stage } if ARM.contains(cell) && *stage == u32::from(GROWN));
+    let first = |event: &Event| matches!(event, Event::Grew { cell, .. } if *cell >= ARM.end);
+    assert!(events.iter().rposition(last) < events.iter().position(first));
 }
 
 #[acton_test]
-async fn a_tissue_that_loses_one_cell_too_often_is_started_again_itself() {
+async fn a_cut_finger_costs_no_other_finger() {
+    hurt(FINGER.start + 12, FINGER.start + 12..FINGER.end).await;
+}
+
+#[acton_test]
+async fn everything_grows_back_when_many_cells_are_hurt_at_once() {
     let mut bench = Bench::new().await;
-    let tissue = Kind::Lining.number();
-    for replaced in 1..=3 {
-        bench.poke(Kind::Lining, HURT).await;
-        let events = bench.grown(1).await;
-        let restarts = events.iter().find_map(|event| match event {
-            Event::Born { restarts, .. } => Some(*restarts),
-            _ => None,
-        });
-        assert_eq!(restarts, Some(replaced));
+    let cut = ARM.start + 80;
+    let wounds = (VILLUS.start + 3..VILLUS.start + 12)
+        .chain(CYST.start + 2..CYST.start + 9)
+        .chain((cut..cut + 30).rev())
+        .chain(FINGER.start + 4..FINGER.start + 9);
+    bench.poke(wounds).await;
+    let events = bench.grown(cut..ALL.end).await;
+    // What is nearer the body stays, and so do the other groups.
+    let touched = |cell: &u32| {
+        (VILLUS.start + 3..VILLUS.start + 12).contains(cell) || CYST.contains(cell) || *cell >= cut
+    };
+    let strangers: Vec<u32> = stopped(&events)
+        .into_iter()
+        .filter(|cell| !touched(cell))
+        .collect();
+    assert_eq!(strangers, []);
+
+    // All of them still answer to their supervisors.
+    for cell in [VILLUS.start + 5, CYST.start + 3, cut + 10] {
+        bench.poke([cell]).await;
+        bench.grown(cell..cell + 1).await;
     }
-    bench.poke(Kind::Lining, HURT).await;
-    let events = bench.grown(CELLS).await;
-    let fallen = events.iter().position(|it| *it == Event::Fallen { tissue });
-    let raised = events
-        .iter()
-        .position(|it| *it == Event::Raised { tissue, life: 1 });
-    assert!(fallen.is_some() && fallen < raised, "{events:?}");
-    let mut gone = stopped(&events);
-    assert_eq!(gone.remove(0), HURT);
-    gone.sort_unstable();
-    assert_eq!(gone, [0, 1, 2, 4, 5, 6, 7]);
-    // The others never heard of it.
-    assert!(events.iter().all(|it| it.packed()[1] == tissue));
+    bench.end().await;
+}
+
+#[acton_test]
+async fn a_group_that_loses_one_cell_too_often_is_started_again_itself() {
+    let mut bench = Bench::new().await;
+    let cell = VILLUS.start + 3;
+    for _ in 0..3 {
+        bench.poke([cell]).await;
+        let events = bench.grown(cell..cell + 1).await;
+        assert_eq!(stopped(&events), [cell]);
+    }
+    bench.poke([cell]).await;
+    let events = bench.grown(VILLUS).await;
+    let gave_up = Event::GaveUp {
+        first: VILLUS.start,
+        cells: 30,
+    };
+    assert!(events.contains(&gave_up), "{events:?}");
+    // The other groups never heard of it.
+    assert_eq!(sorted(stopped(&events)), VILLUS.collect::<Vec<_>>());
     bench.end().await;
 }

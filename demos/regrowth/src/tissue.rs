@@ -1,72 +1,54 @@
-//! The actors: a slide that supervises three tissues, and tissues that
-//! supervise their cells.
+//! The actors: cells, and the supervisors that look after groups of them.
 
-use crate::growth::{Kind, Stages, CELLS, GROWN};
+use crate::growth::{Group, Growth, Rule, GROWN};
 use acton_reactive::prelude::*;
 use runtime::mpsc::UnboundedSender;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Something that happened, for whoever watches. A cell is named by its
-/// tissue and its place, both counted from 0.
+/// Something that happened, for whoever watches.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
-    /// A tissue started, for the first time if `life` is 0. It has no cells
-    /// yet.
-    Raised { tissue: u32, life: u32 },
-    /// A tissue stopped after all its cells.
-    Fallen { tissue: u32 },
-    /// A cell started. `restarts` is how often its tissue has replaced it of
-    /// late because it was hurt.
-    Born {
-        tissue: u32,
-        cell: u32,
-        life: u32,
-        restarts: u32,
-    },
+    /// A cell started.
+    Born { cell: u32 },
     /// A cell reached this stage.
-    Grew { tissue: u32, cell: u32, stage: u32 },
+    Grew { cell: u32, stage: u32 },
     /// Somebody hurt a cell, which stops because of that.
-    Hurt { tissue: u32, cell: u32 },
-    /// A cell stopped, because it was hurt or because its tissue told it to.
-    Stopped { tissue: u32, cell: u32 },
+    Hurt { cell: u32 },
+    /// A cell stopped, because it was hurt or because its supervisor told it
+    /// to.
+    Stopped { cell: u32 },
+    /// The supervisor of these cells could not keep one of them alive, and is
+    /// started again itself.
+    GaveUp { first: u32, cells: u32 },
 }
 
 impl Event {
     /// How many words [`packed`](Self::packed) makes of it.
-    pub const WORDS: usize = 5;
+    pub const WORDS: usize = 3;
 
     /// The event as numbers, which is how the page gets it.
     pub const fn packed(self) -> [u32; Self::WORDS] {
         match self {
-            Self::Raised { tissue, life } => [0, tissue, 0, life, 0],
-            Self::Fallen { tissue } => [1, tissue, 0, 0, 0],
-            Self::Born {
-                tissue,
-                cell,
-                life,
-                restarts,
-            } => [2, tissue, cell, life, restarts],
-            Self::Grew {
-                tissue,
-                cell,
-                stage,
-            } => [3, tissue, cell, stage, 0],
-            Self::Hurt { tissue, cell } => [4, tissue, cell, 0, 0],
-            Self::Stopped { tissue, cell } => [5, tissue, cell, 0, 0],
+            Self::Born { cell } => [0, cell, 0],
+            Self::Grew { cell, stage } => [1, cell, stage],
+            Self::Hurt { cell } => [2, cell, 0],
+            Self::Stopped { cell } => [3, cell, 0],
+            Self::GaveUp { first, cells } => [4, first, cells],
         }
     }
 }
 
-/// How fast a slide lives, and when its tissues give up.
+/// How fast a slide lives, and when its supervisors give up.
 #[derive(Clone, Debug)]
 pub struct Pace {
     /// How long a cell takes for one stage.
     pub stage: Duration,
-    /// How often a tissue replaces the same cell, and how long it waits
+    /// The same for a cell that others wait for to grow outwards.
+    pub outwards: Duration,
+    /// How often a supervisor replaces the same cell, and how long it waits
     /// before it does.
     pub patience: Arc<RestartLimiterConfig>,
 }
@@ -74,23 +56,23 @@ pub struct Pace {
 impl Default for Pace {
     fn default() -> Self {
         Self {
-            stage: Duration::from_millis(260),
+            stage: Duration::from_millis(300),
+            outwards: Duration::from_millis(28),
             patience: Arc::new(RestartLimiterConfig {
                 enabled: true,
                 max_restarts: 3,
                 window_secs: 60,
-                initial_backoff_ms: 900,
+                initial_backoff_ms: 1000,
                 max_backoff_ms: 3000,
-                backoff_multiplier: 1.5,
+                backoff_multiplier: 1.3,
             }),
         }
     }
 }
 
-/// Hurts a cell of a tissue.
+/// Hurts a cell. Goes to the slide, which hands it down.
 #[acton_message]
 pub struct Poke {
-    pub tissue: u32,
     pub cell: u32,
 }
 
@@ -98,28 +80,37 @@ pub struct Poke {
 #[acton_message]
 struct Populate;
 
-/// A cell tells its tissue that it is there.
+/// A cell tells its supervisor that it is there.
 #[acton_message]
 struct Arrived {
     cell: usize,
-    life: u32,
     handle: ActorHandle,
 }
 
-/// A cell tells its tissue how far it has grown.
+/// A group tells the one it belongs to that it is there.
+#[acton_message]
+struct Joined {
+    handle: ActorHandle,
+}
+
+/// Tells a group that what it grows from is finished.
+#[acton_message]
+struct Begin;
+
+/// A cell tells its supervisor how far it has grown.
 #[acton_message]
 struct Reached {
     cell: usize,
     stage: u8,
 }
 
-/// A cell tells its tissue that it is gone.
+/// A cell tells its supervisor that it is gone.
 #[acton_message]
 struct Lost {
     cell: usize,
 }
 
-/// A tissue tells a cell that it has what it needs for its next stage.
+/// Tells a cell that it has what it needs for its next stage.
 #[acton_message]
 struct Grow;
 
@@ -131,41 +122,35 @@ struct Ripen;
 #[acton_message]
 struct Wound;
 
-/// The one that supervises the tissues.
-#[acton_actor]
-struct Slide {
-    tissues: Vec<SupervisedChild>,
-}
-
-/// One of the tissues.
+/// A supervisor of cells, of other supervisors, or of both.
 #[acton_actor]
 struct Tissue {
-    children: Vec<SupervisedChild>,
-    // How far its cells have grown, and those that have been told to go on.
-    stages: Stages,
-    growing: [bool; CELLS],
+    cells: Vec<SupervisedChild>,
+    parts: Vec<SupervisedChild>,
     handles: Vec<Option<ActorHandle>>,
+    growth: Growth,
 }
 
 impl Tissue {
-    /// Whom to tell to grow now.
-    fn next(&mut self, kind: Kind) -> Vec<ActorHandle> {
-        let mut next = Vec::new();
-        for (cell, handle) in self.handles.iter().enumerate() {
-            if self.growing[cell] || !kind.may_grow(&self.stages, cell) {
-                continue;
+    /// Tells these cells to grow, and the parts to begin if nothing is
+    /// missing before them.
+    fn urge(&self, cells: &[usize]) -> Work {
+        let handles = cells.iter().filter_map(|cell| self.handles[*cell].clone());
+        let handles: Vec<ActorHandle> = handles.collect();
+        let parts: Vec<ActorHandle> = if self.growth.finished() {
+            let parts = self.parts.iter();
+            parts.filter_map(SupervisedChild::current).collect()
+        } else {
+            Vec::new()
+        };
+        Box::pin(async move {
+            for cell in handles {
+                tell(&cell, Grow).await;
             }
-            if let Some(handle) = handle {
-                self.growing[cell] = true;
-                next.push(handle.clone());
+            for part in parts {
+                tell(&part, Begin).await;
             }
-        }
-        next
-    }
-
-    const fn note(&mut self, cell: usize, stage: Option<u8>) {
-        self.stages[cell] = stage;
-        self.growing[cell] = false;
+        })
     }
 }
 
@@ -183,14 +168,6 @@ async fn tell(to: &ActorHandle, message: impl ActonMessage + 'static) {
     to.create_envelope(None).try_send(message).await.ok();
 }
 
-fn index(number: u32) -> usize {
-    usize::try_from(number).unwrap_or(usize::MAX)
-}
-
-fn number(index: usize) -> u32 {
-    u32::try_from(index).unwrap_or(u32::MAX)
-}
-
 /// What all the actors of a slide are told when they are made.
 #[derive(Clone)]
 struct Making {
@@ -204,217 +181,218 @@ impl Making {
         self.watch.send(event).ok();
     }
 
-    /// How to make a cell. Its tissue does this again whenever it replaces
-    /// the cell, so each begins as a new one.
+    /// How to make the `nth` cell of a group. Its supervisor does this again
+    /// whenever it replaces the cell, so each begins as a new one.
     fn cell(
         self,
-        kind: Kind,
-        cell: usize,
-        tissue: ActorHandle,
+        cell: u32,
+        nth: usize,
+        stage: Duration,
+        keeper: ActorHandle,
     ) -> impl Fn(&mut ManagedActor<Idle, Cell>) + Send + Sync + 'static {
-        let lives = AtomicU32::new(0);
         move |actor| {
-            let life = lives.fetch_add(1, Ordering::Relaxed);
-            let keeper = tissue.clone();
+            let (making, to) = (self.clone(), keeper.clone());
             actor.after_start(move |actor| {
-                let (keeper, handle) = (keeper.clone(), actor.handle().clone());
-                async move { tell(&keeper, Arrived { cell, life, handle }).await }
+                making.report(Event::Born { cell });
+                let (to, handle) = (to.clone(), actor.handle().clone());
+                async move { tell(&to, Arrived { cell: nth, handle }).await }
             });
 
-            let stage = self.pace.stage;
             actor.mutate_on::<Grow>(move |actor, _| {
                 // The timer keeps running when its handle is dropped.
                 drop(actor.handle().send_after(Ripen, stage));
                 Reply::ready()
             });
-            let keeper = tissue.clone();
+            let (making, to) = (self.clone(), keeper.clone());
             actor.mutate_on::<Ripen>(move |actor, _| {
                 let model = &mut actor.model;
                 model.stage = (model.stage + 1).min(GROWN);
-                let (keeper, stage) = (keeper.clone(), model.stage);
-                Reply::pending(async move { tell(&keeper, Reached { cell, stage }).await })
+                let (to, stage) = (to.clone(), model.stage);
+                making.report(Event::Grew {
+                    cell,
+                    stage: stage.into(),
+                });
+                Reply::pending(async move { tell(&to, Reached { cell: nth, stage }).await })
             });
 
             let making = self.clone();
             actor.mutate_on::<Wound>(move |actor, _| {
-                making.report(Event::Hurt {
-                    tissue: kind.number(),
-                    cell: number(cell),
-                });
+                making.report(Event::Hurt { cell });
                 // A panic would end the whole page, because WebAssembly
                 // cannot unwind. So a cell that is hurt stops itself.
                 let me = actor.handle().clone();
                 Reply::pending(async move { tell(&me, SystemSignal::Terminate).await })
             });
-            let (making, keeper) = (self.clone(), tissue.clone());
+            let (making, to) = (self.clone(), keeper.clone());
             actor.after_stop(move |_| {
-                making.report(Event::Stopped {
-                    tissue: kind.number(),
-                    cell: number(cell),
-                });
-                let keeper = keeper.clone();
-                async move { tell(&keeper, Lost { cell }).await }
+                making.report(Event::Stopped { cell });
+                let to = to.clone();
+                async move { tell(&to, Lost { cell: nth }).await }
             });
         }
     }
 
-    /// How to make a tissue. The slide does this again when the tissue has
-    /// given up on one of its cells.
-    fn tissue(
+    /// How to make the supervisor of a group. The one above it does this
+    /// again when it replaces the group.
+    fn group(
         self,
-        kind: Kind,
+        group: Arc<Group>,
+        keeper: Option<ActorHandle>,
     ) -> impl Fn(&mut ManagedActor<Idle, Tissue>) + Send + Sync + 'static {
-        let lives = AtomicU32::new(0);
         move |actor| {
-            let life = lives.fetch_add(1, Ordering::Relaxed);
-            let tissue = kind.number();
-            actor.model.handles = vec![None; CELLS];
-            let making = self.clone();
+            let cells = group.cells.len();
+            actor.model.growth = Growth::new(group.rule, cells);
+            actor.model.handles = vec![None; cells];
+            let keeper = keeper.clone();
             actor.after_start(move |actor| {
-                making.report(Event::Raised { tissue, life });
-                let me = actor.handle().clone();
-                async move { tell(&me, Populate).await }
-            });
-            let making = self.clone();
-            actor.after_stop(move |_| {
-                making.report(Event::Fallen { tissue });
-                async {}
-            });
-
-            let making = self.clone();
-            actor.mutate_on::<Populate>(move |actor, _| {
-                let me = actor.handle().clone();
-                for cell in 0..CELLS {
-                    let blueprint = making.clone().cell(kind, cell, me.clone());
-                    let child =
-                        ActorConfig::for_supervised_child(format!("cell-{cell}"), me.clone(), None)
-                            .ok()
-                            .map(|config| {
-                                config.with_restart_limiter(Arc::clone(&making.pace.patience))
-                            })
-                            .and_then(|config| actor.supervise_deferred(config, blueprint).ok());
-                    actor.model.children.extend(child);
+                let (me, keeper) = (actor.handle().clone(), keeper.clone());
+                async move {
+                    tell(&me, Populate).await;
+                    // The slide belongs to nobody and begins right away.
+                    match keeper {
+                        Some(keeper) => tell(&keeper, Joined { handle: me }).await,
+                        None => tell(&me, Begin).await,
+                    }
                 }
+            });
+            let (making, of) = (self.clone(), Arc::clone(&group));
+            actor.mutate_on::<Populate>(move |actor, _| {
+                making.populate(actor, &of);
                 Reply::ready()
             });
-            actor.mutate_on::<Poke>(|actor, ctx| {
-                let child = actor.model.children.get(index(ctx.message().cell));
-                // Nobody is there while it is being replaced.
-                let cell = child.and_then(SupervisedChild::current);
-                Reply::pending(async move {
-                    if let Some(cell) = cell {
-                        tell(&cell, Wound).await;
-                    }
-                })
-            });
-            self.clone().tend(actor, kind);
+            Self::tend(actor);
+            self.clone().care(actor, Arc::clone(&group));
         }
     }
 
-    /// Has a tissue follow its cells and tell those to grow that can.
-    fn tend(self, tissue: &mut ManagedActor<Idle, Tissue>, kind: Kind) {
-        let making = self.clone();
-        tissue.mutate_on::<Arrived>(move |actor, ctx| {
-            let Arrived { cell, life, handle } = ctx.message().clone();
-            let model = &mut actor.model;
-            let status = model.children.get(cell).map(SupervisedChild::status);
-            making.report(Event::Born {
-                tissue: kind.number(),
-                cell: number(cell),
-                life,
-                restarts: status.map_or(0, |status| number(status.restarts_in_window())),
-            });
-            model.handles[cell] = Some(handle);
-            model.note(cell, Some(0));
-            urge(model.next(kind))
+    /// Has a supervisor start its cells and then its parts.
+    fn populate(&self, actor: &mut ManagedActor<Started, Tissue>, group: &Group) {
+        let me = actor.handle().clone();
+        let stage = match group.rule {
+            Rule::Outwards(_) => self.pace.outwards,
+            Rule::Alone | Rule::InStep => self.pace.stage,
+        };
+        for (nth, cell) in group.cells.clone().enumerate() {
+            let blueprint = self.clone().cell(cell, nth, stage, me.clone());
+            let child = ActorConfig::for_supervised_child(format!("cell-{nth}"), me.clone(), None)
+                .ok()
+                .map(|config| config.with_restart_limiter(Arc::clone(&self.pace.patience)))
+                .and_then(|config| actor.supervise_deferred(config, blueprint).ok());
+            actor.model.cells.extend(child);
+        }
+        let tireless = Arc::new(RestartLimiterConfig {
+            max_restarts: u32::MAX,
+            ..(*self.pace.patience).clone()
         });
-        let making = self;
-        tissue.mutate_on::<Reached>(move |actor, ctx| {
+        for part in &group.parts {
+            let config = ActorConfig::for_supervised_child(part.name.clone(), me.clone(), None);
+            let child = config
+                .ok()
+                .map(|config| {
+                    config
+                        .with_supervision_strategy(part.strategy)
+                        .with_restart_policy(RestartPolicy::Permanent)
+                        // Nobody gives up on a whole group.
+                        .with_restart_limiter(Arc::clone(&tireless))
+                })
+                .and_then(|config| {
+                    let part = Arc::new(part.clone());
+                    let blueprint = self.clone().group(part, Some(me.clone()));
+                    actor.supervise_deferred(config, blueprint).ok()
+                });
+            actor.model.parts.extend(child);
+        }
+    }
+
+    /// Has a supervisor follow its cells and tell those to grow that can.
+    fn tend(tissue: &mut ManagedActor<Idle, Tissue>) {
+        tissue.mutate_on::<Begin>(|actor, _| {
+            let next = actor.model.growth.begin();
+            Reply::pending(actor.model.urge(&next))
+        });
+        tissue.mutate_on::<Joined>(|actor, ctx| {
+            let part = ctx.message().handle.clone();
+            let begins = actor.model.growth.finished();
+            Reply::pending(async move {
+                if begins {
+                    tell(&part, Begin).await;
+                }
+            })
+        });
+        tissue.mutate_on::<Arrived>(|actor, ctx| {
+            let Arrived { cell, handle } = ctx.message().clone();
+            let model = &mut actor.model;
+            model.handles[cell] = Some(handle);
+            let next = model.growth.reached(cell, 0);
+            Reply::pending(model.urge(&next))
+        });
+        tissue.mutate_on::<Reached>(|actor, ctx| {
             let Reached { cell, stage } = *ctx.message();
-            making.report(Event::Grew {
-                tissue: kind.number(),
-                cell: number(cell),
-                stage: stage.into(),
-            });
-            actor.model.note(cell, Some(stage));
-            urge(actor.model.next(kind))
+            let model = &mut actor.model;
+            let next = model.growth.reached(cell, stage);
+            Reply::pending(model.urge(&next))
         });
         tissue.mutate_on::<Lost>(|actor, ctx| {
             let cell = ctx.message().cell;
             actor.model.handles[cell] = None;
-            actor.model.note(cell, None);
+            actor.model.growth.lost(cell);
             Reply::ready()
+        });
+    }
+
+    /// Has a supervisor hand down what hurts a cell, and replace a part that
+    /// has given up.
+    fn care(self, tissue: &mut ManagedActor<Idle, Tissue>, group: Arc<Group>) {
+        let of = Arc::clone(&group);
+        tissue.mutate_on::<Poke>(move |actor, ctx| {
+            let cell = ctx.message().cell;
+            let own = of.cells.clone().position(|it| it == cell);
+            // Nobody is there while it is being replaced.
+            let own = own.and_then(|nth| actor.model.handles[nth].clone());
+            let part = of.parts.iter().position(|it| it.span().contains(&cell));
+            let part = part.and_then(|nth| actor.model.parts.get(nth)?.current());
+            Reply::pending(async move {
+                if let Some(own) = own {
+                    tell(&own, Wound).await;
+                } else if let Some(part) = part {
+                    tell(&part, Poke { cell }).await;
+                }
+            })
+        });
+        // A part that has given up on a cell cannot live without it. It is
+        // stopped with all it has left, and the supervision here then starts
+        // it again.
+        tissue.mutate_on::<SupervisionEscalated>(move |actor, ctx| {
+            let tired = &ctx.message().supervisor;
+            let mut parts = actor.model.parts.iter().zip(&group.parts);
+            let found = parts.find_map(|(child, part)| {
+                let handle = child.current().filter(|it| it.id() == *tired)?;
+                Some((handle, part.span()))
+            });
+            if let Some((_, span)) = &found {
+                self.report(Event::GaveUp {
+                    first: span.start,
+                    cells: span.end - span.start,
+                });
+            }
+            Reply::pending(async move {
+                if let Some((part, _)) = found {
+                    tell(&part, SystemSignal::Terminate).await;
+                }
+            })
         });
     }
 }
 
-/// Tells these cells to grow.
-fn urge(cells: Vec<ActorHandle>) -> Work {
-    Reply::pending(async move {
-        for cell in cells {
-            tell(&cell, Grow).await;
-        }
-    })
-}
-
-/// Starts a slide with a tissue of each kind. Send it a [`Poke`] to hurt a
-/// cell.
+/// Starts a slide with all its groups. Send it a [`Poke`] to hurt a cell.
 pub async fn prepare(
     app: &mut ActorRuntime,
+    slide: Group,
     pace: Pace,
     watch: UnboundedSender<Event>,
 ) -> ActorHandle {
     let making = Making { pace, watch };
-    let mut slide = app.new_actor::<Slide>();
-    slide.after_start(|actor| {
-        let me = actor.handle().clone();
-        async move { tell(&me, Populate).await }
-    });
-    slide.mutate_on::<Populate>(move |actor, _| {
-        let me = actor.handle().clone();
-        for kind in Kind::ALL {
-            let child = ActorConfig::for_supervised_child(kind.name(), me.clone(), None)
-                .ok()
-                .map(|config| {
-                    config
-                        .with_supervision_strategy(kind.strategy())
-                        .with_restart_policy(RestartPolicy::Permanent)
-                        // The slide never gives up on a tissue.
-                        .with_restart_limiter(RestartLimiterConfig {
-                            max_restarts: u32::MAX,
-                            ..(*making.pace.patience).clone()
-                        })
-                })
-                .and_then(|config| {
-                    let blueprint = making.clone().tissue(kind);
-                    actor.supervise_deferred(config, blueprint).ok()
-                });
-            actor.model.tissues.extend(child);
-        }
-        Reply::ready()
-    });
-    // A tissue that has given up on a cell cannot live without it. It is
-    // stopped with all it has left, and the slide's own supervision then
-    // starts it again.
-    slide.mutate_on::<SupervisionEscalated>(|actor, ctx| {
-        let given_up = &ctx.message().supervisor;
-        let mut tissues = actor.model.tissues.iter();
-        let tissue = tissues.find_map(|child| child.current().filter(|it| it.id() == *given_up));
-        Reply::pending(async move {
-            if let Some(tissue) = tissue {
-                tell(&tissue, SystemSignal::Terminate).await;
-            }
-        })
-    });
-    slide.mutate_on::<Poke>(|actor, ctx| {
-        let poke = ctx.message().clone();
-        let tissue = actor.model.tissues.get(index(poke.tissue));
-        let tissue = tissue.and_then(SupervisedChild::current);
-        Reply::pending(async move {
-            if let Some(tissue) = tissue {
-                tell(&tissue, poke).await;
-            }
-        })
-    });
-    slide.start().await
+    let mut actor = app.new_actor::<Tissue>();
+    making.group(Arc::new(slide), None)(&mut actor);
+    actor.start().await
 }
