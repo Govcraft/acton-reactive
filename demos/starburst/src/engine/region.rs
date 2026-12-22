@@ -10,8 +10,8 @@ use super::fabric::{between, seconds, Fabric, Site, View};
 use super::messages::{
     Absorb, Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Divide, Enrol,
     Fallback, Find, FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger,
-    Left, Lights, Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome,
-    Where, Wind,
+    Left, Lights, Looms, Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want,
+    Welcome, Where, Wind,
 };
 use super::star::{newborn, Place};
 use super::watch::{Sighting, Watch};
@@ -266,8 +266,8 @@ struct Inner {
     waiting: Vec<u32>,
     // It takes in no more stars.
     closing: bool,
-    // Its singularities, where they were when it last said so.
-    dark: Vec<(Mark, Arc<ActorHandle>)>,
+    // Its singularities, and since when their marks are known.
+    dark: BTreeMap<u32, (Instant, Mark, Arc<ActorHandle>)>,
 }
 
 /// The first stars of a sky, which begin to shine together.
@@ -511,10 +511,9 @@ impl Region {
     fn dark(&self, now: Instant) -> Vec<Mark> {
         let mut dark = Vec::new();
         for (cluster, inner) in &self.clusters {
-            let ago = inner.heard.map_or(0.0, |heard| between(heard, now));
-            let there = |mark: &&Mark| self.homes.get(&mark.who) == Some(cluster);
-            let marks = inner.dark.iter().map(|(mark, _)| mark).filter(there);
-            dark.extend(marks.map(|mark| mark.later(ago)));
+            let there = |(star, _): &(&u32, _)| self.homes.get(star) == Some(cluster);
+            let marks = inner.dark.iter().filter(there);
+            dark.extend(marks.map(|(_, (heard, mark, _))| mark.later(between(*heard, now))));
         }
         dark
     }
@@ -525,7 +524,9 @@ impl Region {
     /// Close to each other they turn so sharply that they would be past each
     /// other before the region looks at all of its stars again.
     fn dive(&mut self, star: u32, ahead: f64, now: Instant) -> Errands {
-        self.holes.insert(star);
+        if self.stars.contains_key(&star) {
+            self.holes.insert(star);
+        }
         let stars = &self.stars;
         let mark = |star: &u32| {
             let trail = stars.get(star)?.trail?;
@@ -555,8 +556,8 @@ impl Region {
 
     /// The singularity of this number, if a cluster here has it.
     fn deep(&self, star: u32) -> Option<Arc<ActorHandle>> {
-        let mut dark = self.clusters.values().flat_map(|inner| &inner.dark);
-        let (_, handle) = dark.find(|(mark, _)| mark.who == star)?;
+        let mut clusters = self.clusters.values();
+        let (_, _, handle) = clusters.find_map(|inner| inner.dark.get(&star))?;
         Some(Arc::clone(handle))
     }
 
@@ -852,6 +853,7 @@ impl Making {
         self.keep(region);
         self.adopt(region);
         self.surround(region);
+        self.swallow(region);
         self.survey(region);
         self.serve(region);
     }
@@ -877,8 +879,25 @@ impl Making {
             if here.kind != Kind::Hole {
                 return Reply::ready();
             }
-            let met = model.dive(here.star, here.path.lasts, Instant::now());
-            Reply::pending(run(met))
+            let now = Instant::now();
+            let met = model.dive(here.star, here.path.lasts, now);
+            let member = model.stars.get(&here.star);
+            let looms = member.and_then(|member| {
+                let mark = member.trail?.mark(here.star, now);
+                let (handle, cluster) = (member.handle.clone()?, model.id);
+                let looms = Looms {
+                    cluster,
+                    mark,
+                    handle,
+                };
+                Some((model.around.clone()?, looms))
+            });
+            Reply::pending(async move {
+                run(met).await;
+                if let Some((around, looms)) = looms {
+                    tell(&around, looms).await;
+                }
+            })
         });
     }
 
@@ -1380,25 +1399,6 @@ impl Making {
             Reply::ready()
         });
         let count = self.watch.clone();
-        region.mutate_on::<Absorb>(move |actor, ctx| {
-            count.count();
-            // A star of another patch has become part of one here.
-            let fall = *ctx.message();
-            let me = actor.handle().clone();
-            let model = &mut actor.model;
-            let own = model.stars.get(&fall.into);
-            let own = own.and_then(|member| member.handle.clone());
-            let Some(into) = own.or_else(|| model.deep(fall.into)) else {
-                model.gas += fall.bulk.matter;
-                return Reply::ready();
-            };
-            Reply::pending(async move {
-                let mut lost = Matter::default();
-                carry(&into, fall, fall.bulk.matter, &mut lost).await;
-                recover(Some(&me), lost).await;
-            })
-        });
-        let count = self.watch.clone();
         region.mutate_on::<Roamed>(move |actor, ctx| {
             count.count();
             let roamed = ctx.message().clone();
@@ -1408,8 +1408,12 @@ impl Making {
             };
             inner.hub = roamed.hub;
             inner.closing = roamed.closing;
-            inner.dark = roamed.dark;
-            inner.heard = Some(Instant::now());
+            let now = Instant::now();
+            inner.heard = Some(now);
+            let dark = roamed.dark.into_iter();
+            inner.dark = dark
+                .map(|(mark, star)| (mark.who, (now, mark, star)))
+                .collect();
             Reply::ready()
         });
         let count = self.watch.clone();
@@ -1452,6 +1456,45 @@ impl Making {
                 model.strike(star);
             }
             Reply::ready()
+        });
+    }
+
+    /// Hears of the singularities of its clusters as soon as they turn, and
+    /// of the stars of other patches that become part of one here.
+    fn swallow(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Looms>(move |actor, ctx| {
+            count.count();
+            let Looms {
+                cluster,
+                mark,
+                handle,
+            } = ctx.message().clone();
+            let (model, now) = (&mut actor.model, Instant::now());
+            let Some(inner) = model.clusters.get_mut(&cluster) else {
+                return Reply::ready();
+            };
+            inner.dark.insert(mark.who, (now, mark, handle));
+            Reply::pending(run(model.dive(mark.who, mark.path.lasts, now)))
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Absorb>(move |actor, ctx| {
+            count.count();
+            // A star of another patch has become part of one here.
+            let fall = *ctx.message();
+            let me = actor.handle().clone();
+            let model = &mut actor.model;
+            let own = model.stars.get(&fall.into);
+            let own = own.and_then(|member| member.handle.clone());
+            let Some(into) = own.or_else(|| model.deep(fall.into)) else {
+                model.gas += fall.bulk.matter;
+                return Reply::ready();
+            };
+            Reply::pending(async move {
+                let mut lost = Matter::default();
+                carry(&into, fall, fall.bulk.matter, &mut lost).await;
+                recover(Some(&me), lost).await;
+            })
         });
     }
 
@@ -1924,7 +1967,7 @@ mod tests {
             let handle = one.handle.clone().expect("it runs");
             let inner = Inner {
                 heard: Some(now),
-                dark: vec![(mark(star, one), handle)],
+                dark: std::collections::BTreeMap::from([(star, (now, mark(star, one), handle))]),
                 ..Inner::default()
             };
             sky.clusters.insert(cluster, inner);

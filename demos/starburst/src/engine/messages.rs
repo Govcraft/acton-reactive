@@ -276,6 +276,15 @@ pub struct Roamed {
     pub dark: Vec<(Mark, Arc<ActorHandle>)>,
 }
 
+/// A singularity in a cluster has laid out a new feeler, which may cross
+/// that of one outside.
+#[acton_message]
+pub struct Looms {
+    pub cluster: u32,
+    pub mark: Mark,
+    pub handle: Arc<ActorHandle>,
+}
+
 /// A cluster has gas enough for a new star and asks for a number no
 /// star has.
 #[acton_message]
