@@ -54,7 +54,8 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `ask`, `relay` | One verified reply, direct or through a second actor |
 | `ask_bytes` | A request and reply, each with its own 4 KiB byte vector |
 | `broadcast` | One verified subscriber delivery, eight per publication |
-| `broadcast_warm` | The same delivery after one full publication batch drained |
+| `broadcast_warm` | The same explicit `BrokerRequest` delivery after one full publication batch drained |
+| `publish` | The same warmed delivery using `Broadcaster::broadcast` |
 | `spawn` | One spawned and joined task |
 | `tokens_flat`, `tokens_deep` | One live cancellation token under a common root or in a chain |
 | `channel` | One integer delivered through a 64-slot mailbox |

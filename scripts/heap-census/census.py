@@ -39,6 +39,7 @@ COUNTS = {
     "relay": 1024,
     "broadcast": 128,
     "broadcast_warm": 128,
+    "publish": 128,
     "spawn": 2048,
     "tokens_flat": 2048,
     "tokens_deep": 2048,
@@ -84,7 +85,7 @@ def collect(binary, case, count, output, shutdown, env):
             cmd, env=env, stdout=subprocess.PIPE, stderr=log, text=True, check=True
         )
     (row,) = csv.DictReader(io.StringIO(proc.stdout))
-    units = count * (8 if case in ("broadcast", "broadcast_warm") else 1)
+    units = count * (8 if case in ("broadcast", "broadcast_warm", "publish") else 1)
     if row["case"] != case or int(row["units"]) != units:
         raise ValueError(f"Unexpected sample for {case}")
     points = json.loads(profile.read_text())["pps"]

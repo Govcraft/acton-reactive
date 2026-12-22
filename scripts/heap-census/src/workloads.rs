@@ -1,8 +1,9 @@
 //! Keep the same ordered handlers and completion checks as the scheduler benchmark.
 use crate::{Experiment, Sample};
 use acton_reactive::prelude::{
-    ActorConfig, ActorHandle, ActorHandleInterface, ActorRuntime, Behavior, BrokerRequest,
-    FlushBroadcasts, Idle, ManagedActor, Reply, Request, Subscribable, SupervisionStrategy,
+    ActorConfig, ActorHandle, ActorHandleInterface, ActorRuntime, Behavior, Broadcaster,
+    BrokerRequest, FlushBroadcasts, Idle, ManagedActor, Reply, Request, Subscribable,
+    SupervisionStrategy,
 };
 use acton_reactive::runtime::{self, Runtime};
 use std::hint::black_box;
@@ -38,6 +39,7 @@ pub const CASES: &[&str] = &[
     "relay",
     "broadcast",
     "broadcast_warm",
+    "publish",
     "spawn",
     "tokens_flat",
     "tokens_deep",
@@ -391,17 +393,21 @@ async fn broadcast(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     let broker = app.broker();
     let publish = async |count: u32| {
         for _ in 0..count {
-            broker.send(BrokerRequest::new(Increment(1))).await;
+            if run.name == "publish" {
+                broker.broadcast(Increment(1)).await;
+            } else {
+                broker.send(BrokerRequest::new(Increment(1))).await;
+            }
         }
         broker.ask(FlushBroadcasts).await.expect("flush broadcasts");
         for handle in &counters {
             verify(handle, u64::from(count)).await;
         }
     };
-    publish(if run.name == "broadcast_warm" {
-        run.count
-    } else {
+    publish(if run.name == "broadcast" {
         1
+    } else {
+        run.count
     })
     .await;
     let profile = run.begin();
@@ -450,7 +456,7 @@ pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime
         "roots" | "wide" | "hooked" | "shared" | "supervised" | "watched" => {
             population(run, app).await
         }
-        "broadcast" | "broadcast_warm" => broadcast(run, app).await,
+        "broadcast" | "broadcast_warm" | "publish" => broadcast(run, app).await,
         "families" => families(run, app).await,
         "find_small" | "find_wide" => find_child(run, app).await,
         "send_only" => send_only(run, app).await,
