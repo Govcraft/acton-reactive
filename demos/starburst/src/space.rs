@@ -198,14 +198,21 @@ impl Well {
     /// Nothing goes round a singularity within its horizon, so of a heavy
     /// one nearly all of the pull is there right down to it.
     pub fn of(body: Body, speed: Point) -> Self {
+        Self::spread(body, speed, SOFT)
+    }
+
+    /// The same for something this wide, whose pull stops growing there
+    /// at the latest.
+    fn spread(body: Body, speed: Point, least: f64) -> Self {
         let steady = 2.0 * SHORTEST * SHORTEST * GRAVITY * body.mass.max(0.0);
-        // That is nothing for a common star.
-        let soft = if steady > SOFT * SOFT * SOFT {
-            let (wide, dark) = (steady.cbrt(), horizon(body.mass));
+        let dark = horizon(body.mass);
+        // That is nothing for a common star, nor for most clusters.
+        let soft = if steady > least * least * least || dark > 2.0 * least {
+            let wide = steady.cbrt();
             let left = dot((wide, 0.0), (wide, 0.0)) - dot((dark, 0.0), (dark, 0.0));
-            left.max(dark * dark / 4.0).sqrt().max(SOFT)
+            left.max(dark * dark / 4.0).sqrt().max(least)
         } else {
-            SOFT
+            least
         };
         Self { body, soft, speed }
     }
@@ -603,12 +610,25 @@ impl Body {
     }
 }
 
-/// The free stars, by where each last said it was. Finding the ones near
-/// a place does not mean looking at all of them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Swarm {
-    bodies: BTreeMap<u32, Body>,
-    squares: BTreeMap<(u32, u32), Vec<(u32, Body)>>,
+/// What is known of each star, by where it last said it was. Finding the
+/// ones near a place does not mean looking at all of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Swarm<T> {
+    stars: BTreeMap<u32, (Point, T)>,
+    // The same again, so that a look at a square finds everything there.
+    squares: BTreeMap<(u32, u32), Square<T>>,
+}
+
+/// The stars in one square, each with its number and its place.
+type Square<T> = Vec<(u32, Point, T)>;
+
+impl<T> Default for Swarm<T> {
+    fn default() -> Self {
+        Self {
+            stars: BTreeMap::new(),
+            squares: BTreeMap::new(),
+        }
+    }
 }
 
 /// How wide the squares are that the stars are sorted into.
@@ -620,61 +640,60 @@ fn square(at: Point) -> (u32, u32) {
     (whole(at.0.max(0.0)), whole(at.1.max(0.0)))
 }
 
-impl Swarm {
+impl<T: Copy> Swarm<T> {
     /// The number of stars.
     pub fn len(&self) -> usize {
-        self.bodies.len()
+        self.stars.len()
     }
 
     /// Whether there is no star.
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty()
+        self.stars.is_empty()
     }
 
-    /// Where this star last said it was.
-    pub fn body(&self, star: u32) -> Option<Body> {
-        self.bodies.get(&star).copied()
+    /// What this star last said.
+    pub fn get(&self, star: u32) -> Option<T> {
+        self.stars.get(&star).map(|(_, known)| *known)
     }
 
-    /// Notes where a star is now.
-    pub fn place(&mut self, star: u32, body: Body) {
+    /// Every star, with what it last said.
+    pub fn each(&self) -> impl Iterator<Item = (u32, T)> + '_ {
+        self.stars.iter().map(|(star, (_, known))| (*star, *known))
+    }
+
+    /// Notes where a star is now, and what it says.
+    pub fn place(&mut self, star: u32, at: Point, known: T) {
         self.remove(star);
-        self.bodies.insert(star, body);
+        self.stars.insert(star, (at, known));
         self.squares
-            .entry(square(body.at))
+            .entry(square(at))
             .or_default()
-            .push((star, body));
+            .push((star, at, known));
     }
 
     /// Forgets a star.
     pub fn remove(&mut self, star: u32) {
-        let Some(body) = self.bodies.remove(&star) else {
+        let Some((at, _)) = self.stars.remove(&star) else {
             return;
         };
-        let key = square(body.at);
+        let key = square(at);
         if let Some(inside) = self.squares.get_mut(&key) {
-            inside.retain(|(other, _)| *other != star);
+            inside.retain(|(other, ..)| *other != star);
             if inside.is_empty() {
                 self.squares.remove(&key);
             }
         }
     }
 
-    /// The stars within `radius` of a place, nearest first.
-    pub fn near(&self, at: Point, radius: f64) -> Vec<(u32, Body)> {
+    /// The stars within `radius` of a place, in no order.
+    pub fn near(&self, at: Point, radius: f64) -> impl Iterator<Item = (u32, T)> + '_ {
         let (left, top) = square((at.0 - radius, at.1 - radius));
         let (right, bottom) = square((at.0 + radius, at.1 + radius));
-        let mut found: Vec<(f64, u32, Body)> = (left..=right)
-            .flat_map(|col| self.squares.range((col, top)..=(col, bottom)))
+        (left..=right)
+            .flat_map(move |col| self.squares.range((col, top)..=(col, bottom)))
             .flat_map(|(_, inside)| inside)
-            .map(|(star, body)| (span(at, body.at), *star, *body))
-            .filter(|(far, ..)| *far <= radius)
-            .collect();
-        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        found
-            .into_iter()
-            .map(|(_, star, body)| (star, body))
-            .collect()
+            .filter(move |(_, place, _)| span(at, *place) <= radius)
+            .map(|(star, _, known)| (*star, *known))
     }
 }
 
@@ -718,11 +737,7 @@ pub struct Gathering {
 impl Gathering {
     /// The cluster as one mass that others fall towards.
     pub fn well(&self) -> Well {
-        let point = Well::of(self.body, self.speed);
-        Well {
-            soft: self.radius.max(point.soft),
-            ..point
-        }
+        Well::spread(self.body, self.speed, self.radius.max(SOFT))
     }
 
     /// How fast the gas among its stars moves at a place: with the
@@ -1579,47 +1594,56 @@ mod tests {
     }
 
     #[test]
-    fn a_swarm_finds_the_stars_near_a_place_nearest_first() {
+    fn a_swarm_finds_the_stars_near_a_place() {
         let mut swarm = Swarm::default();
         assert!(swarm.is_empty());
-        let body = |x: f64, y: f64| Body {
-            at: (x, y),
-            mass: 1.0,
-        };
-        swarm.place(1, body(0.50, 0.50));
-        swarm.place(2, body(0.53, 0.50));
-        swarm.place(3, body(0.50, 0.58));
-        swarm.place(4, body(1.20, 0.90));
+        swarm.place(1, (0.50, 0.50), 'a');
+        swarm.place(2, (0.53, 0.50), 'b');
+        swarm.place(3, (0.50, 0.58), 'c');
+        swarm.place(4, (1.20, 0.90), 'd');
         // Across the line between two squares of the index.
-        swarm.place(5, body(SQUARE.mul_add(15.0, -0.001), 0.50));
-        swarm.place(6, body(SQUARE.mul_add(15.0, 0.001), 0.50));
+        swarm.place(5, (SQUARE.mul_add(15.0, -0.001), 0.50), 'e');
+        swarm.place(6, (SQUARE.mul_add(15.0, 0.001), 0.50), 'f');
         assert_eq!(swarm.len(), 6);
-        let found: Vec<u32> = swarm
-            .near((0.5, 0.5), 0.085)
-            .iter()
-            .map(|(star, _)| *star)
-            .collect();
-        assert_eq!(found, [1, 2, 6, 5, 3]);
-        let close_by: Vec<u32> = swarm
-            .near((0.5, 0.5), 0.04)
-            .iter()
-            .map(|(star, _)| *star)
-            .collect();
-        assert_eq!(close_by, [1, 2]);
+        let near = |swarm: &Swarm<char>, at: Point, radius: f64| {
+            let mut found: Vec<(u32, char)> = swarm.near(at, radius).collect();
+            found.sort_unstable();
+            found
+        };
+        let around = near(&swarm, (0.5, 0.5), 0.085);
+        assert_eq!(around, [(1, 'a'), (2, 'b'), (3, 'c'), (5, 'e'), (6, 'f')]);
+        assert_eq!(near(&swarm, (0.5, 0.5), 0.04), [(1, 'a'), (2, 'b')]);
 
         // A star that moves is found where it is now, and only there.
-        swarm.place(2, body(1.21, 0.90));
+        swarm.place(2, (1.21, 0.90), 'g');
         assert_eq!(swarm.len(), 6);
-        assert_eq!(swarm.near((0.5, 0.5), 0.04).len(), 1);
-        assert_eq!(swarm.near((1.2, 0.9), 0.04).len(), 2);
-        assert_eq!(swarm.body(2), Some(body(1.21, 0.90)));
+        assert_eq!(near(&swarm, (0.5, 0.5), 0.04), [(1, 'a')]);
+        assert_eq!(near(&swarm, (1.2, 0.9), 0.04), [(2, 'g'), (4, 'd')]);
+        assert_eq!(swarm.get(2), Some('g'));
         swarm.remove(2);
         swarm.remove(2);
-        assert_eq!((swarm.len(), swarm.body(2)), (5, None));
-        assert_eq!(swarm.near((1.2, 0.9), 0.04).len(), 1);
+        assert_eq!((swarm.len(), swarm.get(2)), (5, None));
+        assert!(swarm.each().map(|(star, _)| star).eq([1, 3, 4, 5, 6]));
+        assert_eq!(near(&swarm, (1.2, 0.9), 0.04), [(4, 'd')]);
         // A place at the very corner of the sky has neighbours too.
-        swarm.place(7, body(0.0, 0.0));
-        assert_eq!(swarm.near((0.01, 0.01), 0.05).len(), 1);
+        swarm.place(7, (0.0, 0.0), 'h');
+        assert_eq!(near(&swarm, (0.01, 0.01), 0.05), [(7, 'h')]);
+    }
+
+    #[test]
+    fn a_cluster_pulls_from_its_edge_unless_its_mass_reaches_further() {
+        let hub = |mass: f64, radius: f64| Gathering {
+            body: Body { at: (0.5, 0.5), mass },
+            radius,
+            ..Gathering::default()
+        };
+        let alone = |mass: f64| Well::of(hub(mass, 0.0).body, (0.0, 0.0)).soft;
+        for mass in [1.0, 40.0, 900.0, 40_000.0] {
+            for radius in [0.0, SOFT, 0.01, 0.05] {
+                let soft = hub(mass, radius).well().soft;
+                assert!((soft - alone(mass).max(radius)).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]

@@ -1710,23 +1710,27 @@ struct Meeting {
 #[derive(Clone, Copy, Debug)]
 struct Passer {
     star: u32,
-    // Where it is by now, how fast it moves and what it is.
-    body: Body,
-    speed: Point,
+    // Where it is by now, how fast it moves, how it pulls and what it is.
+    well: Well,
     kind: Kind,
     // In how many seconds they are closest, and how far apart then.
     when: f64,
     far: f64,
 }
 
-/// What a region knows of a star's motion, besides where it is.
-#[derive(Clone, Debug, Default)]
-struct Charted {
-    speed: Point,
+/// What a star last said of itself to its region.
+#[derive(Clone, Copy, Debug)]
+struct Told {
+    // Where it was, how fast it moved, and how it pulls.
+    well: Well,
     bend: Point,
     kind: Kind,
-    // When it said so.
-    told: Option<Instant>,
+    when: Instant,
+}
+
+/// What a region has to do with a star.
+#[derive(Clone, Debug, Default)]
+struct Charted {
     // It is about to become one with another, and until when.
     fated: Option<Instant>,
     // The bodies it pulls on by itself, and those that pull on it so.
@@ -1740,28 +1744,32 @@ struct Charted {
 /// The stars of a region, as each last said where it was.
 #[derive(Clone, Debug, Default)]
 struct Chart {
-    swarm: Swarm,
+    swarm: Swarm<Told>,
     moves: BTreeMap<u32, Charted>,
 }
 
-impl Charted {
-    /// Where a star is by now that was here when it last said so, and how
-    /// fast it moves.
-    fn by(&self, at: Point, now: Instant) -> (Point, Point) {
-        let since = self
-            .told
-            .map_or(Duration::ZERO, |told| now.saturating_duration_since(told));
+impl Told {
+    /// Where the star is by now, how fast it moves and how it pulls.
+    fn by(&self, now: Instant) -> Well {
+        let (at, since) = (self.well.body.at, now.saturating_duration_since(self.when));
         // One that has not been heard of for long may be anywhere.
         let since = since.as_secs_f64().min(1.0);
         let on = |at: f64, speed: f64, bend: f64| {
             let half = bend * since / 2.0;
             ((speed + half).mul_add(since, at), speed + half + half)
         };
-        let (x, across) = on(at.0, self.speed.0, self.bend.0);
-        let (y, down) = on(at.1, self.speed.1, self.bend.1);
-        ((x, y), (across, down))
+        let (x, across) = on(at.0, self.well.speed.0, self.bend.0);
+        let (y, down) = on(at.1, self.well.speed.1, self.bend.1);
+        let mass = self.well.body.mass;
+        Well {
+            body: Body { at: (x, y), mass },
+            speed: (across, down),
+            ..self.well
+        }
     }
+}
 
+impl Charted {
     /// Whether it is about to become one with another.
     fn taken(&self, now: Instant) -> bool {
         self.fated.is_some_and(|until| now < until)
@@ -1770,19 +1778,19 @@ impl Charted {
 
 impl Chart {
     fn hear(&mut self, here: &Where, now: Instant) {
-        self.swarm.place(here.star, here.body);
-        let charted = self.moves.entry(here.star).or_default();
-        charted.speed = here.speed;
-        charted.bend = here.bend;
-        charted.kind = here.kind;
-        charted.told = Some(now);
+        let told = Told {
+            well: Well::of(here.body, here.speed),
+            bend: here.bend,
+            kind: here.kind,
+            when: now,
+        };
+        self.swarm.place(here.star, here.body.at, told);
+        self.moves.entry(here.star).or_default();
     }
 
     /// How this star pulls by now.
     fn well(&self, star: u32, now: Instant) -> Option<Well> {
-        let body = self.swarm.body(star)?;
-        let (at, speed) = self.moves.get(&star)?.by(body.at, now);
-        Some(Well::of(Body { at, ..body }, speed))
+        self.swarm.get(star).map(|told| told.by(now))
     }
 
     fn forget(&mut self, star: u32) {
@@ -1805,16 +1813,13 @@ impl Chart {
         let mut passing: Vec<Passer> = self
             .swarm
             .near(way.0, radius + STRIDE)
-            .into_iter()
-            .filter_map(|(star, body)| {
-                let charted = self.moves.get(&star)?;
-                let (at, speed) = charted.by(body.at, now);
-                let (when, far) = approach(way, (at, speed), ahead);
+            .filter_map(|(star, told)| {
+                let well = told.by(now);
+                let (when, far) = approach(way, (well.body.at, well.speed), ahead);
                 (far <= radius).then_some(Passer {
                     star,
-                    body: Body { at, ..body },
-                    speed,
-                    kind: charted.kind,
+                    well,
+                    kind: told.kind,
                     when,
                     far,
                 })
@@ -1864,17 +1869,10 @@ impl Chart {
             .collect()
     }
 
-    /// Every star with its body.
-    fn each(&self) -> impl Iterator<Item = (u32, Body, &Charted)> {
-        self.moves
-            .iter()
-            .filter_map(|(star, charted)| Some((*star, self.swarm.body(*star)?, charted)))
-    }
-
     /// What the stars add up to. It keeps in mind what it counted.
     fn count(&mut self) -> Gathering {
         for (star, charted) in &mut self.moves {
-            charted.counted = self.swarm.body(*star);
+            charted.counted = self.swarm.get(*star).map(|told| told.well.body);
         }
         self.gathering()
     }
@@ -1892,8 +1890,9 @@ impl Chart {
 
     fn gathering(&self) -> Gathering {
         let parts: Vec<(Body, Point)> = self
+            .swarm
             .each()
-            .map(|(_, body, charted)| (body, charted.speed))
+            .map(|(_, told)| (told.well.body, told.well.speed))
             .collect();
         gathered(&parts)
     }
@@ -1901,9 +1900,10 @@ impl Chart {
     /// The heaviest singularities among them.
     fn giants(&self) -> Vec<u32> {
         let mut giants: Vec<(u32, f64)> = self
+            .swarm
             .each()
-            .filter(|(_, _, charted)| charted.kind == Kind::Hole)
-            .map(|(star, body, _)| (star, body.mass))
+            .filter(|(_, told)| told.kind == Kind::Hole)
+            .map(|(star, told)| (star, told.well.body.mass))
             .collect();
         giants.sort_by(|(_, a), (_, b)| b.total_cmp(a));
         giants.truncate(GIANTS);
@@ -1928,7 +1928,7 @@ impl Chart {
             return None;
         }
         near.iter().find_map(|other| {
-            let (far, kind, body) = (other.far, other.kind, other.body);
+            let (far, kind, body) = (other.far, other.kind, other.well.body);
             // Only a singularity reaches further, and none is that light.
             let light = here.kind != Kind::Hole && body.mass < HEAVY;
             if light && far > TOUCH || taken(other.star, kind) {
@@ -1938,14 +1938,12 @@ impl Chart {
             let fatal = |kind: Kind, weight: f64, mass: f64| {
                 kind == Kind::Hole && far <= tears(weight, mass)
             };
-            let then = |body: Body, speed: Point| {
-                let well = Well::of(body, speed).later(other.when);
-                (well.body, speed)
-            };
-            let (one, two) = (then(here.body, here.speed), then(body, other.speed));
+            let then = |well: Well| (well.later(other.when).body, well.speed);
+            let one = then(Well::of(here.body, here.speed));
+            let two = then(other.well);
             let whirls = here.kind == Kind::Hole
                 && kind == Kind::Hole
-                && spirals((here.body, here.speed), (body, other.speed));
+                && spirals((here.body, here.speed), (body, other.well.speed));
             let meets = far <= HIT
                 || fatal(kind, body.mass, here.body.mass)
                 || fatal(here.kind, here.body.mass, body.mass)
@@ -2050,7 +2048,7 @@ impl Region {
         let (close, light): (Vec<&Passer>, Vec<&Passer>) = near
             .iter()
             .filter(|other| single(&other.star))
-            .partition(|other| other.body.mass > HEAVY || other.far <= VICINITY);
+            .partition(|other| other.well.body.mass > HEAVY || other.far <= VICINITY);
         let giants = self.giants.iter().copied().filter(single);
         let others: BTreeSet<u32> = close.iter().map(|other| other.star).chain(giants).collect();
         let mut wells: Vec<Well> = others
@@ -2074,10 +2072,9 @@ impl Region {
             self.hub.wake(here.body, here.speed)
         } else {
             // Out in the sky nobody pulls for the light ones further off.
-            let light = light
+            light
                 .into_iter()
-                .map(|other| Well::of(other.body, (0.0, 0.0)));
-            light.fold((0.0, 0.0), |sum, well| well.adds(sum, at))
+                .fold((0.0, 0.0), |sum, other| other.well.adds(sum, at))
         };
         let around = apart(at, self.wide, wells.iter().map(|well| well.body.mass).sum());
         let mut pulls = Pulls::along(at, here.speed, here.next, wells);
@@ -2106,9 +2103,10 @@ impl Region {
             .filter(|(_, inner)| within(inner, 1.0))
             .max_by(|(_, a), (_, b)| a.hub.body.mass.total_cmp(&b.hub.body.mass));
         let hardest = || {
-            let pull = |inner: &Inner| strength(inner.hub.well().field(at));
             open()
-                .max_by(|(_, a), (_, b)| pull(a).total_cmp(&pull(b)))
+                .map(|(cluster, inner)| (strength(inner.hub.well().field(at)), (cluster, inner)))
+                .max_by(|(a, _), (b, _)| a.total_cmp(b))
+                .map(|(_, held)| held)
                 .filter(|(_, inner)| within(inner, REACH))
         };
         inside.or_else(hardest).map(|(cluster, _)| *cluster)
@@ -2142,8 +2140,8 @@ impl Region {
             .filter_map(|other| {
                 let neighbour = Neighbour {
                     handle: self.stars.get(&other.star)?.handle.clone()?,
-                    at: other.body.at,
-                    weight: other.body.mass,
+                    at: other.well.body.at,
+                    weight: other.well.body.mass,
                 };
                 Some((other.star, neighbour))
             })
@@ -2176,7 +2174,8 @@ impl Region {
             .into_iter()
             .filter_map(|other| Some((other, self.stars.get(&other.star)?.handle.clone()?)))
             .enumerate()
-            .map(|(nth, (Passer { body, kind, .. }, handle))| {
+            .map(|(nth, (Passer { well, kind, .. }, handle))| {
+                let body = well.body;
                 let force = force(span(at, body.at) / might);
                 // Nearest first: the first few take the heat as well.
                 let heat = if nth < TOUCHED { force } else { 0.0 };
@@ -2398,8 +2397,8 @@ impl Making {
         };
         let mut crowd: Vec<(u32, (Body, Point))> = near
             .iter()
-            .filter(|other| span(other.body.at, here.body.at) <= within)
-            .map(|other| (other.star, (other.body, other.speed)))
+            .filter(|other| span(other.well.body.at, here.body.at) <= within)
+            .map(|other| (other.star, (other.well.body, other.well.speed)))
             .collect();
         crowd.push((here.star, (here.body, here.speed)));
         if crowd.len() < QUORUM {

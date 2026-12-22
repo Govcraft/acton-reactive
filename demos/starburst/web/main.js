@@ -12,7 +12,7 @@ const CARE = [
   { how: "one for all", says: "The whole cluster collapses, and every star in it forms again." },
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
-const MOST = 6000;
+const MOST = 12000;
 // How long the flash of a supernova takes, how long its gas glows, and
 // how long that keeps going the way its star went.
 const FLASH_MS = 2600;
@@ -26,8 +26,8 @@ const FEAST_MS = 650;
 const FEAST = 7;
 const DISC = 0.8;
 // Supernovae that can be drawn at once, after the stars. A busy sky has
-// some 700 clouds of gas at a time.
-const NOVAE = 1024;
+// more than a thousand clouds of gas at a time.
+const NOVAE = 2048;
 const POINTS = MOST + NOVAE;
 // What a star has become, as the actors number it.
 const [DWARF, NEUTRON, HOLE, GIANT] = [1, 2, 3, 4];
@@ -1045,7 +1045,7 @@ async function open() {
 
   fit();
   // As many as this window has room for, until someone chooses.
-  crowd.value = (canvas.clientWidth * canvas.clientHeight) / 190;
+  crowd.value = (canvas.clientWidth * canvas.clientHeight) / 95;
   show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
