@@ -60,8 +60,19 @@ p {
   margin: 0;
 }
 
+/* They lie on top of each other, so that the names above stay in place. */
+main {
+  grid-template-areas: "names" "text" "trouble";
+}
+
+section {
+  grid-area: text;
+  align-content: start;
+}
+
 section[hidden] {
-  display: none;
+  display: grid;
+  visibility: hidden;
 }
 
 /* The three names are the heading, and the switch. */
@@ -113,6 +124,10 @@ button:hover {
 
 .says {
   min-height: 4.35em;
+}
+
+#trouble {
+  grid-area: trouble;
 }
 
 #trouble:empty {

@@ -64,6 +64,12 @@ void main() {
   edge = of.x;
   high = of.y;
   also = vec3(soften(look.x), look.z, of.z);
+  // Only what falls apart needs the room around it.
+  if (edge < 0.0 && state.y <= 0.0) {
+    float over = min(${OVER}, (also.x * 1.6 + grain + 1.0) / high);
+    inside *= (1.0 + over) / ${1 + OVER};
+    edge = -over;
+  }
   dye = dyes[int(look.y)];
   gl_Position = seen(place.zw + inside * size, look.x);
 }`, `${COMMON}
@@ -174,5 +180,5 @@ export const paint = (scope, { cells, strands }) => {
   });
   const behind = cells.flatMap(({ x, y, size, depth, dye }, n) => (depth > BEHIND ? [{ x, y, long: size * 1.1, n, radius: size * 0.3, depth, dye }] : []));
   const near = strands.flatMap(([a, b]) => (cells[a].depth > BEHIND ? [] : [...cells[a].hub, ...cells[b].hub, a, b, cells[a].depth, cells[b].seed]));
-  return { film: scope.film(cells.length), sharp: [scope.mesh(CELL, points, [4, 4, 3]), scope.squares(STRAND, near, [4, 4])], soft: [scope.spots(behind)] };
+  return { film: scope.film(cells.length), sharp: [scope.mesh(CELL, points, [4, 4, 3]), scope.squares(STRAND, near, [4, 4])], soft: [scope.spots(behind)], mist: 0.42 };
 };

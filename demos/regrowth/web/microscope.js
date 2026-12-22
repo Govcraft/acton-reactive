@@ -3,6 +3,7 @@
 // over a wider place. What a tissue looks like is up to its own layers.
 
 const ACROSS = 128;
+const GRAINS = 256;
 /** The most flashes at once. */
 export const FLASHES = 48;
 /** From this depth on a cell is only a soft spot. */
@@ -16,10 +17,12 @@ precision highp float;
 precision highp sampler2D;
 float hash(float n) { return fract(sin(n * 127.1) * 43758.5453); }
 float hash2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+uniform sampler2D grains;
+// Reading it is much faster than working it out for every pixel.
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
+  return textureLod(grains, (i + f + 0.5) / ${GRAINS}.0, 0.0).r;
 }
 `;
 
@@ -222,6 +225,11 @@ export const microscope = (canvas) => {
   const flashes = squares(FLASH, new Float32Array(FLASHES * 4), [4], true);
   const nothing = gl.createVertexArray();
 
+  const grains = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, grains);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, GRAINS, GRAINS, 0, gl.RED, gl.UNSIGNED_BYTE, Uint8Array.from({ length: GRAINS * GRAINS }, () => Math.random() * 256));
+  for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.LINEAR);
+
   // The picture, and smaller and smaller ones of it for the haze.
   let sheets = [];
   const resize = () => {
@@ -262,8 +270,9 @@ export const microscope = (canvas) => {
 
   const dyes = new Float32Array(DYES.flat());
 
-  /** Draws a tissue: its `sharp` layers, and those that are `soft`. */
-  const draw = ({ film, sharp, soft }, { time, focus, view, sparks }) => {
+  /** Draws a tissue: its `sharp` layers, and those that are `soft`. The more
+   * `mist`, the further its light spreads. */
+  const draw = ({ film, sharp, soft, mist }, { time, focus, view, sparks }) => {
     if (sheets[0]?.wide !== canvas.width || sheets[0]?.high !== canvas.height) resize();
     const [middle, half] = [view.slice(0, 2), view[2]];
     const shape = canvas.width > canvas.height ? [canvas.width / canvas.height, 1] : [1, canvas.height / canvas.width];
@@ -277,9 +286,12 @@ export const microscope = (canvas) => {
       gl.uniform1f(at("grain"), (2 * half) / Math.min(canvas.width, canvas.height));
       gl.uniform3fv(at("dyes"), dyes);
       gl.uniform1i(at("states"), 0);
+      gl.uniform1i(at("grains"), 2);
       gl.bindVertexArray(layer.array);
       layer.run(count);
     };
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, grains);
     gl.activeTexture(gl.TEXTURE0);
     film.load();
     onto(sheets[0]);
@@ -307,7 +319,7 @@ export const microscope = (canvas) => {
     for (let n = sheets.length - 1; n > 1; n -= 1) {
       onto(sheets[n - 1]);
       cover(widen, sheets[n], [0.5 / sheets[n].wide, 0.5 / sheets[n].high]);
-      gl.uniform1f(widen.at("much"), 0.58);
+      gl.uniform1f(widen.at("much"), mist);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     gl.disable(gl.BLEND);

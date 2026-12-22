@@ -13,6 +13,10 @@ const AREA = 1.6e6;
 const FINEST = 0.75;
 // The most pixels to draw. Light this soft gains nothing from more.
 const MOST = 2560 * 1440;
+// Frames further apart than this are late, in seconds. At worst it draws this
+// part of the pixels in each direction.
+const LATE = 0.0182;
+const COARSEST = 0.6;
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const figure = new Intl.NumberFormat("en");
@@ -221,7 +225,7 @@ const start = async () => {
     if (!cultures.has(name)) {
       // Nothing grows where there is something to read, or around it.
       const text = document.querySelector("main").getBoundingClientRect();
-      cultures.set(name, culture(name, scope, field, (x, y) => x * unit > text.right + 30 || y * unit < text.top - 30));
+      cultures.set(name, culture(name, scope, field, (x, y) => x * unit > text.right + 45 || y * unit < text.top - 45));
     }
     seen = cultures.get(name);
   };
@@ -229,8 +233,9 @@ const start = async () => {
   addEventListener("hashchange", look);
 
   let view = [0, 0, 1];
+  let detail = 1;
   const fit = () => {
-    const ratio = Math.min(devicePixelRatio, Math.sqrt(MOST / (innerWidth * innerHeight)));
+    const ratio = Math.min(devicePixelRatio, Math.sqrt(MOST / (innerWidth * innerHeight))) * detail;
     canvas.width = Math.round(innerWidth * ratio);
     canvas.height = Math.round(innerHeight * ratio);
     // All of the field stays in sight, however the window changes.
@@ -261,9 +266,23 @@ const start = async () => {
   canvas.addEventListener("pointerleave", () => (over = -1));
   for (const button of document.querySelectorAll("main button")) button.addEventListener("click", () => seen.somewhere());
 
+  // When frames come late, it draws fewer pixels until they don't.
+  let [frames, spent] = [0, 0];
+  const pace = (took) => {
+    if (took > 0.2) return;
+    [frames, spent] = [frames + 1, spent + took];
+    if (frames < 40) return;
+    if (spent / frames > LATE && detail > COARSEST) {
+      detail = Math.max(COARSEST, detail * 0.88);
+      fit();
+    }
+    [frames, spent] = [0, 0];
+  };
+
   let before = seconds();
   const frame = (at) => {
     const now = at / 1000;
+    pace(now - before);
     const passed = Math.min(0.1, Math.max(0, now - before));
     before = now;
     for (const it of cultures.values()) it.hear(now);

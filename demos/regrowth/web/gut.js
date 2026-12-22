@@ -161,5 +161,5 @@ export const shape = (wide, high, free) => {
 export const paint = (scope, { cells }) => {
   const near = cells.flatMap(({ foot, up, narrow, width, tall, depth, seed }, n) => (depth < BEHIND ? [...foot, ...up, narrow, width, tall, n, depth, seed] : []));
   const behind = cells.flatMap(({ x, y, width, tall, depth }, n) => (depth < BEHIND ? [] : [{ x, y, long: width * 0.8, n, radius: tall * 0.13, depth, dye: 2 }]));
-  return { film: scope.film(cells.length), sharp: [scope.squares(CELL, near, [4, 4, 2])], soft: [scope.spots(behind)] };
+  return { film: scope.film(cells.length), sharp: [scope.squares(CELL, near, [4, 4, 2])], soft: [scope.spots(behind)], mist: 0.42 };
 };
