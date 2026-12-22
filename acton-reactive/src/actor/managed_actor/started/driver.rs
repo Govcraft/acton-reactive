@@ -1,7 +1,7 @@
 //! The hosted scheduler tracks readiness. The portable executor accounts for each event,
 //! flushes pending work and carries the stop reason through a graceful drain.
 
-use crate::runtime::time::{sleep_until, Duration, Instant, Sleep};
+use crate::runtime::time::{sleep_until, Duration, Instant};
 #[cfg(feature = "catch-handler-panics")]
 use futures_util::FutureExt;
 use std::any::TypeId;
@@ -13,14 +13,15 @@ use std::task::Poll;
 
 use crate::runtime::sync::WaitForCancellationFutureOwned;
 use acton_executor::{Driver, Turn};
-use futures_util::stream::FuturesUnordered;
 use tracing::trace;
 
 use super::super::behavior::Handlers;
+use super::pending::Pending;
+use super::reads::Reads;
+use super::LoopExit;
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
-use super::{LoopExit, Pending};
 use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::Envelope;
@@ -28,14 +29,6 @@ use crate::message::{
     BrokerRequestEnvelope, ChildTerminated, RegisterSupervisedChild, RestartDue,
     SupervisedChildStarted, UnregisterSupervisedChild,
 };
-
-/// Only actors that have dispatched asynchronous reads need a work set
-/// and a flush alarm. Reuse both across batches.
-#[derive(Default)]
-struct Reads {
-    pending: FuturesUnordered<Pending>,
-    deadline: Option<Sleep>,
-}
 
 enum Interrupt {
     Cancelled,
@@ -133,8 +126,7 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
                     }
                 } else {
                     let reads = self.reads.get_or_insert_default();
-                    reads.pending.push(pending);
-                    if reads.pending.len() >= CONFIG.limits.concurrent_handlers_high_water_mark {
+                    if reads.push(pending) >= CONFIG.limits.concurrent_handlers_high_water_mark {
                         return Turn::Flush;
                     }
                     if reads.deadline.is_none() {
@@ -165,10 +157,11 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
 
     async fn flush(&mut self) {
         if let Some(reads) = &mut self.reads {
-            if !reads.pending.is_empty() {
-                self.actor
-                    .flush_read_only_handlers(&mut reads.pending)
-                    .await;
+            if !reads.is_empty() {
+                // Recovery has exclusive access only after all reads finish.
+                for failure in reads.drain(self.actor.id()).await {
+                    Box::pin(self.actor.handle_fallible_error(failure)).await;
+                }
             }
             reads.deadline = None;
         }
@@ -217,14 +210,15 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Mo
             .as_ref()
             .expect("started actor");
         let mut cancelled = Pin::new(&mut self.cancelled);
-        let mut deadline = self.reads.as_mut().and_then(|r| r.deadline.as_mut());
+        let reads = &mut self.reads;
         let mut receive = pin!(self.actor.inbox.recv());
         poll_fn(|cx| {
             if token.is_cancelled() {
                 return Poll::Ready(Err(Interrupt::Cancelled));
             }
-            if deadline
-                .as_deref_mut()
+            if reads
+                .as_mut()
+                .and_then(|r| r.deadline.as_mut())
                 .is_some_and(|due| Pin::new(due).poll(cx).is_ready())
             {
                 return Poll::Ready(Err(Interrupt::Flush));
@@ -232,10 +226,15 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Mo
             match receive.as_mut().poll(cx) {
                 Poll::Ready(Some(envelope)) => Poll::Ready(Ok(envelope)),
                 Poll::Ready(None) => Poll::Ready(Err(Interrupt::Closed)),
-                Poll::Pending => cancelled
-                    .as_mut()
-                    .poll(cx)
-                    .map(|()| Err(Interrupt::Cancelled)),
+                Poll::Pending => {
+                    if let Some(batch) = reads {
+                        batch.park();
+                    }
+                    cancelled
+                        .as_mut()
+                        .poll(cx)
+                        .map(|()| Err(Interrupt::Cancelled))
+                }
             }
         })
         .await

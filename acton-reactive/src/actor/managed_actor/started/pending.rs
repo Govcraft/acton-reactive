@@ -72,6 +72,17 @@ impl Completion {
 }
 
 impl Pending {
+    #[cfg(test)]
+    pub(super) fn read(message: TypeId, future: FutureBox) -> Self {
+        Self {
+            message,
+            work: Work::Infallible {
+                future,
+                _reply: None,
+            },
+        }
+    }
+
     /// Catch a panic during invocation separately from a panic during a poll.
     /// This also covers synchronous handlers, which never enter the read set.
     pub(super) fn start<Model: Default + Send + Debug + 'static, R: ActorRole>(
@@ -143,7 +154,7 @@ impl Pending {
 }
 
 // The user's future is already pinned and boxed. Storing Pending directly in
-// FuturesUnordered avoids a second boxed future for every read.
+// the read batch avoids a second boxed future for every read.
 impl Future for Pending {
     type Output = Completion;
 

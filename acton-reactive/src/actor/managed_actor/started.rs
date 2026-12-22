@@ -23,7 +23,6 @@ use std::time::Duration;
 
 use crate::runtime::task::TaskTracker;
 use futures_util::future::join_all;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
 use tracing::{error, instrument, trace, Instrument};
 
@@ -32,7 +31,7 @@ use crate::common::config::CONFIG;
 use crate::common::OutboundEnvelope;
 use crate::message::{CascadeTerminate, ChildTerminated, RemoveAllSubscriptions, SystemSignal};
 use crate::traits::ActorHandleInterface;
-use pending::{Failure, Pending};
+use pending::Failure;
 
 /// Type-state marker for a [`ManagedActor`] that is actively running and processing messages.
 ///
@@ -153,6 +152,7 @@ macro_rules! run_lifecycle_hook {
 
 mod driver;
 mod pending;
+mod reads;
 
 /// Implements methods specific to a `ManagedActor` in the `Started` state.
 impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started, Actor, R> {
@@ -218,29 +218,6 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
                 error = ?err,
                 "Unhandled error from message handler"
             );
-        }
-    }
-
-    /// Drains all in-flight read-only handler futures, then dispatches any errors
-    /// their fallible handlers returned.
-    ///
-    /// Read-only handler futures run concurrently and cannot access the actor mutably,
-    /// so a failing `try_act_on` handler cannot invoke its registered error handler
-    /// directly. Instead, each completed fallible future carries its error context
-    /// back here, where the actor loop has exclusive (`&mut`) access, and the errors
-    /// are routed through [`handle_fallible_error`](Self::handle_fallible_error)
-    /// exactly like the `try_mutate_on` path. All concurrent handlers are drained
-    /// before any error handler runs, preserving read-only handler concurrency.
-    async fn flush_read_only_handlers(&mut self, reads: &mut FuturesUnordered<Pending>) {
-        let mut deferred_errors = Vec::new();
-        while let Some(outcome) = reads.next().await {
-            if let Some(failure) = outcome.failure(self.id()) {
-                deferred_errors.push(failure);
-            }
-        }
-        for failure in deferred_errors {
-            // Only a failed read needs storage for asynchronous recovery.
-            Box::pin(self.handle_fallible_error(failure)).await;
         }
     }
 
