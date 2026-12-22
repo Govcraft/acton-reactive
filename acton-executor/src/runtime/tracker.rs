@@ -1,5 +1,7 @@
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 
 use event_listener::Event;
 
@@ -42,6 +44,24 @@ impl Drop for Completion {
             state.count -= 1;
             true
         });
+    }
+}
+
+/// A future whose group counts it until it is dropped.
+///
+/// An `async` block around the future would hold it twice, once as captured
+/// and once as awaited, for as long as the task lives.
+struct Tracked<F> {
+    // Dropped first, so a group is empty only when its futures are gone.
+    future: Pin<Box<F>>,
+    _completion: Completion,
+}
+
+impl<F: Future> Future for Tracked<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.future.as_mut().poll(cx)
     }
 }
 
@@ -103,10 +123,9 @@ impl TaskTracker {
         F::Output: Send + 'static,
     {
         // Capture the guard before submission so even an unpolled cancellation counts.
-        let completion = Completion(self.0.clone());
-        handle.spawn(async move {
-            let _completion = completion;
-            future.await
+        handle.spawn(Tracked {
+            future: Box::pin(future),
+            _completion: Completion(self.0.clone()),
         })
     }
 
