@@ -12,6 +12,10 @@ with `handle.broker()`. The `parent` field is gone because the runtime
 never set it. Ask the `ManagedActor` with `actor.parent()`. Store plain
 handles, since an `Arc<ActorHandle>` saves nothing.
 
+`ActorConfig::with_restart_limiter` accepts `impl Into<Arc<RestartLimiterConfig>>`
+and is no longer a `const fn`. Share one `Arc` between many children. For
+thousands of actors of one kind, declare a [`Behavior`](api.md#handlers).
+
 ## From 11.0.x
 
 Existing host-initiated device streams keep their APIs. Pin a minimum of

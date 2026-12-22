@@ -16,9 +16,9 @@ const MOST = 500000;
 // How many stars one worker looks after, and how the sky can be divided.
 const STARS_A_WORKER = 8500;
 // How many stars to start with at most for each core that is free, and for
-// each gigabyte the computer has. They fill about half of it.
+// each gigabyte the computer has. They fill about a third of it.
 const STARS_A_CORE = 25000;
-const STARS_A_GIGABYTE = 62500;
+const STARS_A_GIGABYTE = 125000;
 const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3], [4, 4]];
 // How many words the actors say one thing in.
 const WORDS = 7;

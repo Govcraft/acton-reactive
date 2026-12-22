@@ -25,6 +25,13 @@ The runtime never set `parent` on a handle, so code that read it always
 saw `None`. An `Arc<ActorHandle>` still works and no longer saves
 anything over a plain `ActorHandle`.
 
+`ActorConfig::with_restart_limiter` takes a `RestartLimiterConfig` or an
+`Arc` of one, so that many children can share it. Existing calls compile
+unchanged, except in a `const` context.
+
+To start thousands of actors of one kind, declare their handlers once in a
+[`Behavior`](/docs/advanced/performance#many-actors-of-one-kind).
+
 ### 11.0.x → 11.1.0
 
 Existing mailboxes, hosted actors and host-initiated `DeviceLink` streams

@@ -172,6 +172,20 @@ Return `Reply::ready()` for synchronous completion, or
 *before* the async block; the closure is `Fn`, so it cannot move captured
 values out.
 
+After 11.1, actors of one kind can share a table of handlers and hooks.
+Without it each actor builds its own, about a kilobyte for a dozen handlers.
+
+```rust
+let counting = Behavior::<Counter>::new(|actor| {   // runs once, on a stand-in
+    actor.mutate_on::<Increment>(|actor, _| { actor.model.count += 1; Reply::ready() });
+});
+let mut counter = app.new_actor::<Counter>();
+counter.follow(&counting);      // handlers of its own still win
+```
+
+A shared handler reaches what belongs to one actor through `actor.model` or
+`actor.handle()`, never through a captured value.
+
 **The ordering guarantee, precisely** (`actor/managed_actor/started/driver.rs`):
 
 - `mutate_on` dispatch is awaited inline in the message loop. The pending
@@ -458,8 +472,8 @@ Macros from `acton_macro`, all of `acton_ern`, `async_trait`,
 `ScheduledSendOutcome`, `Cadence`, `Interval`, `ZeroInterval`, `FireAt`, `Clock`,
 `SystemClock`, `ManualClock`, `Timer`.
 
-**Actors and supervision:** `ActorConfig`, `ManagedActor`, `Idle`, `Started`,
-`SupervisedChild`, `SupervisionState`, `SupervisionStatus`,
+**Actors and supervision:** `ActorConfig`, `ManagedActor`, `Behavior`, `Idle`,
+`Started`, `SupervisedChild`, `SupervisionState`, `SupervisionStatus`,
 `SupervisionStrategy`, `SupervisionDecision`, `SupervisionError`,
 `SupervisionEscalated`, `RestartPolicy`, `RestartLimiter`,
 `RestartLimiterConfig`, `RestartStats`, `RestartGeneration`,
