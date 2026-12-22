@@ -35,6 +35,8 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | Case | Unit and end of measurement |
 | --- | --- |
 | `roots` | One live counter with two individually registered handlers |
+| `wide` | One live counter with 16 handlers, verified through an early and the final registration |
+| `hooked` | The same 16 handlers and four lifecycle hooks |
 | `shared` | One live counter sharing the same two handlers through a `Behavior` |
 | `supervised` | One live child following the shared behavior, with its observer dropped |
 | `watched` | The same child with a retained `SupervisedChild` observer |

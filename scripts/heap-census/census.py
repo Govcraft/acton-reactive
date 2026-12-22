@@ -13,6 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 COUNTS = {
     "roots": 1024,
+    "wide": 1024,
+    "hooked": 1024,
     "shared": 1024,
     "supervised": 1024,
     "watched": 1024,

@@ -12,6 +12,8 @@ use std::time::Duration;
 
 pub const CASES: &[&str] = &[
     "roots",
+    "wide",
+    "hooked",
     "shared",
     "supervised",
     "watched",
@@ -57,6 +59,24 @@ fn configure(actor: &mut ManagedActor<Idle, Counter>) {
         let value = std::mem::take(&mut state.model.0);
         Reply::pending(async move { reply.send(value).await })
     });
+}
+
+// Exercise the indexed dispatch path with sixteen distinct message types.
+// The final registration must still work alongside the original request.
+fn configure_wide(actor: &mut ManagedActor<Idle, Counter>, hooks: bool) {
+    macro_rules! register {
+        ($($n:literal),*) => {$(
+            actor.mutate_on_sync::<[u8; $n]>(|state, _| state.model.0 += $n);
+        )*};
+    }
+    register!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
+    if hooks {
+        actor
+            .before_start(|_| async {})
+            .after_start(|_| async {})
+            .before_stop(|_| async {})
+            .after_stop(|_| async {});
+    }
 }
 
 async fn counter(app: &mut ActorRuntime) -> ActorHandle {
@@ -119,7 +139,8 @@ async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
         None
     };
     let profile = run.begin();
-    let behavior = (run.name != "roots").then(|| Behavior::new(configure));
+    let wide = matches!(run.name.as_str(), "wide" | "hooked");
+    let behavior = (supervised || run.name == "shared").then(|| Behavior::new(configure));
     for i in 0..run.count {
         let handle = if let Some(supervisor) = &parent {
             let config =
@@ -144,9 +165,15 @@ async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
             } else {
                 configure(&mut actor);
             }
+            if wide {
+                configure_wide(&mut actor, run.name == "hooked");
+            }
             actor.start().await
         };
-        verify(&handle, 0).await;
+        if wide {
+            handle.send([0_u8; 14]).await;
+        }
+        verify(&handle, if wide { 14 } else { 0 }).await;
         counters.push(handle);
     }
     // A final turn lets the most recently started task return to its receive loop.
@@ -261,7 +288,9 @@ async fn channel(run: &Experiment, runtime: &Runtime) -> Sample {
 
 pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime) -> Sample {
     match run.name.as_str() {
-        "roots" | "shared" | "supervised" | "watched" => population(run, app).await,
+        "roots" | "wide" | "hooked" | "shared" | "supervised" | "watched" => {
+            population(run, app).await
+        }
         "broadcast" => broadcast(run, app).await,
         "ask_bytes" => ask_bytes(run, app).await,
         "channel" => channel(run, runtime).await,
