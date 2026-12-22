@@ -27,7 +27,7 @@
 //! trying again ([`BackoffDelay`]).
 
 use crate::runtime::time::{Duration, Instant};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
@@ -429,7 +429,7 @@ pub struct PendingSlot {
 /// against.
 #[derive(Debug, Clone)]
 pub struct StartTicket {
-    /// Which slot this start belongs to. Stable: slots are append-only.
+    /// Which slot this start belongs to. Stable: no index is used twice.
     pub index: ChildIndex,
 
     /// The child's identifier, carried so the report can be matched to the slot
@@ -564,15 +564,6 @@ impl ChildSlot {
             || self.state.is_awaiting_group_restart()
     }
 
-    /// Why this child is not running, when the supervisor knows a reason.
-    ///
-    /// Set when a start or restart fails, so that a caller waiting on the
-    /// status channel learns what went wrong instead of only that the child
-    /// will not be coming.
-    pub const fn failure(&self) -> Option<&SupervisionError> {
-        self.failure.as_ref()
-    }
-
     /// Records why this child is not running, without publishing it.
     pub fn set_failure(&mut self, failure: SupervisionError) {
         self.failure = Some(failure);
@@ -685,12 +676,16 @@ impl ChildSlot {
 pub struct SupervisionRegistry {
     /// Start order. [`SupervisionStrategy::RestForOne`] indexes into this.
     ///
-    /// Append-only. Removing a child marks its slot [`SlotState::Retired`]
-    /// rather than deleting it, because deleting would shift every later child's
-    /// index and silently change which children a `RestForOne` restart covers.
+    /// A map and not a list, because an index is never given out twice.
+    /// Retiring a child removes its slot, so a supervisor whose children come
+    /// and go holds only those it has, while every other child keeps its index
+    /// and with it which children a `RestForOne` restart covers.
     ///
     /// [`SupervisionStrategy::RestForOne`]: super::SupervisionStrategy::RestForOne
-    slots: Vec<ChildSlot>,
+    slots: BTreeMap<ChildIndex, ChildSlot>,
+
+    /// The index the next child gets.
+    next: usize,
 
     /// Lookup from identifier to position, for children under active
     /// supervision. Retired children are removed from here, which is what frees
@@ -713,6 +708,14 @@ pub struct SupervisionRegistry {
 }
 
 impl SupervisionRegistry {
+    /// The index for a new child. None is ever used again, so a timer or a
+    /// notice that outlives its child cannot be taken for another one's.
+    const fn next_index(&mut self) -> ChildIndex {
+        let index = ChildIndex::new(self.next);
+        self.next += 1;
+        index
+    }
+
     /// Places a child under supervision, returning its position in start order.
     ///
     /// The child is recorded as [`SlotState::Running`] and its status published,
@@ -728,7 +731,7 @@ impl SupervisionRegistry {
             return Err(SupervisionError::DuplicateChild { child: new.ern });
         }
 
-        let index = ChildIndex::new(self.slots.len());
+        let index = self.next_index();
         let slot = ChildSlot {
             ern: new.ern.clone(),
             index,
@@ -745,7 +748,7 @@ impl SupervisionRegistry {
         };
 
         slot.publish();
-        self.slots.push(slot);
+        self.slots.insert(index, slot);
         self.by_ern.insert(new.ern, index);
 
         Ok(index)
@@ -767,7 +770,7 @@ impl SupervisionRegistry {
             return Err(SupervisionError::DuplicateChild { child: new.ern });
         }
 
-        let index = ChildIndex::new(self.slots.len());
+        let index = self.next_index();
         let slot = ChildSlot {
             ern: new.ern.clone(),
             index,
@@ -784,7 +787,7 @@ impl SupervisionRegistry {
         };
 
         slot.publish();
-        self.slots.push(slot);
+        self.slots.insert(index, slot);
         self.by_ern.insert(new.ern, index);
         self.pending_starts.push_back(index);
 
@@ -820,7 +823,7 @@ impl SupervisionRegistry {
     /// the same thing twice.
     pub fn begin_start(&mut self) -> Option<StartTicket> {
         while let Some(index) = self.pending_starts.pop_front() {
-            let Some(slot) = self.slots.get_mut(index.get()) else {
+            let Some(slot) = self.slots.get_mut(&index) else {
                 continue;
             };
             let launched = match slot.state() {
@@ -880,7 +883,7 @@ impl SupervisionRegistry {
         handle: ActorHandle,
         now: Instant,
     ) -> StartRecorded {
-        let Some(slot) = self.slots.get_mut(index.get()) else {
+        let Some(slot) = self.slots.get_mut(&index) else {
             return StartRecorded::Refused;
         };
         let restarted = match slot.state() {
@@ -922,7 +925,7 @@ impl SupervisionRegistry {
         ern: &Ern,
         generation: RestartGeneration,
     ) -> bool {
-        let Some(slot) = self.slots.get_mut(index.get()) else {
+        let Some(slot) = self.slots.get_mut(&index) else {
             return false;
         };
         if !slot.is_awaiting_backoff() || &slot.ern != ern || slot.generation() != generation {
@@ -956,7 +959,7 @@ impl SupervisionRegistry {
             matches!(state, SlotState::Down | SlotState::Escalated),
             "mark_terminal records why a child stopped, not that it was released"
         );
-        let Some(slot) = self.slots.get_mut(index.get()) else {
+        let Some(slot) = self.slots.get_mut(&index) else {
             return;
         };
         slot.set_handle(None);
@@ -969,8 +972,7 @@ impl SupervisionRegistry {
 
     /// Retires a child the supervisor will not be bringing up, recording why.
     ///
-    /// The slot keeps its position but leaves active supervision, which frees
-    /// the identifier for another attempt. The reason rides out on the status
+    /// The slot is dropped, which frees the identifier for another attempt. The reason rides out on the status
     /// channel so that a caller waiting for the child to come up learns what
     /// happened rather than waiting for a start that will never be retried.
     ///
@@ -981,7 +983,7 @@ impl SupervisionRegistry {
     pub fn fail_start(&mut self, index: ChildIndex, failure: &SupervisionError) {
         let Some(ern) = self
             .slots
-            .get(index.get())
+            .get(&index)
             .filter(|slot| slot.is_owed_an_incarnation())
             .map(|slot| slot.ern.clone())
         else {
@@ -989,7 +991,7 @@ impl SupervisionRegistry {
         };
         self.by_ern.remove(&ern);
 
-        let Some(slot) = self.slots.get_mut(index.get()) else {
+        let Some(mut slot) = self.slots.remove(&index) else {
             return;
         };
         slot.set_handle(None);
@@ -1025,7 +1027,7 @@ impl SupervisionRegistry {
 
         let unfinished: Vec<ChildIndex> = self
             .slots
-            .iter()
+            .values()
             .filter(|slot| slot.is_owed_an_incarnation())
             .map(ChildSlot::index)
             .collect();
@@ -1061,7 +1063,7 @@ impl SupervisionRegistry {
             .copied()
             .ok_or_else(|| SupervisionError::UnknownChild { child: ern.clone() })?;
 
-        let Some(slot) = self.slots.get_mut(index.get()) else {
+        let Some(slot) = self.slots.get_mut(&index) else {
             return Err(SupervisionError::UnknownChild { child: ern.clone() });
         };
 
@@ -1075,10 +1077,10 @@ impl SupervisionRegistry {
     /// Removes a child from supervision.
     ///
     /// Returns the handle the supervisor was holding, so the caller can stop the
-    /// child; `None` when the child was already down. The slot is marked
-    /// [`SlotState::Retired`] rather than removed, keeping every other child's
-    /// index intact, and the identifier is released so it can be supervised
-    /// again.
+    /// child; `None` when the child was already down. The slot is published as
+    /// [`SlotState::Retired`] and then dropped with the blueprint it held, and
+    /// the identifier is released so it can be supervised again. Every other
+    /// child keeps its index.
     ///
     /// # Errors
     ///
@@ -1089,7 +1091,7 @@ impl SupervisionRegistry {
             .remove(ern)
             .ok_or_else(|| SupervisionError::UnknownChild { child: ern.clone() })?;
 
-        let Some(slot) = self.slots.get_mut(index.get()) else {
+        let Some(mut slot) = self.slots.remove(&index) else {
             return Err(SupervisionError::UnknownChild { child: ern.clone() });
         };
 
@@ -1112,12 +1114,12 @@ impl SupervisionRegistry {
     /// name a slot that no longer exists. A panic there would take down the
     /// supervisor and every child under it.
     pub fn slot(&self, index: ChildIndex) -> Option<&ChildSlot> {
-        self.slots.get(index.get())
+        self.slots.get(&index)
     }
 
     /// The slot at `index` for modification, or `None` if there is none.
     pub fn slot_mut(&mut self, index: ChildIndex) -> Option<&mut ChildSlot> {
-        self.slots.get_mut(index.get())
+        self.slots.get_mut(&index)
     }
 
     /// The slot for a supervised child, or `None` if it is not supervised.
@@ -1132,16 +1134,10 @@ impl SupervisionRegistry {
 
     /// The read-only views the restart planner works from.
     ///
-    /// Retired slots are omitted: they exist only to hold their position, and a
-    /// restart must never resurrect one. Positions are carried on each view
-    /// rather than implied, so omitting slots does not disturb the ordering the
-    /// planner relies on.
+    /// Positions are carried on each view rather than implied, so the gaps that
+    /// retired children leave do not disturb the ordering the planner relies on.
     pub fn views(&self) -> Vec<SlotView> {
-        self.slots
-            .iter()
-            .filter(|slot| slot.state != SlotState::Retired)
-            .map(ChildSlot::view)
-            .collect()
+        self.slots.values().map(ChildSlot::view).collect()
     }
 
     /// Everything the planner needs about the child that just terminated.
@@ -1176,12 +1172,11 @@ impl SupervisionRegistry {
 
     /// Handles for every child still believed to be running.
     ///
-    /// Feeds cascading shutdown. Retired children are excluded; the caller
+    /// Feeds cascading shutdown. Retired children are not among them; the caller
     /// already took their handles when retiring them.
     pub fn live_handles(&self) -> Vec<ActorHandle> {
         self.slots
-            .iter()
-            .filter(|slot| slot.state != SlotState::Retired)
+            .values()
             .filter_map(|slot| slot.handle.clone())
             .collect()
     }
@@ -1193,20 +1188,19 @@ impl SupervisionRegistry {
     /// `supervise_deferred` from one adopted through the legacy `supervise()`
     /// path, and it is the same test the restart decision itself turns on.
     ///
-    /// Retired children are excluded: a released child may still be running,
+    /// Retired children are not among them: a released child may still be running,
     /// and is not the supervisor's to speak for any more.
     pub fn engine_managed_children(&self) -> Vec<Ern> {
         self.slots
-            .iter()
-            .filter(|slot| slot.state != SlotState::Retired && slot.is_restartable())
+            .values()
+            .filter(|slot| slot.is_restartable())
             .map(|slot| slot.ern.clone())
             .collect()
     }
 
     /// Whether this supervisor has no children under active supervision.
     ///
-    /// Retired slots do not count, so a supervisor that has retired all of its
-    /// children reads as empty even though their positions are still held.
+    /// A supervisor that has retired all of its children reads as empty.
     pub fn is_empty(&self) -> bool {
         self.by_ern.is_empty()
     }
@@ -1754,11 +1748,7 @@ mod tests {
         assert_eq!(published.failure(), Some(&failure));
         assert!(published.handle().is_none());
 
-        assert_eq!(
-            registry.slot(index).and_then(ChildSlot::failure),
-            Some(&failure),
-            "the slot keeps the reason it retired"
-        );
+        assert!(registry.slot(index).is_none(), "nothing of it is kept");
         assert_eq!(registry.index_of(&id), None, "the name is free again");
         assert_eq!(registry.len(), 0);
     }
@@ -1945,9 +1935,9 @@ mod tests {
 
     #[test]
     fn retiring_leaves_later_children_at_their_original_positions() {
-        // The reason retire marks rather than removes: RestForOne restarts "this
-        // child and everything after it", so a shifted index would silently
-        // change which children a restart covers.
+        // The reason an index is not a position in a list: RestForOne restarts
+        // "this child and everything after it", so a shifted index would
+        // silently change which children a restart covers.
         let (mut registry, erns) = registry_with(4);
 
         registry.retire(&erns[1]).expect("the child is supervised");
@@ -1965,11 +1955,29 @@ mod tests {
 
         assert_eq!(registry.index_of(&erns[0]), None);
         assert_eq!(registry.len(), 1);
-        assert_eq!(
-            registry.slot(ChildIndex::new(0)).map(ChildSlot::state),
-            Some(SlotState::Retired),
-            "the slot is still there, holding its position"
-        );
+        assert!(registry.slot(ChildIndex::new(0)).is_none());
+    }
+
+    #[test]
+    fn a_supervisor_keeps_nothing_of_the_children_it_retired() {
+        // A supervisor whose children come and go would otherwise grow for as
+        // long as it runs, by a slot, a status and a blueprint for each.
+        let mut registry = SupervisionRegistry::default();
+        let mut last = None;
+        for _ in 0..100 {
+            let id = ern("child");
+            let (slot, status) = new_slot(&id, true);
+            let blueprint = Arc::downgrade(slot.spawner.as_ref().expect("it has a blueprint"));
+            let index = registry.register(slot).expect("the name is free");
+            assert!(last < Some(index), "no index is given out twice");
+            last = Some(index);
+
+            registry.retire(&id).expect("the child is supervised");
+
+            assert_eq!(status.borrow().state(), SupervisionState::Retired);
+            assert!(blueprint.upgrade().is_none(), "its blueprint is dropped");
+            assert!(registry.slots.is_empty());
+        }
     }
 
     #[test]
@@ -2091,7 +2099,7 @@ mod tests {
     }
 
     #[test]
-    fn views_omit_retired_slots_but_keep_everyone_elses_position() {
+    fn views_omit_retired_children_but_keep_everyone_elses_position() {
         let (mut registry, erns) = registry_with(4);
         registry.retire(&erns[1]).expect("the child is supervised");
 
@@ -2228,20 +2236,27 @@ mod tests {
                 then_restart: false,
             });
 
+        let waiting: Vec<_> = registry
+            .slots
+            .values()
+            .map(|slot| slot.status.subscribe())
+            .collect();
+
         let abandoned = registry.cancel_unfinished_starts(&ern("supervisor"));
 
         assert_eq!(
             abandoned, 2,
             "both halves of the group publish as Restarting, so both have a caller waiting"
         );
-        for index in 0..2 {
-            assert_eq!(
-                registry
-                    .slot(ChildIndex::new(index))
-                    .expect("the slot exists")
-                    .state(),
-                SlotState::Retired,
-                "the caller waiting on slot {index} is told the supervisor stopped"
+        for (index, status) in waiting.iter().enumerate() {
+            let published = status.borrow().clone();
+            assert_eq!(published.state(), SupervisionState::Retired);
+            assert!(
+                matches!(
+                    published.failure(),
+                    Some(SupervisionError::SupervisorStopped { .. })
+                ),
+                "the caller waiting on child {index} is told the supervisor stopped"
             );
         }
     }
