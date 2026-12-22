@@ -712,11 +712,13 @@ struct Move {
     cluster: Option<u32>,
 }
 
-/// A star has moved, and is no longer supervised here.
+/// A star is moving, and is no longer supervised here. Says which actor
+/// that was, because the star may be back as another one by the time this
+/// arrives.
 #[acton_message]
-#[derive(Copy)]
 struct Left {
     star: u32,
+    actor: Ern,
     cluster: Option<u32>,
 }
 
@@ -793,11 +795,14 @@ struct Absorb {
 }
 
 /// A star is no more, and nothing is to be started in its place. Goes
-/// outwards to the sky, which hands out the numbers of stars.
+/// outwards to the sky, which hands out the numbers of stars. Says which
+/// cluster the star was in, because its number may have gone to another
+/// star by the time this arrives.
 #[acton_message]
 #[derive(Copy)]
 struct Gone {
     star: u32,
+    cluster: Option<u32>,
 }
 
 /// A star stopped and leaves its region what it still held.
@@ -1440,8 +1445,23 @@ fn roam(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             // It cannot be released when its region is starting it again
             // anyway, or is gone.
             if region.release(&me.id()).await.is_ok() {
-                carry(&to, enrol, matter, &mut lost).await;
-                tell(&region, Left { star, cluster }).await;
+                let left = Left {
+                    star,
+                    actor: me.id(),
+                    cluster,
+                };
+                // The sky is to hear of it from this star first, and from
+                // the cluster it goes to or comes from after that.
+                if cluster.is_some() {
+                    tell(&region, left).await;
+                    carry(&to, enrol, matter, &mut lost).await;
+                    if lost.mass() > 0.0 {
+                        tell(&region, Gone { star, cluster }).await;
+                    }
+                } else {
+                    carry(&to, enrol, matter, &mut lost).await;
+                    tell(&region, left).await;
+                }
             } else {
                 lost = matter;
             }
@@ -1478,7 +1498,11 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             if let Some(region) = region {
                 // Nobody is to start another star in its place.
                 if region.release(&me.id()).await.is_ok() {
-                    tell(&region, Gone { star }).await;
+                    let gone = Gone {
+                        star,
+                        cluster: None,
+                    };
+                    tell(&region, gone).await;
                 }
             }
             tell(&me, SystemSignal::Terminate).await;
@@ -1948,7 +1972,7 @@ struct Region {
     homes: BTreeMap<u32, u32>,
     founded: u32,
     // The numbers no star has, and how often each has been given out.
-    spare: Vec<u32>,
+    spare: BTreeSet<u32>,
     lives: BTreeMap<u32, u32>,
     // What its stars add up to, the singularities among them, and what
     // is outside.
@@ -2149,11 +2173,17 @@ impl Region {
         if !known {
             return None;
         }
-        if let Some(around) = &self.around {
-            return Some((around.clone(), Gone { star }));
+        let free = self.free(star);
+        if free.is_none() {
+            self.spare.insert(star);
         }
-        self.spare.push(star);
-        None
+        free
+    }
+
+    /// What tells the region around a cluster that a number is free.
+    fn free(&self, star: u32) -> Option<(ActorHandle, Gone)> {
+        let cluster = Some(self.id);
+        Some((self.around.clone()?, Gone { star, cluster }))
     }
 
     /// The matter its stars hold.
@@ -2398,11 +2428,19 @@ impl Making {
         let count = self.watch.clone();
         region.mutate_on::<Left>(move |actor, ctx| {
             count.count();
-            let Left { star, cluster } = *ctx.message();
+            let Left {
+                star,
+                actor: who,
+                cluster,
+            } = ctx.message().clone();
             let model = &mut actor.model;
+            let one = model.stars.get(&star).and_then(|it| it.handle.as_ref());
+            if one.is_none_or(|one| one.id() != who) {
+                return Reply::ready();
+            }
             model.chart.forget(star);
-            // Unless it never got there and is forgotten already.
-            if let (Some(_), Some(cluster)) = (model.stars.remove(&star), cluster) {
+            model.stars.remove(&star);
+            if let Some(cluster) = cluster {
                 model.homes.insert(star, cluster);
             }
             Reply::ready()
@@ -2410,7 +2448,12 @@ impl Making {
         let count = self.watch.clone();
         region.mutate_on::<Gone>(move |actor, ctx| {
             count.count();
-            let outwards = actor.model.strike(ctx.message().star);
+            let Gone { star, cluster } = *ctx.message();
+            let model = &mut actor.model;
+            if cluster.is_some() && model.homes.get(&star) != cluster.as_ref() {
+                return Reply::ready();
+            }
+            let outwards = model.strike(star);
             Reply::pending(async move { outward(outwards).await })
         });
         let count = self.watch.clone();
@@ -2550,6 +2593,7 @@ impl Making {
         region.mutate_on::<Enrol>(move |actor, ctx| {
             making.watch.count();
             let enrol = *ctx.message();
+            actor.model.spare.remove(&enrol.star);
             if let Some(cluster) = actor.model.homes.remove(&enrol.star) {
                 making.watch.report(Sighting::Thrown {
                     star: enrol.star,
@@ -2608,7 +2652,7 @@ impl Making {
         let Grant { star, life } = grant;
         let model = &mut actor.model;
         if model.gone || model.closing || model.gas.mass() < SEED {
-            return Some((model.around.clone()?, Gone { star }));
+            return model.free(star);
         }
         let rank = model.dice.roll();
         let matter = model.gas.take(model.laws.appetite(rank));
@@ -2660,7 +2704,10 @@ impl Making {
             watch: self.watch.clone(),
         };
         let open = !model.gone;
-        let name = format!("star-{star}");
+        // A star that comes back is another actor, and needs a name that no
+        // actor here ever had. The end of the one it was before may still
+        // be on its way, and would be taken for its own.
+        let name = format!("star-{star}-{}", model.taken);
         let supervised = ActorConfig::for_supervised_child(name, me, Some(self.broker.clone()))
             .ok()
             .filter(|_| open)
@@ -2670,10 +2717,7 @@ impl Making {
         if supervised.is_none() {
             model.gas += bulk.matter;
             self.watch.report(Sighting::Faded(star));
-            return model.strike(star).or_else(|| {
-                let around = model.around.clone()?;
-                Some((around, Gone { star }))
-            });
+            return model.strike(star).or_else(|| model.free(star));
         }
         let member = Member {
             at: bulk.at,
@@ -3005,7 +3049,7 @@ impl Making {
 impl Region {
     /// A number for a new star, with how many stars had it before.
     fn number(&mut self) -> Option<Grant> {
-        let star = self.spare.pop()?;
+        let star = self.spare.pop_first()?;
         let life = self.lives.entry(star).or_default();
         *life = life.saturating_add(1);
         Some(Grant { star, life: *life })

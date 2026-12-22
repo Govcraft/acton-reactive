@@ -349,6 +349,10 @@ function blank() {
     alive: new Uint8Array(MOST),
     // Whether it has been drawn where it is now.
     placed: new Uint8Array(MOST),
+    // Which star has the number now, counted up with each new one, and
+    // which one had the number of the star that this one became part of.
+    birth: new Uint32Array(MOST),
+    bond: new Uint32Array(MOST),
     formed: new Uint8Array(MOST),
     life: new Uint32Array(MOST),
     kind: new Uint8Array(MOST),
@@ -590,6 +594,8 @@ async function open() {
         if (!s.alive[who]) {
           // It starts dark where it is.
           s.alive[who] = 1;
+          s.birth[who] += 1;
+          s.into[who] = -1;
           s.placed[who] = 0;
           s.drawn.light[who] = 0;
           s.drawn.swell[who] = 0;
@@ -619,6 +625,7 @@ async function open() {
       } else if (kind === 14) {
         s.alive[who] = 0;
         s.into[who] = b;
+        s.bond[who] = s.birth[b];
         s.fadedAt[who] = now;
         s.cluster[who] = -1;
         s.met += 1;
@@ -830,8 +837,9 @@ async function open() {
           places[py] = y;
           s.placed[star] = 1;
         }
-      } else if (s.into[star] >= 0) {
-        // It falls into the star it becomes part of.
+      } else if (s.into[star] >= 0 && s.birth[s.into[star]] === s.bond[star]) {
+        // It falls into the star it becomes part of, unless that is gone too
+        // and another star far away has its number.
         places[px] += (places[s.into[star] * 2] - places[px]) * glide * 2;
         places[py] += (places[s.into[star] * 2 + 1] - places[py]) * glide * 2;
       }
