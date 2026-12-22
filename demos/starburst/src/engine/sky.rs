@@ -156,6 +156,7 @@ pub async fn tend(
             Order::Deliver(Letter::News(news)) => tell(&sky, news).await,
             Order::Deliver(Letter::Star(star)) => tell(&sky, star).await,
             Order::Deliver(Letter::Blast(blast)) => tell(&sky, Aftershock(blast)).await,
+            Order::Deliver(Letter::Fall(fall)) => tell(&sky, fall).await,
             Order::Divide(borders) => tell(&sky, Divide(borders)).await,
             Order::Heat(stars, heat) => tell(&sky, Pour { stars, heat }).await,
             Order::Decree(laws) => {

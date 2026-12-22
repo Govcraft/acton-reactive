@@ -8,16 +8,17 @@
 use super::abroad::{crowd, News, CROWD};
 use super::fabric::{between, seconds, Fabric, Site, View};
 use super::messages::{
-    Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Divide, Enrol, Fallback,
-    Find, FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger, Left, Lights,
-    Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome, Where, Wind,
+    Absorb, Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Divide, Enrol,
+    Fallback, Find, FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger,
+    Left, Lights, Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome,
+    Where, Wind,
 };
 use super::star::{newborn, Place};
 use super::watch::{Sighting, Watch};
 use super::{carry, recover, tell, Work};
 use crate::dice::Dice;
 use crate::flight::Feeler;
-use crate::marks::{crossings, meets, reach, swerves, Mark, Masses, Meeting};
+use crate::marks::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Meeting};
 use crate::matter::Matter;
 use crate::patch::{off, Patch};
 use crate::space::{
@@ -202,10 +203,12 @@ impl Member {
         (self.handle, self.mass) = (None, 0.0);
     }
 
-    /// Whether it is still free to go elsewhere, or on its way already.
+    /// Whether it is still free to go elsewhere, and neither on its way
+    /// already nor about to meet another star.
     fn stays(&self, now: Instant) -> bool {
         let leaving = |since: Instant| now.saturating_duration_since(since) < PATIENT;
-        self.handle.is_some() && !self.sent.is_some_and(leaving)
+        let fated = self.fated.is_some_and(|until| until > now);
+        self.handle.is_some() && !fated && !self.sent.is_some_and(leaving)
     }
 }
 
@@ -263,6 +266,8 @@ struct Inner {
     waiting: Vec<u32>,
     // It takes in no more stars.
     closing: bool,
+    // Its singularities, where they were when it last said so.
+    dark: Vec<(Mark, Arc<ActorHandle>)>,
 }
 
 /// The first stars of a sky, which begin to shine together.
@@ -296,6 +301,8 @@ pub struct Region {
     abroad: BTreeMap<u32, (Instant, News)>,
     gas: Matter,
     stars: Numbered<Member>,
+    // Which of them are singularities.
+    holes: BTreeSet<u32>,
     // The marks of its stars, added up. The stars feel this, and nobody but
     // the region writes it. A cluster feels that of the sky.
     pub fabric: Option<Sender<Fabric>>,
@@ -468,20 +475,26 @@ impl Region {
     /// the two that cross ever hear of each other.
     fn cross(&mut self, marks: &[Mark], now: Instant) -> Errands {
         let ahead = 1.2 * TICK.as_secs_f64();
+        self.settle(marks, &crossings(marks, ahead, reach), now)
+    }
+
+    /// Tells those whose feelers cross what comes of it.
+    fn settle(&mut self, marks: &[Mark], found: &[Crossing], now: Instant) -> Errands {
         let mut errands = Vec::new();
         let mut busy = BTreeSet::new();
-        for crossing in crossings(marks, ahead, reach) {
+        for crossing in found {
             let (one, other) = (&marks[crossing.one], &marks[crossing.other]);
-            if let Some(meeting) = meets(one, other, &crossing) {
-                errands.extend(if self.stars.contains_key(&meeting.stays) {
-                    self.join(meeting, &mut busy, now)
-                } else {
-                    self.follow(meeting, now)
-                });
+            let home = |mark: &Mark| self.homes.get(&mark.who);
+            if home(one).is_some() && home(one) == home(other) {
+                // Their own cluster sees to these two.
+                continue;
+            }
+            if let Some(meeting) = meets(one, other, crossing) {
+                errands.extend(self.join(meeting, &mut busy, now));
                 continue;
             }
             for (mark, other) in [(one, other), (other, one)] {
-                if swerves(mark, other, &crossing) && surprised(mark, other) {
+                if swerves(mark, other, crossing) && surprised(mark, other) {
                     let handle = self.stars.get(&mark.who).and_then(|it| it.handle.clone());
                     errands.extend(handle.map(|star| (star, Errand::Look)));
                 }
@@ -490,15 +503,74 @@ impl Region {
         errands
     }
 
-    /// Sends a star that is to become part of one in another patch there.
-    /// They meet as soon as both are looked after by the same region.
-    fn follow(&mut self, meeting: Meeting, now: Instant) -> Option<(Arc<ActorHandle>, Errand)> {
-        let there = |(_, news): &&(Instant, News)| {
-            let mut marks = news.marks.iter();
-            marks.any(|mark| mark.who == meeting.stays)
+    /// The singularities in the clusters here, as they are now.
+    ///
+    /// Each cluster holds the feelers of its own stars against each other.
+    /// These few can meet those of other clusters and of other patches, so
+    /// it is the sky that compares them.
+    fn dark(&self, now: Instant) -> Vec<Mark> {
+        let mut dark = Vec::new();
+        for (cluster, inner) in &self.clusters {
+            let ago = inner.heard.map_or(0.0, |heard| between(heard, now));
+            let there = |mark: &&Mark| self.homes.get(&mark.who) == Some(cluster);
+            let marks = inner.dark.iter().map(|(mark, _)| mark).filter(there);
+            dark.extend(marks.map(|mark| mark.later(ago)));
+        }
+        dark
+    }
+
+    /// Holds the new feeler of a singularity against those of the others at
+    /// once.
+    ///
+    /// Close to each other they turn so sharply that they would be past each
+    /// other before the region looks at all of its stars again.
+    fn dive(&mut self, star: u32, ahead: f64, now: Instant) -> Errands {
+        self.holes.insert(star);
+        let stars = &self.stars;
+        let mark = |star: &u32| {
+            let trail = stars.get(star)?.trail?;
+            (trail.kind == Kind::Hole).then(|| trail.mark(*star, now))
         };
-        let to = self.abroad.values().find(there)?.1.from;
-        self.hand(meeting.goes, to, now)
+        let own: Vec<Mark> = self.holes.iter().filter_map(mark).collect();
+        self.holes = own.iter().map(|mark| mark.who).collect();
+        let marks = [own, self.dark(now), self.darker(now)].concat();
+        let mut found = crossings(&marks, ahead, reach);
+        found.retain(|it| marks[it.one].who == star || marks[it.other].who == star);
+        self.settle(&marks, &found, now)
+    }
+
+    /// Who to tell of a meeting with this star, if it is free for one, and
+    /// whether it can swallow several at once.
+    fn partner(&self, star: u32, now: Instant) -> Option<(Arc<ActorHandle>, bool)> {
+        if let Some(member) = self.stars.get(&star) {
+            let hole = member.trail?.kind == Kind::Hole;
+            return member
+                .handle
+                .clone()
+                .filter(|_| member.stays(now))
+                .zip(Some(hole));
+        }
+        Some((self.deep(star)?, true))
+    }
+
+    /// The singularity of this number, if a cluster here has it.
+    fn deep(&self, star: u32) -> Option<Arc<ActorHandle>> {
+        let mut dark = self.clusters.values().flat_map(|inner| &inner.dark);
+        let (_, handle) = dark.find(|(mark, _)| mark.who == star)?;
+        Some(Arc::clone(handle))
+    }
+
+    /// Who takes a star to one in another patch that it becomes part of.
+    fn yonder(&self, star: u32) -> Option<(Arc<ActorHandle>, bool)> {
+        self.abroad.values().find_map(|(_, news)| {
+            let mark = news
+                .marks
+                .iter()
+                .chain(&news.dark)
+                .find(|it| it.who == star)?;
+            let ferry = self.ferries.get(&news.from)?;
+            Some((Arc::clone(ferry), mark.kind == Kind::Hole))
+        })
     }
 
     /// Hands a star over to another patch, unless it is on its way
@@ -546,8 +618,22 @@ impl Region {
         (near, far, sites)
     }
 
+    /// The singularities in the other patches, as they are now.
+    fn darker(&self, now: Instant) -> Vec<Mark> {
+        let mut dark = Vec::new();
+        for (heard, news) in self.abroad.values() {
+            let ago = between(*heard, now);
+            let theirs = |mark: &&Mark| {
+                !self.stars.contains_key(&mark.who) && !self.homes.contains_key(&mark.who)
+            };
+            let marks = news.dark.iter().filter(theirs);
+            dark.extend(marks.map(|mark| mark.later(ago)));
+        }
+        dark
+    }
+
     /// Tells the other patches what this one looks like from there.
-    fn news(&self, marks: &[Mark], sites: &[Site]) -> Vec<(Arc<ActorHandle>, News)> {
+    fn news(&self, marks: &[Mark], sites: &[Site], dark: &[Mark]) -> Vec<(Arc<ActorHandle>, News)> {
         if self.ferries.is_empty() {
             return Vec::new();
         }
@@ -559,6 +645,7 @@ impl Region {
                 from: self.patch.nth,
                 marks: own.seen(corners, |well| crowd(well, steady)),
                 sites: sites.to_vec(),
+                dark: dark.to_vec(),
             };
             (Arc::clone(ferry), news)
         });
@@ -584,18 +671,19 @@ impl Region {
         now: Instant,
     ) -> Option<(Arc<ActorHandle>, Errand)> {
         let Meeting { goes, stays, when } = meeting;
-        let free = |star: u32| {
-            let member = self.stars.get(&star)?;
-            let fated = member.fated.is_some_and(|until| until > now);
-            let hole = member.trail?.kind == Kind::Hole;
-            (member.stays(now) && !fated).then(|| (member.handle.clone(), hole))
-        };
-        let ((going, _), (into, swallows)) = free(goes).zip(free(stays))?;
-        if busy.contains(&goes) || busy.contains(&stays) && !swallows {
+        let (going, _) = self.partner(goes, now)?;
+        let here = self.stars.contains_key(&stays);
+        let (into, swallows) = self
+            .partner(stays, now)
+            .or_else(|| self.yonder(stays).filter(|_| !here))?;
+        // One that has just swallowed something can still fall into another.
+        if busy.contains(&goes) || busy.contains(&stays) {
             return None;
         }
-        let into = into?;
-        busy.extend([goes, stays]);
+        busy.insert(goes);
+        if !swallows {
+            busy.insert(stays);
+        }
         let wait = if when > SOON {
             seconds(when)
         } else {
@@ -606,7 +694,7 @@ impl Region {
                 member.fated = Some(now + wait + BEAT_LATE);
             }
         }
-        Some((going?, Errand::Meet(Fuse { star: stays, into }, wait)))
+        Some((going, Errand::Meet(Fuse { star: stays, into }, wait)))
     }
 
     /// The stars an explosion of this might at this place reaches, each
@@ -786,7 +874,11 @@ impl Making {
                     laid_at: here.laid_at,
                 });
             }
-            Reply::ready()
+            if here.kind != Kind::Hole {
+                return Reply::ready();
+            }
+            let met = model.dive(here.star, here.path.lasts, Instant::now());
+            Reply::pending(run(met))
         });
     }
 
@@ -1288,15 +1380,35 @@ impl Making {
             Reply::ready()
         });
         let count = self.watch.clone();
+        region.mutate_on::<Absorb>(move |actor, ctx| {
+            count.count();
+            // A star of another patch has become part of one here.
+            let fall = *ctx.message();
+            let me = actor.handle().clone();
+            let model = &mut actor.model;
+            let own = model.stars.get(&fall.into);
+            let own = own.and_then(|member| member.handle.clone());
+            let Some(into) = own.or_else(|| model.deep(fall.into)) else {
+                model.gas += fall.bulk.matter;
+                return Reply::ready();
+            };
+            Reply::pending(async move {
+                let mut lost = Matter::default();
+                carry(&into, fall, fall.bulk.matter, &mut lost).await;
+                recover(Some(&me), lost).await;
+            })
+        });
+        let count = self.watch.clone();
         region.mutate_on::<Roamed>(move |actor, ctx| {
             count.count();
-            let roamed = *ctx.message();
+            let roamed = ctx.message().clone();
             let model = &mut actor.model;
             let Some(inner) = model.clusters.get_mut(&roamed.cluster) else {
                 return Reply::ready();
             };
             inner.hub = roamed.hub;
             inner.closing = roamed.closing;
+            inner.dark = roamed.dark;
             inner.heard = Some(Instant::now());
             Reply::ready()
         });
@@ -1385,8 +1497,14 @@ impl Making {
             .iter()
             .any(|it| it.body.mass > model.hub.body.mass && model.hub.joins(it));
         model.closing |= swallowed || model.looks > SETTLED && model.stars.len() < FEW;
-        let mut errands = model.release(&marks, &rivals, now);
-        errands.extend(model.cross(&marks, now));
+        let mut errands = model.cross(&marks, now);
+        errands.extend(model.release(&marks, &rivals, now));
+        let dark = marks.iter().filter(|mark| mark.kind == Kind::Hole);
+        let dark = dark.filter_map(|mark| {
+            let member = model.stars.get(&mark.who)?;
+            Some((*mark, member.handle.clone()?))
+        });
+        let dark = dark.collect();
         model.publish(Fabric::cluster(marks, model.hub, gas, now));
         self.watch.report(Sighting::Moved {
             cluster: model.id,
@@ -1414,6 +1532,7 @@ impl Making {
             cluster: model.id,
             hub: model.hub,
             closing: model.closing,
+            dark,
         };
         let served = endow(model);
         // The more gas it has, the more stars form of it at a time.
@@ -1498,16 +1617,24 @@ impl Making {
         }
         let now = Instant::now();
         let (own, mut sites) = (model.marks(now), model.sites(now));
-        let news = model.news(&own, &sites);
+        let hole = |mark: &&Mark| mark.kind == Kind::Hole;
+        let inner = model.dark(now);
+        let dark: Vec<Mark> = own.iter().filter(hole).chain(&inner).copied().collect();
+        let news = model.news(&own, &sites, &dark);
         let (near, far, others) = model.beyond(now);
+        // Whoever can meet a star here: what is close, and what is dark.
+        let mut met = own.clone();
+        met.extend(near.iter().filter(|mark| !hole(mark)));
+        met.extend(inner);
+        met.extend(model.darker(now));
         let marks = [own.as_slice(), &near].concat();
         // They are looked up by their number.
         sites.extend(others);
         sites.sort_unstable_by_key(|site| site.cluster);
         let all = [marks.as_slice(), &far].concat();
         let fabric = Fabric::sky(all, sites, now);
-        let mut errands = model.capture(&fabric, now);
-        errands.extend(model.cross(&marks, now));
+        let mut errands = model.cross(&met, now);
+        errands.extend(model.capture(&fabric, now));
         errands.extend(model.part_with(&own, now));
         self.gather(actor, &fabric, now);
         actor.model.publish(fabric);
@@ -1707,7 +1834,9 @@ async fn endowed(served: Vec<(Arc<ActorHandle>, Matter)>, me: &ActorHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Duration, Errand, Feeler, Instant, Kind, Member, Region, Trail, TICK};
+    use super::{
+        Body, Duration, Errand, Feeler, Inner, Instant, Kind, Member, News, Region, Trail, TICK,
+    };
     use crate::space::Point;
     use acton_reactive::prelude::*;
     use acton_test::prelude::*;
@@ -1762,6 +1891,65 @@ mod tests {
             .cross(&region.marks(now), now)
             .iter()
             .all(|(_, errand)| !matches!(errand, Errand::Meet(..))));
+        app.shutdown_all().await.expect("the runtime stops");
+    }
+
+    #[acton_test]
+    async fn singularities_meet_whoever_looks_after_them() {
+        let mut app = ActonApp::launch_async().await;
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            handles.push(Arc::new(app.new_actor::<Region>().start().await));
+        }
+        let now = Instant::now();
+        // Four that come straight for each other two by two: the first is
+        // loose, two are in a cluster each, the last is in another patch.
+        let hole = |nth: usize, x: f64, y: f64, speed: f64, mass: f64| {
+            let mut one = member(&handles[nth], (x, y), (speed, 0.0), mass);
+            one.trail.as_mut().expect("it has a mark").kind = Kind::Hole;
+            one
+        };
+        let loose = hole(0, 0.5, 0.2, 0.04, 20.0);
+        let inner = [
+            hole(1, 0.51, 0.2, -0.04, 30.0),
+            hole(2, 0.5, 0.8, 0.04, 5.0),
+        ];
+        let foreign = hole(3, 0.51, 0.8, -0.04, 9.0);
+        let mark = |star: u32, one: &Member| one.trail.expect("a mark").mark(star, now);
+
+        let mut sky = Region::default();
+        sky.stars.insert(1, loose.clone());
+        for (star, cluster, one) in [(2, 7, &inner[0]), (3, 8, &inner[1])] {
+            sky.homes.insert(star, cluster);
+            let handle = one.handle.clone().expect("it runs");
+            let inner = Inner {
+                heard: Some(now),
+                dark: vec![(mark(star, one), handle)],
+                ..Inner::default()
+            };
+            sky.clusters.insert(cluster, inner);
+        }
+        sky.ferries.insert(1, Arc::clone(&handles[3]));
+        let news = News {
+            from: 1,
+            dark: vec![mark(4, &foreign)],
+            ..News::default()
+        };
+        sky.abroad.insert(1, (now, news));
+
+        let mut met = sky.marks(now);
+        met.extend(sky.dark(now));
+        met.extend(sky.darker(now));
+        assert_eq!(met.len(), 4);
+        let errands = sky.cross(&met, now);
+        let met = errands.iter().filter_map(|(told, errand)| match errand {
+            Errand::Meet(fuse, _) => Some((told.id(), fuse.star, fuse.into.id())),
+            _ => None,
+        });
+        let mut met: Vec<_> = met.collect();
+        met.sort_by_key(|(_, stays, _)| *stays);
+        let id = |nth: usize| handles[nth].id();
+        assert_eq!(met, [(id(0), 2, id(1)), (id(2), 4, id(3))]);
         app.shutdown_all().await.expect("the runtime stops");
     }
 

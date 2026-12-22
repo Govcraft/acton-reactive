@@ -9,7 +9,7 @@
 //! No two hosts share a clock, so a letter says how long ago something was.
 
 use super::fabric::Site;
-use super::messages::{Blast, Enrol};
+use super::messages::{Absorb, Blast, Enrol};
 use super::watch::Watch;
 use super::Trouble;
 use crate::flight::Feeler;
@@ -32,6 +32,8 @@ pub struct News {
     pub from: u32,
     pub marks: Vec<Mark>,
     pub sites: Vec<Site>,
+    // Every singularity there is, wherever it is and whoever looks after it.
+    pub dark: Vec<Mark>,
 }
 
 /// Something one host has for another.
@@ -41,6 +43,8 @@ pub enum Letter {
     News(News),
     /// A star that moves over.
     Star(Enrol),
+    /// A star that has become part of one there.
+    Fall(Absorb),
     /// An explosion that is felt there.
     Blast(Blast),
 }
@@ -55,12 +59,17 @@ impl Letter {
     /// The letter as plain numbers, for the page to carry.
     pub fn written(&self) -> Vec<f64> {
         match self {
-            Self::News(News { from, marks, sites }) => {
-                let room = 3 + MARK * marks.len() + SITE * sites.len();
+            Self::News(News {
+                from,
+                marks,
+                sites,
+                dark,
+            }) => {
+                let room = 4 + MARK * (marks.len() + dark.len()) + SITE * sites.len();
                 let mut words = Vec::with_capacity(room);
-                let all = u32::try_from(marks.len()).unwrap_or(u32::MAX);
-                words.extend([0.0, f64::from(*from), f64::from(all)]);
-                for mark in marks {
+                let many = |list: &[Mark]| u32::try_from(list.len()).map_or(f64::MAX, f64::from);
+                words.extend([0.0, f64::from(*from), many(marks), many(dark)]);
+                for mark in marks.iter().chain(dark) {
                     words.extend(marked(mark));
                 }
                 for site in sites {
@@ -89,23 +98,8 @@ impl Letter {
                 life,
                 kind,
                 bulk,
-            }) => vec![
-                1.0,
-                f64::from(*star),
-                f64::from(*life),
-                f64::from(kind.code()),
-                bulk.matter.hydrogen,
-                bulk.matter.helium,
-                bulk.matter.metals,
-                bulk.heat,
-                bulk.at.0,
-                bulk.at.1,
-                bulk.speed.0,
-                bulk.speed.1,
-                bulk.ghost,
-                bulk.swell,
-                bulk.ash,
-            ],
+            }) => starred(1.0, (*star, *life), *kind, bulk),
+            Self::Fall(Absorb { into, bulk, kind }) => starred(3.0, (*into, 0), *kind, bulk),
             Self::Blast(Blast { at, heat, might }) => vec![2.0, at.0, at.1, *heat, *might],
         }
     }
@@ -116,10 +110,11 @@ impl Letter {
         let (what, words) = words.split_first()?;
         match number(*what)? {
             0 => {
-                let ([from, all], words) = words.split_first_chunk()?;
-                let all = usize::try_from(number(*all)?).ok()?;
-                let (marks, sites) = words.split_at_checked(all.checked_mul(MARK)?)?;
-                let (marks, _) = marks.as_chunks();
+                let ([from, all, dark], words) = words.split_first_chunk()?;
+                let room = |all: f64| usize::try_from(number(all)?).ok()?.checked_mul(MARK);
+                let (marks, words) = words.split_at_checked(room(*all)?)?;
+                let (dark, sites) = words.split_at_checked(room(*dark)?)?;
+                let ((marks, _), (dark, _)) = (marks.as_chunks(), dark.as_chunks());
                 let (sites, torn) = sites.as_chunks();
                 if !torn.is_empty() {
                     return None;
@@ -128,29 +123,18 @@ impl Letter {
                     from: number(*from)?,
                     marks: marks.iter().map(mark).collect::<Option<_>>()?,
                     sites: sites.iter().map(site).collect::<Option<_>>()?,
+                    dark: dark.iter().map(mark).collect::<Option<_>>()?,
                 }))
             }
-            1 => {
-                let words: &[f64; STAR] = words.try_into().ok()?;
-                let [star, life, kind, hydrogen, helium, metals, heat, x, y, vx, vy, ghost, swell, ash] =
-                    *words;
-                Some(Self::Star(Enrol {
-                    star: number(star)?,
-                    life: number(life)?,
-                    kind: Kind::of(number(kind)?)?,
-                    bulk: Bulk {
-                        matter: Matter {
-                            hydrogen,
-                            helium,
-                            metals,
-                        },
-                        heat,
-                        at: (x, y),
-                        speed: (vx, vy),
-                        ghost,
-                        swell,
-                        ash,
-                    },
+            1 => Some(Self::Star(star(words)?)),
+            3 => {
+                let Enrol {
+                    star, bulk, kind, ..
+                } = star(words)?;
+                Some(Self::Fall(Absorb {
+                    into: star,
+                    bulk,
+                    kind,
                 }))
             }
             2 => {
@@ -171,6 +155,51 @@ impl Letter {
 fn number(word: f64) -> Option<u32> {
     let whole = crate::stellar::steps(word, 32);
     ((f64::from(whole) - word).abs() < 0.25).then_some(whole)
+}
+
+/// A letter about a star, or about what one was.
+fn starred(what: f64, (star, life): (u32, u32), kind: Kind, bulk: &Bulk) -> Vec<f64> {
+    vec![
+        what,
+        f64::from(star),
+        f64::from(life),
+        f64::from(kind.code()),
+        bulk.matter.hydrogen,
+        bulk.matter.helium,
+        bulk.matter.metals,
+        bulk.heat,
+        bulk.at.0,
+        bulk.at.1,
+        bulk.speed.0,
+        bulk.speed.1,
+        bulk.ghost,
+        bulk.swell,
+        bulk.ash,
+    ]
+}
+
+fn star(words: &[f64]) -> Option<Enrol> {
+    let words: &[f64; STAR] = words.try_into().ok()?;
+    let [star, life, kind, hydrogen, helium, metals, heat, x, y, vx, vy, ghost, swell, ash] =
+        *words;
+    Some(Enrol {
+        star: number(star)?,
+        life: number(life)?,
+        kind: Kind::of(number(kind)?)?,
+        bulk: Bulk {
+            matter: Matter {
+                hydrogen,
+                helium,
+                metals,
+            },
+            heat,
+            at: (x, y),
+            speed: (vx, vy),
+            ghost,
+            swell,
+            ash,
+        },
+    })
 }
 
 fn marked(mark: &Mark) -> [f64; MARK] {
@@ -279,6 +308,12 @@ pub async fn ferry(
         Reply::ready()
     });
     let count = watch.clone();
+    ferry.mutate_on::<Absorb>(move |actor, ctx| {
+        count.count();
+        actor.model.post(Letter::Fall(*ctx.message()));
+        Reply::ready()
+    });
+    let count = watch.clone();
     ferry.mutate_on::<Blast>(move |actor, ctx| {
         count.count();
         actor.model.post(Letter::Blast(*ctx.message()));
@@ -302,7 +337,9 @@ pub fn crowd(well: Well, for_how_long: f64) -> Mark {
 
 #[cfg(test)]
 mod tests {
-    use super::{crowd, Blast, Body, Bulk, Enrol, Feeler, Gathering, Kind, Letter, Mark, Matter};
+    use super::{
+        crowd, Absorb, Blast, Body, Bulk, Enrol, Feeler, Gathering, Kind, Letter, Mark, Matter,
+    };
     use super::{News, Site, Well};
 
     #[test]
@@ -340,6 +377,7 @@ mod tests {
             from: 3,
             marks: vec![hole, crowd(hole.well, 1.0)],
             sites: vec![site],
+            dark: vec![hole],
         };
         let star = Enrol {
             star: 77,
@@ -355,12 +393,22 @@ mod tests {
                 ash: 0.75,
             },
         };
+        let fall = Absorb {
+            into: 12,
+            bulk: star.bulk,
+            kind: Kind::Hole,
+        };
         let blast = Blast {
             at: (0.6, 0.7),
             heat: 1.5,
             might: 2.5,
         };
-        for letter in [Letter::News(news), Letter::Star(star), Letter::Blast(blast)] {
+        for letter in [
+            Letter::News(news),
+            Letter::Star(star),
+            Letter::Fall(fall),
+            Letter::Blast(blast),
+        ] {
             assert_eq!(Letter::read(&letter.written()), Some(letter));
         }
     }

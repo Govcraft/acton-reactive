@@ -502,7 +502,7 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     let count = watch.clone();
     star.mutate_on::<Absorb>(move |actor, ctx| {
         count.count();
-        let Absorb { mut bulk, kind } = *ctx.message();
+        let Absorb { mut bulk, kind, .. } = *ctx.message();
         let model = &mut actor.model;
         if !model.stage.lives() {
             // Whoever keeps what it leaves gets this as well.
@@ -765,7 +765,17 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let (region, sky) = (model.region.take(), model.sky.clone());
         Reply::pending(async move {
             let mut lost = Matter::default();
-            carry(&into, Absorb { bulk, kind }, bulk.matter, &mut lost).await;
+            carry(
+                &into,
+                Absorb {
+                    into: other,
+                    bulk,
+                    kind,
+                },
+                bulk.matter,
+                &mut lost,
+            )
+            .await;
             recover(sky.as_deref(), lost).await;
             if let Some(region) = region {
                 // Nobody is to start another star in its place.

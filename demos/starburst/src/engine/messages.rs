@@ -3,6 +3,7 @@
 
 use super::watch::Portrait;
 use crate::flight::Feeler;
+use crate::marks::Mark;
 use crate::matter::Matter;
 use crate::patch::Borders;
 use crate::space::{Bulk, Gathering, Point, Well};
@@ -129,8 +130,10 @@ pub struct Fuse {
 
 /// A star gives everything it is to the star it met.
 #[acton_message]
-#[derive(Copy)]
+#[derive(Copy, PartialEq)]
 pub struct Absorb {
+    // Which star that is.
+    pub into: u32,
     pub bulk: Bulk,
     // What it was.
     pub kind: Kind,
@@ -265,11 +268,12 @@ pub struct Opened {
 
 /// A cluster tells the region around it what its stars add up to.
 #[acton_message]
-#[derive(Copy)]
 pub struct Roamed {
     pub cluster: u32,
     pub hub: Gathering,
     pub closing: bool,
+    // Its singularities, since those meet the ones of other clusters.
+    pub dark: Vec<(Mark, Arc<ActorHandle>)>,
 }
 
 /// A cluster has gas enough for a new star and asks for a number no

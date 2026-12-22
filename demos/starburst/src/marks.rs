@@ -9,8 +9,8 @@
 use crate::flight::{Course, Feeler, Pulls};
 use crate::patch;
 use crate::space::{
-    approach, contact, dot, horizon, length, plunge, plus, scaled, spiral, spirals, tears, width,
-    Body, Point, Well, GRAVITY, SOFT, TOUCH,
+    approach, contact, dot, horizon, length, plunge, plus, scaled, span, spiral, spirals, tears,
+    width, Body, Point, Well, GRAVITY, SOFT, TOUCH,
 };
 use crate::stellar::{steps, Kind};
 use core::f64::consts::PI;
@@ -297,6 +297,10 @@ pub struct Meeting {
     pub when: f64,
 }
 
+/// Into how many steps the time until two singularities are the closest is
+/// divided, to see when they come close enough.
+const STEPS: u8 = 16;
+
 /// How far a star may end up from where its feeler says because of another
 /// one that it has not reckoned with.
 const SWERVE: f64 = 1.5e-3;
@@ -360,6 +364,19 @@ pub fn meets(one: &Mark, other: &Mark, crossing: &Crossing) -> Option<Meeting> {
         (one.who, other.who)
     } else {
         (other.who, one.who)
+    };
+    // Two singularities are one as soon as they are that close, and not only
+    // when they are the closest.
+    let plunged = |when: &f64| {
+        let at = |mark: &Mark| Course::along(&mark.path, mark.gone).by(*when).0;
+        let far = plunge(one.well.body.mass, other.well.body.mass);
+        span(at(one), at(other)) <= far
+    };
+    let when = if one_star && dark(one) && dark(other) {
+        let mut steps = (0..STEPS).map(|nth| when * f64::from(nth) / f64::from(STEPS));
+        steps.find(plunged).unwrap_or(when)
+    } else {
+        when
     };
     one_star.then_some(Meeting { goes, stays, when })
 }
