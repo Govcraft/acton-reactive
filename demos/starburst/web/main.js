@@ -13,6 +13,8 @@ const CARE = [
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
 const MOST = 12000;
+// How much of the width and of the height of the sky the screen shows.
+const SHOWN = 0.5;
 // How long the flash of a supernova takes, how long its gas glows, and
 // how long that keeps going the way its star went.
 const FLASH_MS = 2600;
@@ -46,6 +48,7 @@ const STAR_VERTEX = `
 attribute vec2 at;
 attribute vec4 look;
 uniform vec2 view;
+uniform float beyond;
 uniform float unit;
 uniform float ratio;
 uniform float widest;
@@ -54,7 +57,7 @@ void main() {
   seen = look;
   float nova = look.w;
   float size = nova >= 0.0 ? unit * look.z : nova < -1.5 ? max(5.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
-  vec2 clip = at / view * 2.0 - 1.0;
+  vec2 clip = (at + beyond) / (view + 2.0 * beyond) * 2.0 - 1.0;
   gl_Position = look.x < 0.0 ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
   gl_PointSize = min(widest, size * ratio);
 }`;
@@ -314,13 +317,14 @@ const GLOW_VERTEX = `
 attribute vec2 at;
 attribute vec4 glow;
 uniform vec2 view;
+uniform float beyond;
 uniform float unit;
 uniform float ratio;
 uniform float widest;
 varying vec3 colour;
 void main() {
   colour = glow.rgb;
-  vec2 clip = at / view * 2.0 - 1.0;
+  vec2 clip = (at + beyond) / (view + 2.0 * beyond) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
   gl_PointSize = min(widest, unit * glow.a * ratio);
 }`;
@@ -548,8 +552,12 @@ async function open() {
   let s = blank();
   let stars = 0;
   // How large it is, in the unit the actors measure in.
+  // The sky goes on beyond the screen, which shows the middle of it. All
+  // places and lengths on the page count from the corner of what it shows.
   let wide = 1;
   let tall = 1;
+  /** Where in the window a place is that arrived as two shares of the sky. */
+  const settle = (packed) => [packed & 0xffff, packed >>> 16].map((share, way) => (share / 65535 - (1 - SHOWN) / 2) * ((way === 0 ? wide : tall) / SHOWN));
   let shape = 1;
   let care = 0;
   let seed = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -566,7 +574,7 @@ async function open() {
     looks.fill(-1);
     hover(-1);
     field = new Field(stars, shape, care, seed);
-    [wide, tall] = field.extent();
+    [wide, tall] = Array.from(field.extent(), (side) => side * SHOWN);
     handledBefore = field.handled();
     rate = 0;
     notice.hidden = false;
@@ -604,7 +612,7 @@ async function open() {
       } else if (kind === 9) {
         s.medium = b / 256;
       } else if (kind === 5) {
-        const [x, y] = [((b & 0xffff) / 65535) * wide, ((b >>> 16) / 65535) * tall];
+        const [x, y] = settle(b);
         s.clusters[who] = { x, y, radius: grain, told: { x, y, radius: grain }, members: 0, stars: 0, cloud: 0, cloudDrawn: 0, metals: 0 };
       } else if (kind === 8) {
         const cluster = s.clusters[who];
@@ -616,7 +624,8 @@ async function open() {
       } else if (kind === 12) {
         const cluster = s.clusters[who];
         if (!cluster) continue;
-        cluster.told = { x: ((b & 0xffff) / 65535) * wide, y: ((b >>> 16) / 65535) * tall, radius: (c & 0xffff) / 65535 };
+        const [x, y] = settle(b);
+        cluster.told = { x, y, radius: (c & 0xffff) / 65535 };
       } else if (kind === 13) {
         // Its stars move back out to the sky, or into another cluster.
         for (let star = 0; star < MOST; star += 1) {
@@ -626,8 +635,7 @@ async function open() {
       } else if (who >= MOST) {
         continue;
       } else if (kind === 1) {
-        s.told.x[who] = ((b & 0xffff) / 65535) * wide;
-        s.told.y[who] = ((b >>> 16) / 65535) * tall;
+        [s.told.x[who], s.told.y[who]] = settle(b);
         s.told.vx[who] = (((c & 0xffff) / 65535) * 2 - 1) * 0.25;
         s.told.vy[who] = (((c >>> 16) / 65535) * 2 - 1) * 0.25;
         s.told.ax[who] = ((e & 0xffff) / 65535) * 2 - 1;
@@ -804,7 +812,7 @@ async function open() {
     $("label-heat").textContent = `At ${percent(portrait.heat)} of the heat it can take. ${fate}`;
     const others = kinOf(portrait.star).length - 1;
     const along = others === 0 ? "only this star starts again" : `${whole.format(others)} more start again with it`;
-    const pace = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the sky's height a second and pulls on the ${portrait.neighbours} bodies closest to it.`;
+    const pace = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the screen's height a second and pulls on the ${portrait.neighbours} bodies closest to it.`;
     $("label-care").textContent = bound ? `${pace} Its cluster restarts ${CARE[care].how}: if it explodes, ${along}.` : pace;
     $("label-ern").textContent = `This entry is its reply to a message. It answers as ${portrait.name}`;
     const label = $("label");
@@ -1020,6 +1028,10 @@ async function open() {
     drawGas();
     gl.clear(gl.COLOR_BUFFER_BIT);
     laySheet(sheets[SHEETS - 1].paint, 0.3);
+    // A point goes out as soon as its middle is off what is drawn on, with
+    // all of its glow. So the stars are drawn on more than the screen shows.
+    const spare = Math.ceil(largest / 2);
+    gl.viewport(-spare, -spare, canvas.width + 2 * spare, canvas.height + 2 * spare);
     const light = [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]];
     for (const [program, total, pairs] of [
       [glowProgram, count, [["at", 2, buffers.glowPlaces, glowPlaces], ["glow", 4, buffers.glows, glows]]],
@@ -1032,8 +1044,10 @@ async function open() {
       gl.uniform1f(gl.getUniformLocation(program, "unit"), unit);
       gl.uniform1f(gl.getUniformLocation(program, "ratio"), ratio);
       gl.uniform1f(gl.getUniformLocation(program, "widest"), largest);
+      gl.uniform1f(gl.getUniformLocation(program, "beyond"), spare / ratio);
       gl.drawArrays(gl.POINTS, 0, total);
     }
+    gl.viewport(0, 0, canvas.width, canvas.height);
     // The singularities come last, over everything else.
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     drawSquares(holeProgram, pitBuffer, pits, PIT, PIT_WIDTH, Math.min(PITS, deep));

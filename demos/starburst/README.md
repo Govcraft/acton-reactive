@@ -64,7 +64,9 @@ out than a small dense one, and half of the gas gets away to form new
 ones.
 
 Most stars do not fall in. Those that move sideways fast enough go round
-the singularity, the closer the faster. The gas of a cluster keeps the way
+the singularity, the closer the faster. The singularity itself is slowed by
+the dark matter it moves through, the more the heavier it is, and so the
+heaviest one sinks to the middle of the sky. The gas of a cluster keeps the way
 it turns, so the stars that form of it go round together, and in time a
 cluster becomes a disc.
 
@@ -123,9 +125,11 @@ cargo run --release --example observatory -- 15 4800
 
 - The laws are real and the numbers are not. Light is slow and stars are
   few, so that a galaxy forms in a minute.
-- The sky has edges, and what reaches them bounces off. Space expands just
-  enough to keep an evenly filled sky from falling into its middle, and a
-  wide halo of dark matter gently pulls back what flies off.
+- The sky is twice as wide and twice as high as the screen, which shows
+  the middle of it. It has edges, and what reaches them bounces off out of
+  sight. Space expands just enough to keep an evenly filled sky from
+  falling into its middle, and a wide halo of dark matter gently pulls back
+  what flies off.
 - A panic aborts a WebAssembly module, so a supernova stops the star's
   actor instead of making it panic. Its supervisor restarts it either way.
 - The page draws with WebGL and needs a browser that has it switched on.
