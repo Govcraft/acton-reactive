@@ -49,8 +49,9 @@ A parker must latch a wake that races with sleep.
 The [hosted scheduler](src/runtime) accepts dynamically submitted `Send`
 futures with owned output. A task key combines a reusable slot and a
 generation. An old waker or abort handle cannot affect a later occupant.
-A worker takes sole ownership of a job for one poll. Wakes during that poll are coalesced and
-the worker queues a pending job at the back of the ready queue. Polling,
+A worker takes sole ownership of a job for one poll. Wakes during that
+poll coalesce. If the job is still pending after a wake, the worker puts
+it at the back of the ready queue. Polling,
 waking and destruction happen outside the queue lock. A borrowed root may
 use local data. The current-thread driver alternates its root with ready work.
 
@@ -81,6 +82,13 @@ When either exits, the registration retires along with its built-in
 broker subscriptions and owned IPC names. Runtime clones share a registry.
 An application handle can outlive that entry or be dropped while the
 actor is still running. Await `stop` to end a temporary actor.
+
+The runtime can return storage after a burst even if a late arrival
+stays alive. Retiring a root fills its gap with the last registration
+in the same shard and updates that registration's index. When the ready
+queue empties after a large burst, the scheduler can move parked jobs
+into vacant slots. It updates each ticket under the queue lock so an
+existing waker still reaches its job. Running jobs keep their slots.
 
 Call `shutdown_all().await` before dropping the runtime. The runtime
 shuts down remote admission, requests a broker flush and asks roots to
@@ -174,6 +182,8 @@ with defaults enabled and, on Unix, with IPC and portable actors enabled.
 packages the workspace and verifies the embedded skill. Separately,
 `make emulate-esp32c6` boots the C6 image. Run the [Criterion comparison](../scripts/criterion/README.md)
 on an idle machine to measure completed work against v10.
+Run the [heap census](../scripts/heap-census/README.md) separately to
+measure allocation traffic, live actors and storage after shutdown.
 The [Rust workflow](../.github/workflows/rust.yml) exercises the optional
 adapters separately, checks the embedded targets, and runs the temperature
 and addressing examples in QEMU and simavr.

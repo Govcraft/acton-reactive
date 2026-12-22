@@ -98,3 +98,11 @@ A difference in a managed workload can come from the scheduler, channel,
 timers, supervision or the actor framework itself. Compare the raw cases
 and the current-thread result before attributing it to a specific cause.
 Use a separate trace for individual request percentiles.
+
+## Check memory separately
+
+Run the [heap census](../heap-census/README.md) to measure allocation calls,
+peak heap and live bytes for the same framework. It uses its own allocator
+and runs each case in a fresh process. Keep it separate from timed runs.
+Compare `roots`, `roots_stopped` and `roots_survivor` at the same scale to
+see how much storage the runtime keeps after a burst of actors retires.
