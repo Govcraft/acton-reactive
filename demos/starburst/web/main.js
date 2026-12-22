@@ -216,7 +216,9 @@ void main() {
   // An ease-out: it dims fast at first and then ever more slowly.
   colour *= dense * pow(1.0 - age, 1.8) * gas.w;
   colour = max(vec3(0.0), colour + (texture2D(noise, gl_FragCoord.xy / 256.0).g - 0.5) / 255.0);
-  gl_FragColor = vec4(colour, max(colour.r, max(colour.g, colour.b)));
+  // It hides some of what lies behind it. If all their light were added
+  // up, many clouds on top of each other would turn white.
+  gl_FragColor = vec4(colour, 0.65 * max(colour.r, max(colour.g, colour.b)));
 }`;
 
 // Lays what was drawn aside over the whole sky.
@@ -233,7 +235,11 @@ precision mediump float;
 uniform sampler2D sheet;
 varying vec2 at;
 void main() {
-  gl_FragColor = texture2D(sheet, at);
+  // Where it is thickest the stars in front of it still have to show.
+  vec3 gas = texture2D(sheet, at).rgb;
+  float light = max(gas.r, max(gas.g, gas.b));
+  gas /= 1.0 + 0.3 * light * light;
+  gl_FragColor = vec4(gas, max(gas.r, max(gas.g, gas.b)));
 }`;
 
 // The two triangles of a square.
@@ -430,7 +436,9 @@ async function open() {
     gl.viewport(0, 0, Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2));
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindTexture(gl.TEXTURE_2D, noise);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     drawSquares(gasProgram, cloudBuffer, clouds, CLOUD, CLOUD_WIDTH, count);
+    gl.blendFunc(gl.ONE, gl.ONE);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
   };
@@ -804,6 +812,9 @@ async function open() {
     }
     let puffs = 0;
     const unit = grain * height;
+    // The more gas there is in the sky, the less each cloud of it shines.
+    const glowing = s.blasts.filter((blast) => now - blast.at < GAS_MS).length;
+    const shine = Math.min(1, Math.sqrt(140 / Math.max(1, glowing)));
     s.blasts.forEach((blast, index) => {
       const at = MOST + index;
       const since = now - blast.at;
@@ -829,7 +840,7 @@ async function open() {
       const [hydrogen, helium, metals] = [blast.hydrogen, blast.helium, 2.5 * heavier].map(Math.sqrt);
       const all = Math.max(0.01, hydrogen + helium + metals);
       const hot = Math.min(1, Math.max(0, (force - 0.45) / 0.8));
-      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * (0.7 + 0.35 * force), hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
+      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
       lay(clouds, puffs, CLOUD_WIDTH, cloud);
       puffs += 1;
     });
