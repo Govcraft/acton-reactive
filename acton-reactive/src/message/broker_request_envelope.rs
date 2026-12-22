@@ -22,15 +22,11 @@ use tracing::trace;
 use crate::message::BrokerRequest;
 use crate::traits::ActonMessage;
 
-/// A specialized envelope used by the [`Broker`](crate::common::Broker) to distribute broadcast messages.
+/// A shared message with no routing metadata.
 ///
-/// When the broker receives a [`BrokerRequest`], it extracts the message payload
-/// (`Arc<dyn ActonMessage>`) and wraps it in this `BrokerRequestEnvelope` before
-/// sending it to each relevant subscriber. This simplifies the message handling logic
-/// for subscribers receiving broadcast messages, as they receive the payload directly
-/// without the extra metadata contained in the original `BrokerRequest`.
-///
-/// This type is primarily used internally by the broker and message dispatch mechanisms.
+/// An actor receiving this envelope directly unwraps one layer before
+/// dispatch. Ordinary broadcasts share the payload directly. Broadcasting
+/// this wrapper as a message preserves the wrapper for its subscribers.
 #[derive(Debug, Clone)]
 pub struct BrokerRequestEnvelope {
     /// The original message payload being broadcast, shared via an `Arc`.

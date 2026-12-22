@@ -780,9 +780,8 @@ impl ActorHandle {
 impl Broadcaster for ActorHandle {
     /// Sends a message to the associated system broker for broadcasting.
     ///
-    /// This method wraps the provided `message` in a [`BrokerRequest`] and sends it
-    /// to the broker handle stored within this `ActorHandle`. If no broker handle
-    /// is configured, an error is logged.
+    /// The system broker can route by payload type alone. Custom brokers
+    /// still receive a full [`BrokerRequest`].
     ///
     /// # Arguments
     ///
@@ -790,13 +789,22 @@ impl Broadcaster for ActorHandle {
     fn broadcast(&self, message: impl ActonMessage) -> impl Future<Output = ()> + Send + Sync + '_ {
         trace!("Attempting broadcast via handle: {}", self.0.address.id());
         async move {
-            if let Some(broker_handle) = self.broker() {
-                trace!(
-                    "Broker found for handle {}, sending BrokerRequest",
-                    self.0.address.id()
-                );
-                // Send the BrokerRequest to the actual broker actor.
-                broker_handle.send(BrokerRequest::new(message)).await;
+            if let Some(broker) = self.broker() {
+                // Only Broker::initialize wires a handle to its own mailbox.
+                // Calls on that handle point at its pre-wiring clone. Calls on
+                // a regular actor point at the wired handle itself. Compare
+                // mailboxes, since custom brokers may have the very same name.
+                if self.outbox().same_channel(broker.outbox())
+                    || broker
+                        .broker()
+                        .is_some_and(|next| next.outbox().same_channel(broker.outbox()))
+                {
+                    broker
+                        .send(super::broker::Publication(Arc::new(message)))
+                        .await;
+                } else {
+                    broker.send(BrokerRequest::new(message)).await;
+                }
             } else {
                 // Log an error if no broker is configured for this actor handle.
                 error!(

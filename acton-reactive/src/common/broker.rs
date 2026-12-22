@@ -25,32 +25,41 @@ use futures_util::future::join_all;
 use tracing::{error, instrument, trace};
 
 use crate::actor::{ActorConfig, Idle, ManagedActor};
-use crate::common::{ActorHandle, ActorRuntime, BrokerRef, Envelope, MessageError, Reply};
+use crate::common::{
+    ActorHandle, ActorRuntime, BrokerRef, Envelope, FutureBox, MessageError, Reply,
+};
 use crate::message::{
     BroadcastsFlushed, BrokerRequest, BrokerRequestEnvelope, FlushBroadcasts, MessageAddress,
     RemoveAllSubscriptions, RemoveSubscription, SubscribeBroker,
 };
 use crate::runtime::mpsc::error::TrySendError;
-use crate::traits::ActorHandleInterface;
+use crate::traits::{ActonMessage, ActorHandleInterface};
 
 #[cfg(feature = "ipc")]
 use crate::common::ipc::{IpcPushNotification, IpcTypeRegistry, SubscriptionManager};
 #[cfg(feature = "ipc")]
 use parking_lot::RwLock;
 
+type SharedMessage = Arc<dyn ActonMessage + Send + Sync>;
+
+/// A built-in broker can obtain the type directly from the shared payload.
+/// This request fits in one mailbox slot without an outer allocation.
+#[derive(Debug, Clone)]
+pub(super) struct Publication(pub(super) SharedMessage);
+
 /// Manages message subscriptions and broadcasts messages to interested subscribers.
 ///
 /// The `Broker` acts as a central publish-subscribe hub within the Acton system.
 /// Actors can subscribe to specific message types using the [`Subscribable`](crate::traits::Subscribable)
 /// trait (typically via their [`ActorHandle`]). When a message is sent to the broker
-/// (usually wrapped in a [`BrokerRequest`]), the broker identifies all actors subscribed
+/// through a handle or a [`BrokerRequest`], it identifies all actors subscribed
 /// to that message's type and forwards the message to them concurrently.
 ///
 /// Internally, the `Broker` runs as a specialized [`ManagedActor`]. Its subscription
 /// list is maintained by three crate-internal request messages — add a subscription,
 /// remove one subscription, and remove every subscription held by an actor — which the
 /// [`Subscribable`](crate::traits::Subscribable) methods and the actor shutdown path
-/// send on the caller's behalf. Broadcasts are triggered by [`BrokerRequest`] messages.
+/// send on the caller's behalf.
 /// Actors are removed from the subscription list explicitly via
 /// [`Subscribable::unsubscribe`](crate::traits::Subscribable::unsubscribe) (or its
 /// awaitable variant
@@ -145,26 +154,13 @@ impl Broker {
 
         // Configure the broker actor's message handlers.
         broker_actor
+            .mutate_on::<Publication>(|actor, event| {
+                let message = &event.message().0;
+                actor.model.distribute(message.as_ref().type_id(), message)
+            })
             .mutate_on::<BrokerRequest>(|actor, event| {
-                let broker = &mut actor.model;
-                let waiting = Self::fan_out(&broker.subscribers, &mut broker.routes, event.message());
-                if waiting.is_empty() {
-                    #[cfg(feature = "ipc")]
-                    Self::forward_to_ipc(&broker.ipc_subscription_manager, &broker.ipc_type_registry, event.message());
-                    return Reply::ready();
-                }
-
-                #[cfg(feature = "ipc")]
-                let ipc = (
-                    broker.ipc_subscription_manager.clone(),
-                    broker.ipc_type_registry.clone(),
-                    event.message().clone(),
-                );
-                Reply::pending(async move {
-                    Self::deliver_waiting(waiting).await;
-                    #[cfg(feature = "ipc")]
-                    Self::forward_to_ipc(&ipc.0, &ipc.1, &ipc.2);
-                })
+                let request = event.message();
+                actor.model.distribute(request.message_type_id, &request.message)
             })
             .mutate_on::<SubscribeBroker>(|actor, event| {
                 // Handler for subscription requests.
@@ -231,10 +227,43 @@ impl Broker {
         broker_handle
     }
 
+    /// Admit ordinary and compact requests in the same FIFO. IPC forwarding
+    /// follows local delivery, even when some subscribers need more time.
+    fn distribute(&mut self, type_id: TypeId, message: &SharedMessage) -> FutureBox {
+        let waiting = Self::fan_out(&self.subscribers, &mut self.routes, type_id, message);
+        if waiting.is_empty() {
+            #[cfg(feature = "ipc")]
+            Self::forward_to_ipc(
+                &self.ipc_subscription_manager,
+                &self.ipc_type_registry,
+                type_id,
+                message,
+            );
+            return Reply::ready();
+        }
+
+        #[cfg(feature = "ipc")]
+        let ipc = (
+            self.ipc_subscription_manager.clone(),
+            self.ipc_type_registry.clone(),
+            message.clone(),
+        );
+        Reply::pending(async move {
+            Self::deliver_waiting(waiting).await;
+            #[cfg(feature = "ipc")]
+            Self::forward_to_ipc(&ipc.0, &ipc.1, type_id, &ipc.2);
+        })
+    }
+
     /// Broadcast a shared message to the current subscribers. Completion
     /// covers admission to every open inbox, even if some were initially full.
     pub async fn broadcast(subscribers: Subscribers, request: BrokerRequest) {
-        let waiting = Self::fan_out(&subscribers, &mut Vec::new(), &request);
+        let waiting = Self::fan_out(
+            &subscribers,
+            &mut Vec::new(),
+            request.message_type_id,
+            &request.message,
+        );
         if !waiting.is_empty() {
             Self::deliver_waiting(waiting).await;
         }
@@ -245,24 +274,30 @@ impl Broker {
     fn fan_out(
         subscribers: &Subscribers,
         routes: &mut Vec<MessageAddress>,
-        request: &BrokerRequest,
+        type_id: TypeId,
+        message: &SharedMessage,
     ) -> Vec<(MessageAddress, Envelope)> {
         let mut waiting = Vec::new();
-        let Some(entries) = subscribers.get(&request.message_type_id) else {
+        let Some(entries) = subscribers.get(&type_id) else {
             return waiting;
         };
         routes.extend(entries.iter().map(|(_, actor)| actor.reply_address()));
         drop(entries);
-        trace!(count = routes.len(), message_type = ?request.message_type_id, "Broadcasting message");
+        trace!(count = routes.len(), message_type = ?type_id, "Broadcasting message");
 
         // The driver unwraps a BrokerRequestEnvelope once. Only a user
         // broadcasting that wrapper itself needs an extra layer.
-        let mut payload = Arc::clone(&request.message);
-        if payload.as_ref().as_any().is::<BrokerRequestEnvelope>() {
-            payload = Arc::new(BrokerRequestEnvelope { message: payload });
-        }
+        let wrapped: SharedMessage;
+        let payload = if message.as_ref().as_any().is::<BrokerRequestEnvelope>() {
+            wrapped = Arc::new(BrokerRequestEnvelope {
+                message: message.clone(),
+            });
+            &wrapped
+        } else {
+            message
+        };
         for route in routes.drain(..) {
-            let envelope = Envelope::direct(crate::message::Payload::Shared(Arc::clone(&payload)));
+            let envelope = Envelope::direct(crate::message::Payload::Shared(Arc::clone(payload)));
             match route.channel().try_send(envelope) {
                 Ok(()) => {}
                 Err(TrySendError::Full(pending)) => waiting.push((route, pending)),
@@ -360,7 +395,8 @@ impl Broker {
     fn forward_to_ipc(
         ipc_sub_mgr: &Arc<RwLock<Option<Arc<SubscriptionManager>>>>,
         ipc_type_reg: &Arc<IpcTypeRegistry>,
-        request: &BrokerRequest,
+        type_id: TypeId,
+        message: &SharedMessage,
     ) {
         // Check if there's an active subscription manager
         let sub_mgr = {
@@ -374,15 +410,13 @@ impl Broker {
         };
 
         // Look up the type name in the IPC registry
-        let Some(type_name) = ipc_type_reg.get_type_name_by_id(&request.message_type_id) else {
-            trace!(type_id = ?request.message_type_id, "Type not registered for IPC, skipping forward");
+        let Some(type_name) = ipc_type_reg.get_type_name_by_id(&type_id) else {
+            trace!(?type_id, "Type not registered for IPC, skipping forward");
             return;
         };
 
         // Serialize the message payload to JSON for IPC transmission
-        let payload_json = match ipc_type_reg
-            .serialize_by_type_id(&request.message_type_id, request.message.as_ref())
-        {
+        let payload_json = match ipc_type_reg.serialize_by_type_id(&type_id, message.as_ref()) {
             Ok(json) => json,
             Err(e) => {
                 trace!(type_name, error = %e, "Failed to serialize payload for IPC forward");
@@ -417,6 +451,58 @@ mod tests {
         let handle = handle_with_id(id);
         Broker::subscribe(subscribers, type_id, (id.clone(), handle.clone()));
         handle
+    }
+
+    #[test]
+    fn a_custom_broker_still_receives_public_requests_with_type_names() {
+        use crate::traits::Broadcaster;
+        let runtime = crate::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (tx, mut rx) = crate::runtime::mpsc::channel(1);
+        let mut custom = ActorHandle::new(new_id("broker_main"), tx);
+        // Even identical identifiers do not make these the same mailbox.
+        custom.set_broker(handle_with_id(&custom.id()));
+        let mut publisher = handle_with_id(&new_id("publisher"));
+        publisher.set_broker(custom);
+        runtime.block_on(publisher.broadcast(42_u16));
+        let mail = rx.try_recv().unwrap();
+        let request = mail.message.into_value::<BrokerRequest>().unwrap();
+        assert_eq!(request.message_type_name, std::any::type_name::<u16>());
+        assert_eq!(request.message_type_id, TypeId::of::<u16>());
+        assert_eq!(
+            request.message.as_ref().as_any().downcast_ref::<u16>(),
+            Some(&42)
+        );
+    }
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn handle_and_explicit_broadcasts_share_the_same_order_and_barrier() {
+        use crate::traits::{Broadcaster, Request, Subscribable};
+
+        #[derive(Clone, Debug)]
+        struct Contents;
+        impl Request for Contents {
+            type Response = Vec<u32>;
+        }
+
+        let mut app = crate::common::ActonApp::launch_async().await;
+        let mut listener = app.new_actor::<Vec<u32>>();
+        listener.mutate_on_sync::<u32>(|actor, event| actor.model.push(*event.message()));
+        listener.mutate_on::<Contents>(|actor, event| {
+            let reply = event.reply_envelope();
+            let messages = std::mem::take(&mut actor.model);
+            Reply::pending(async move { reply.send(messages).await })
+        });
+        let listener = listener.start().await;
+        listener.subscribe::<u32>().await;
+        let broker = app.broker();
+        listener.broadcast(1_u32).await;
+        broker.send(BrokerRequest::new(2_u32)).await;
+        broker.broadcast(3_u32).await;
+        broker.ask(FlushBroadcasts).await.unwrap();
+        assert_eq!(listener.ask(Contents).await.unwrap(), [1, 2, 3]);
+        app.shutdown_all().await.unwrap();
     }
 
     #[test]
@@ -517,7 +603,13 @@ mod tests {
             );
         }
         let mut routes = Vec::new();
-        let waiting = Broker::fan_out(&subscribers, &mut routes, &BrokerRequest::new(1_u32));
+        let request = BrokerRequest::new(1_u32);
+        let waiting = Broker::fan_out(
+            &subscribers,
+            &mut routes,
+            request.message_type_id,
+            &request.message,
+        );
         assert!(routes.is_empty());
         assert_eq!(waiting.len(), 2);
         let (first, mut second) = if waiting[0].0 == a.reply_address() {
@@ -547,7 +639,12 @@ mod tests {
         let actor = ActorHandle::new(new_id("wrapper"), tx);
         let request = BrokerRequest::new(BrokerRequestEnvelope::new(3_u32));
         Broker::subscribe(&subscribers, request.message_type_id, (actor.id(), actor));
-        let waiting = Broker::fan_out(&subscribers, &mut Vec::new(), &request);
+        let waiting = Broker::fan_out(
+            &subscribers,
+            &mut Vec::new(),
+            request.message_type_id,
+            &request.message,
+        );
         assert!(waiting.is_empty());
         let delivery = rx.try_recv().unwrap();
         let wrapped = delivery
