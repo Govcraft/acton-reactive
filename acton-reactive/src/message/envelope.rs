@@ -19,37 +19,31 @@ use static_assertions::assert_impl_all;
 use crate::message::message_address::MessageAddress;
 use crate::message::Payload;
 
-/// Represents an envelope that carries a message within the actor system.
+/// The inbox identifies its recipient. A queued message only needs an
+/// address when the sender wants replies delivered somewhere else.
 #[derive(Debug)]
 pub struct Envelope {
     /// The message contained in the envelope.
     pub(crate) message: Payload,
     /// Direct sends share the recipient's exact mailbox for replies.
     pub(crate) reply_to: Option<MessageAddress>,
-    pub recipient: MessageAddress,
 }
 
 impl Envelope {
     /// Keeps an explicit return address, even when both mailboxes have the
     /// same name. A restart can give a new mailbox the old one's identity.
-    pub(crate) const fn new(
-        message: Payload,
-        reply_to: MessageAddress,
-        recipient: MessageAddress,
-    ) -> Self {
+    pub(crate) const fn new(message: Payload, reply_to: MessageAddress) -> Self {
         Self {
             message,
             reply_to: Some(reply_to),
-            recipient,
         }
     }
 
     /// Delivery and reply use the very same mailbox.
-    pub(crate) const fn direct(message: Payload, recipient: MessageAddress) -> Self {
+    pub(crate) const fn direct(message: Payload) -> Self {
         Self {
             message,
             reply_to: None,
-            recipient,
         }
     }
 }

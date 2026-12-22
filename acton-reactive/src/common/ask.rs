@@ -299,7 +299,7 @@ where
     // Move the only reply sender into the request. Keeping a copy
     // through the receive would hide a handler that never replies.
     let reply_address = MessageAddress::for_reply(reply_sender);
-    let envelope = Envelope::new(Payload::local(request), reply_address, recipient.clone());
+    let envelope = Envelope::new(Payload::local(request), reply_address);
     OutboundEnvelope::deliver(recipient.channel(), &cancellation_token, envelope).await?;
 
     let reply = reply_receiver.recv().await.map(|envelope| envelope.message);

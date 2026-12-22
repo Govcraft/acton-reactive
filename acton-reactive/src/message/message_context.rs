@@ -16,9 +16,8 @@
 
 use static_assertions::assert_impl_all;
 
-use crate::common::Envelope;
+use crate::common::{Envelope, NEVER};
 use crate::message::{MessageAddress, OutboundEnvelope};
-use crate::runtime::sync::CancellationToken;
 use crate::traits::ActonMessage;
 
 /// Represents a record of an event within the actor system.
@@ -38,14 +37,13 @@ pub struct MessageContext<S> {
     // envelope only if the handler actually asks for one.
     sender: Option<MessageAddress>,
     recipient: MessageAddress,
-    cancellation: CancellationToken,
 }
 
 impl<S> MessageContext<S> {
     /// An infallible handler owns its delivery. Move a unique payload into
     /// the context, or clone just the value for a shared broadcast. Fallible
     /// handlers keep the original envelope for error recovery.
-    pub(crate) fn from_owned(envelope: Envelope, token: &CancellationToken) -> Option<Self>
+    pub(crate) fn from_owned(envelope: Envelope, recipient: MessageAddress) -> Option<Self>
     where
         S: ActonMessage + Clone,
     {
@@ -53,7 +51,7 @@ impl<S> MessageContext<S> {
         if crate::common::ipc::security::message_context(envelope.message.as_ref()).is_some() {
             let payload = crate::common::ipc::security::message_payload(envelope.message.as_ref());
             let value = payload.as_any().downcast_ref::<S>()?.clone();
-            return Some(Self::from_delivery(value, &envelope, token));
+            return Some(Self::from_delivery(value, &envelope, recipient));
         }
 
         Some(Self {
@@ -61,15 +59,14 @@ impl<S> MessageContext<S> {
             ipc_context: None,
             message: envelope.message.into_value().ok()?,
             sender: envelope.reply_to,
-            recipient: envelope.recipient,
-            cancellation: token.clone(),
+            recipient,
         })
     }
 
     pub(crate) fn from_delivery(
         message: S,
         envelope: &Envelope,
-        token: &CancellationToken,
+        recipient: MessageAddress,
     ) -> Self {
         Self {
             #[cfg(feature = "ipc")]
@@ -77,8 +74,7 @@ impl<S> MessageContext<S> {
                 .cloned(),
             message,
             sender: envelope.reply_to.clone(),
-            recipient: envelope.recipient.clone(),
-            cancellation: token.clone(),
+            recipient,
         }
     }
 
@@ -101,7 +97,7 @@ impl<S> MessageContext<S> {
         OutboundEnvelope::new_with_recipient(
             self.sender().clone(),
             self.recipient.clone(),
-            self.cancellation.clone(),
+            NEVER.clone(),
         )
     }
 
@@ -115,7 +111,7 @@ impl<S> MessageContext<S> {
         OutboundEnvelope::new_with_recipient(
             self.recipient.clone(),
             recipient.clone(),
-            self.cancellation.clone(),
+            NEVER.clone(),
         )
     }
 
@@ -142,8 +138,8 @@ mod tests {
     #[test]
     fn a_direct_delivery_reuses_the_recipient_for_both_directions() {
         let address = MessageAddress::new(mpsc::channel(1).0, Ern::default());
-        let mail = Envelope::direct(Payload::local(7_u32), address.clone());
-        let ctx = MessageContext::<u32>::from_owned(mail, &CancellationToken::new()).unwrap();
+        let mail = Envelope::direct(Payload::local(7_u32));
+        let ctx = MessageContext::<u32>::from_owned(mail, address.clone()).unwrap();
         for route in [ctx.origin_envelope(), ctx.reply_envelope()] {
             assert!(route.reply_to().channel().same_channel(address.channel()));
             assert!(route
@@ -160,10 +156,9 @@ mod tests {
         let id = Ern::default();
         let first = MessageAddress::new(mpsc::channel(1).0, id.clone());
         let next = MessageAddress::new(mpsc::channel(1).0, id);
-        let mail = Envelope::new(Payload::local(17_u32), first.clone(), next.clone());
-        let token = CancellationToken::new();
-        let borrowed = MessageContext::from_delivery(17_u32, &mail, &token);
-        let owned = MessageContext::<u32>::from_owned(mail, &token).unwrap();
+        let mail = Envelope::new(Payload::local(17_u32), first.clone());
+        let borrowed = MessageContext::from_delivery(17_u32, &mail, next.clone());
+        let owned = MessageContext::<u32>::from_owned(mail, next.clone()).unwrap();
         for ctx in [owned, borrowed] {
             let reply = ctx.reply_envelope();
             assert!(reply.reply_to().channel().same_channel(next.channel()));

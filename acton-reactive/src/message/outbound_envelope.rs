@@ -240,7 +240,7 @@ impl OutboundEnvelope {
             .as_ref()
             .unwrap_or(&self.return_address);
 
-        let envelope = Envelope::new(message, self.return_address.clone(), target_address.clone());
+        let envelope = Envelope::new(message, self.return_address.clone());
         Self::deliver(target_address.channel(), &self.cancellation_token, envelope)
     }
 
@@ -315,11 +315,7 @@ impl OutboundEnvelope {
             .recipient_address
             .as_ref()
             .unwrap_or(&self.return_address);
-        let envelope = Envelope::new(
-            Payload::Shared(message),
-            self.return_address.clone(),
-            target.clone(),
-        );
+        let envelope = Envelope::new(Payload::Shared(message), self.return_address.clone());
         match target.channel().try_send(envelope) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(IpcError::TargetBusy),

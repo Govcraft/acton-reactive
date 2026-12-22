@@ -247,7 +247,7 @@ impl Broker {
         subscribers: &Subscribers,
         routes: &mut Vec<MessageAddress>,
         request: &BrokerRequest,
-    ) -> Vec<Envelope> {
+    ) -> Vec<(MessageAddress, Envelope)> {
         let mut waiting = Vec::new();
         let Some(entries) = subscribers.get(&request.message_type_id) else {
             return waiting;
@@ -263,13 +263,10 @@ impl Broker {
             payload = Arc::new(BrokerRequestEnvelope { message: payload });
         }
         for route in routes.drain(..) {
-            let envelope = Envelope::direct(
-                crate::message::Payload::Shared(Arc::clone(&payload)),
-                route.clone(),
-            );
+            let envelope = Envelope::direct(crate::message::Payload::Shared(Arc::clone(&payload)));
             match route.channel().try_send(envelope) {
                 Ok(()) => {}
-                Err(TrySendError::Full(pending)) => waiting.push(pending),
+                Err(TrySendError::Full(pending)) => waiting.push((route, pending)),
                 Err(TrySendError::Closed(_)) => Self::log_closed(&route),
             }
         }
@@ -279,9 +276,8 @@ impl Broker {
     /// A full subscriber must not block delivery to other full subscribers
     /// that become ready first. The broker awaits the entire batch before it
     /// processes a flush, a subscription change or another publication.
-    async fn deliver_waiting(waiting: Vec<Envelope>) {
-        join_all(waiting.into_iter().map(|pending| async move {
-            let route = pending.recipient.clone();
+    async fn deliver_waiting(waiting: Vec<(MessageAddress, Envelope)>) {
+        join_all(waiting.into_iter().map(|(route, pending)| async move {
             if route.channel().send(pending).await.is_err() {
                 Self::log_closed(&route);
             }
@@ -488,7 +484,10 @@ mod tests {
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending());
         let delivered = fast_rx.try_recv().unwrap();
-        assert_eq!(delivered.recipient, fast.reply_address());
+        assert_eq!(
+            delivered.message.as_ref().as_any().downcast_ref::<u32>(),
+            Some(&1)
+        );
         assert!(delivered.reply_to.is_none());
         assert!(subscribers.try_get_mut(&key).is_present());
         drop(slow_rx);
@@ -522,7 +521,7 @@ mod tests {
         let waiting = Broker::fan_out(&subscribers, &mut routes, &BrokerRequest::new(1_u32));
         assert!(routes.is_empty());
         assert_eq!(waiting.len(), 2);
-        let (first, mut second) = if waiting[0].recipient == a.reply_address() {
+        let (first, mut second) = if waiting[0].0 == a.reply_address() {
             (a_rx, b_rx)
         } else {
             (b_rx, a_rx)

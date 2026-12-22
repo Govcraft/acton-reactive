@@ -30,7 +30,7 @@ use crate::actor::supervision::Supervision;
 use crate::actor::{
     ActorConfig, Escalation, ManagedActor, RestartPolicy, Started, SupervisionStrategy,
 };
-use crate::common::{ActorHandle, ActorRuntime, Envelope, FutureBox, ReactorItem, NEVER};
+use crate::common::{ActorHandle, ActorRuntime, Envelope, FutureBox, ReactorItem};
 use crate::message::MessageContext;
 use crate::prelude::ActonMessage;
 use crate::traits::{ActonMessageReply, ActorHandleInterface};
@@ -155,7 +155,8 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding mutable message handler");
         let handler_box = Box::new(
             move |actor: &mut ManagedActor<Started, State>, envelope: Envelope| -> FutureBox {
-                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                let Some(mut msg_context) =
+                    MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
                     error!(
                         type_name = std::any::type_name::<M>(),
@@ -208,7 +209,8 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding sync mutable message handler");
         let handler_box = Box::new(
             move |actor: &mut ManagedActor<Started, State>, envelope: Envelope| {
-                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                let Some(mut msg_context) =
+                    MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
                     error!(
                         type_name = std::any::type_name::<M>(),
@@ -272,8 +274,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 };
                 // Downcast the error to &E
                 if let Some(specific_err) = err.downcast_ref::<E>() {
-                    let mut msg_context =
-                        MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
+                    let mut msg_context = MessageContext::from_delivery(
+                        concrete_msg.clone(),
+                        envelope,
+                        actor.handle.reply_address(),
+                    );
                     error_handler(actor, &mut msg_context, specific_err)
                 } else {
                     // If type doesn't match, do nothing
@@ -341,7 +346,8 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding read-only message handler");
         let handler_box = Box::new(
             move |actor: &ManagedActor<Started, State>, envelope: Envelope| -> FutureBox {
-                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                let Some(mut msg_context) =
+                    MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
                     error!(
                         type_name = std::any::type_name::<M>(),
@@ -393,7 +399,8 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding sync read-only message handler");
         let handler_box = Box::new(
             move |actor: &ManagedActor<Started, State>, envelope: Envelope| {
-                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                let Some(mut msg_context) =
+                    MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
                     error!(
                         type_name = std::any::type_name::<M>(),
@@ -487,8 +494,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     "Downcast successful for message type: {}",
                     std::any::type_name::<M>()
                 );
-                let mut msg_context =
-                    MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
+                let mut msg_context = MessageContext::from_delivery(
+                    concrete_msg.clone(),
+                    envelope,
+                    actor.handle.reply_address(),
+                );
                 let fut = message_processor(actor, &mut msg_context);
                 Box::pin(async move {
                     match fut.await {
@@ -545,8 +555,11 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     "Downcast successful for message type: {}",
                     std::any::type_name::<M>()
                 );
-                let mut msg_context =
-                    MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
+                let mut msg_context = MessageContext::from_delivery(
+                    concrete_msg.clone(),
+                    envelope,
+                    actor.handle.reply_address(),
+                );
                 let fut = message_processor(actor, &mut msg_context);
                 Box::pin(async move {
                     match fut.await {

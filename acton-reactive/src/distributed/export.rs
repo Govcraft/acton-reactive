@@ -116,7 +116,6 @@ impl Export {
                     let envelope = Envelope::new(
                         crate::message::Payload::local(message),
                         MessageAddress::default(),
-                        actor.reply_address(),
                     );
                     actor
                         .outbox()
