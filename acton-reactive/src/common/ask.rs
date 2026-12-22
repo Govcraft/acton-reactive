@@ -49,14 +49,13 @@
 
 use std::any::type_name;
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::runtime::mpsc;
 use crate::runtime::sync::CancellationToken;
 use tracing::{instrument, trace};
 
-use crate::message::{Envelope, MessageAddress, MessageError, OutboundEnvelope};
+use crate::message::{Envelope, MessageAddress, MessageError, OutboundEnvelope, Payload};
 use crate::traits::{ActonMessage, Request};
 
 /// The reply channel holds one slot, because `ask` awaits exactly one answer.
@@ -245,26 +244,17 @@ impl From<MessageError> for AskError {
 /// and is it the answer the request asked for — can be tested by calling a function and
 /// comparing a value, with no runtime and no actors. `None` stands for "the reply
 /// channel closed", which is how the no-hang guarantee reports itself.
-pub fn classify_reply<R>(reply: Option<Arc<dyn ActonMessage + Send + Sync>>) -> Result<R, AskError>
+fn classify_reply<R>(reply: Option<Payload>) -> Result<R, AskError>
 where
     R: ActonMessage + Clone,
 {
-    let Some(message) = reply else {
-        return Err(AskError::NoReply);
-    };
-
-    // Check the payload before erasing Debug so a mismatch can still name
-    // the actual reply. The normal private inbox has the only copy.
-    if !message.as_ref().as_any().is::<R>() {
-        return Err(AskError::UnexpectedReply {
+    reply
+        .ok_or(AskError::NoReply)?
+        .into_value()
+        .map_err(|message| AskError::UnexpectedReply {
             expected: type_name::<R>(),
             received: format!("{message:?}"),
-        });
-    }
-    let reply: Arc<dyn std::any::Any + Send + Sync> = message;
-    Ok(Arc::unwrap_or_clone(
-        reply.downcast::<R>().expect("reply type checked above"),
-    ))
+        })
 }
 
 /// Sends `request` to `recipient` and awaits its reply, giving up after `timeout`.
@@ -309,7 +299,7 @@ where
     // Move the only reply sender into the request. Keeping a copy
     // through the receive would hide a handler that never replies.
     let reply_address = MessageAddress::for_reply(reply_sender);
-    let envelope = Envelope::new(Arc::new(request), reply_address, recipient.clone());
+    let envelope = Envelope::new(Payload::local(request), reply_address, recipient.clone());
     OutboundEnvelope::deliver(recipient.channel(), &cancellation_token, envelope).await?;
 
     let reply = reply_receiver.recv().await.map(|envelope| envelope.message);
@@ -321,6 +311,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Count {
@@ -341,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_reply_of_the_declared_type_is_returned_to_the_caller() {
-        let reply: Arc<dyn ActonMessage + Send + Sync> = Arc::new(Count { value: 7 });
+        let reply = Payload::local(Count { value: 7 });
         let outcome = classify_reply::<Count>(Some(reply));
         assert_eq!(outcome, Ok(Count { value: 7 }));
     }
@@ -349,7 +340,8 @@ mod tests {
     #[test]
     fn extracting_a_shared_reply_leaves_other_owners_intact() {
         let shared = Arc::new(vec![7_u8; 256]);
-        let mut received = classify_reply::<Vec<u8>>(Some(shared.clone())).unwrap();
+        let mut received =
+            classify_reply::<Vec<u8>>(Some(Payload::Shared(shared.clone()))).unwrap();
         received[0] = 42;
         assert_eq!(shared[0], 7);
     }
@@ -357,7 +349,7 @@ mod tests {
     /// A handler answering with the wrong type must not be mistaken for a lost reply.
     #[test]
     fn a_reply_of_another_type_is_reported_rather_than_discarded() {
-        let reply: Arc<dyn ActonMessage + Send + Sync> = Arc::new(SomethingElse);
+        let reply = Payload::local(SomethingElse);
 
         match classify_reply::<Count>(Some(reply)) {
             Err(AskError::UnexpectedReply { expected, received }) => {

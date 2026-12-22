@@ -828,7 +828,10 @@ impl ActorHandleInterface for ActorHandle {
     async fn send(&self, message: impl ActonMessage) {
         use crate::runtime::mpsc::error::TrySendError;
 
-        let envelope = Envelope::direct(Arc::new(message), self.reply_address());
+        let envelope = Envelope::direct(
+            crate::message::Payload::local(message),
+            self.reply_address(),
+        );
         // A direct handle has no cancellation token to race against the
         // mailbox. Keep the waiter out of the ordinary send future.
         let channel = self.outbox();

@@ -25,6 +25,7 @@ use tracing::{error, instrument, trace};
 
 use crate::common::{ActorSender, Envelope, MessageError};
 use crate::message::message_address::MessageAddress;
+use crate::message::Payload;
 use crate::runtime::mpsc::error::TrySendError;
 use crate::runtime::sync::CancellationToken;
 use crate::traits::ActonMessage;
@@ -143,16 +144,13 @@ impl OutboundEnvelope {
     pub fn reply(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
         let envelope = self.clone();
         crate::runtime::spawn(async move {
-            envelope.send_message_inner(Arc::new(message)).await;
+            envelope.send_message_inner(Payload::local(message)).await;
         });
         Ok(())
     }
 
-    pub(crate) fn send_message_inner(
-        &self,
-        message: Arc<dyn ActonMessage + Send + Sync>,
-    ) -> impl Future<Output = ()> + '_ {
-        self.try_send_dyn(message).map(|result| {
+    fn send_message_inner(&self, message: Payload) -> impl Future<Output = ()> + '_ {
+        self.try_send_payload(message).map(|result| {
             if let Err(error) = result {
                 error!(sender = %self.return_address.id(), %error, "Message delivery failed");
             }
@@ -161,8 +159,6 @@ impl OutboundEnvelope {
 
     /// Sends a message asynchronously using this envelope.
     ///
-    /// This method takes the message payload, wraps it in an `Arc`, and calls the
-    /// internal `send_message_inner` to dispatch it to the recipient's channel.
     /// The recipient is determined by `recipient_address` if `Some`, otherwise it
     /// defaults to `return_address`.
     ///
@@ -175,8 +171,7 @@ impl OutboundEnvelope {
     /// * `message`: The message payload to send. Must implement [`ActonMessage`] and be `'static`.
     #[instrument(skip(self, message), level = "trace", fields(message_type = std::any::type_name_of_val(&message)))]
     pub async fn send(&self, message: impl ActonMessage + 'static) {
-        // Arc the message and call the internal async sender.
-        self.send_message_inner(Arc::new(message)).await;
+        self.send_message_inner(Payload::local(message)).await;
     }
 
     /// Sends a message asynchronously with explicit error handling.
@@ -207,7 +202,7 @@ impl OutboundEnvelope {
     /// Uses a fast-path with `try_send()` for the common case when the channel has capacity.
     #[instrument(skip(self, message), level = "trace", fields(message_type = std::any::type_name_of_val(&message)))]
     pub async fn try_send(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
-        self.try_send_dyn(Arc::new(message)).await
+        self.try_send_payload(Payload::local(message)).await
     }
 
     /// Sends an already-erased message with explicit error handling.
@@ -231,6 +226,13 @@ impl OutboundEnvelope {
     pub(crate) fn try_send_dyn(
         &self,
         message: Arc<dyn ActonMessage + Send + Sync>,
+    ) -> impl Future<Output = Result<(), MessageError>> + '_ {
+        self.try_send_payload(Payload::Shared(message))
+    }
+
+    fn try_send_payload(
+        &self,
+        message: Payload,
     ) -> impl Future<Output = Result<(), MessageError>> + '_ {
         // Determine the target address: recipient if Some, otherwise return_address.
         let target_address = self
@@ -280,7 +282,7 @@ impl OutboundEnvelope {
     #[cfg(feature = "ipc")]
     #[instrument(skip(self, message), level = "trace")]
     pub async fn send_arc(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
-        self.send_message_inner(message).await;
+        self.send_message_inner(Payload::Shared(message)).await;
     }
 
     /// Tries to send an Arc-wrapped message without blocking.
@@ -313,7 +315,11 @@ impl OutboundEnvelope {
             .recipient_address
             .as_ref()
             .unwrap_or(&self.return_address);
-        let envelope = Envelope::new(message, self.return_address.clone(), target.clone());
+        let envelope = Envelope::new(
+            Payload::Shared(message),
+            self.return_address.clone(),
+            target.clone(),
+        );
         match target.channel().try_send(envelope) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(IpcError::TargetBusy),

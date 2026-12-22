@@ -114,7 +114,7 @@ impl Export {
                     let message = decode::<M>(value)?;
                     // A one-way message must never create a reply loop back to the actor.
                     let envelope = Envelope::new(
-                        Arc::new(message),
+                        crate::message::Payload::local(message),
                         MessageAddress::default(),
                         actor.reply_address(),
                     );

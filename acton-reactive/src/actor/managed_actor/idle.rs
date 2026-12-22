@@ -266,7 +266,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         // Wrap handler for dynamic dispatch
         let handler_box: Box<crate::common::ErrorHandler<State>> =
             Box::new(move |actor, envelope, err| {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+                let Some(concrete_msg) = downcast_message::<M>(envelope.message.as_ref()) else {
                     // If type doesn't match, do nothing
                     return Box::pin(async {});
                 };
@@ -473,7 +473,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             move |actor: &ManagedActor<Started, State>,
                   envelope: &mut Envelope|
                   -> crate::common::FutureBoxResult {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+                let Some(concrete_msg) = downcast_message::<M>(envelope.message.as_ref()) else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Read-only Result handler called with incompatible message type (downcast failed)"
@@ -531,7 +531,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             move |actor: &mut ManagedActor<Started, State>,
                   envelope: &mut Envelope|
                   -> crate::common::FutureBoxResult {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+                let Some(concrete_msg) = downcast_message::<M>(envelope.message.as_ref()) else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Result handler called with incompatible message type (downcast failed)"

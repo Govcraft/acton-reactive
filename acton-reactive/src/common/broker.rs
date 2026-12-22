@@ -263,7 +263,10 @@ impl Broker {
             payload = Arc::new(BrokerRequestEnvelope { message: payload });
         }
         for route in routes.drain(..) {
-            let envelope = Envelope::direct(Arc::clone(&payload), route.clone());
+            let envelope = Envelope::direct(
+                crate::message::Payload::Shared(Arc::clone(&payload)),
+                route.clone(),
+            );
             match route.channel().try_send(envelope) {
                 Ok(()) => {}
                 Err(TrySendError::Full(pending)) => waiting.push(pending),

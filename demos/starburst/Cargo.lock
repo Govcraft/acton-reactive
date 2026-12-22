@@ -45,6 +45,7 @@ dependencies = [
  "dashmap",
  "dyn-clone",
  "futures-util",
+ "inline_dyn",
  "serde",
  "static_assertions",
  "toml",
@@ -203,6 +204,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "elain"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ba39bdf557eef05f2c1c2e986cbab6b85329b922e7606e5b63ee4c5037ba77a"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -303,6 +310,17 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+]
+
+[[package]]
+name = "inline_dyn"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddb8c6671ebb164828129e1b5b49b16d2e4c8008cdfd0e29a64dfe5d96c2ace6"
+dependencies = [
+ "cfg-if",
+ "elain",
+ "static_assertions",
 ]
 
 [[package]]

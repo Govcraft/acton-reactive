@@ -49,6 +49,7 @@ pub use signal::{ChildTerminated, SystemSignal};
 pub use envelope::Envelope;
 pub use message_context::MessageContext;
 pub use message_error::MessageError;
+pub use payload::Payload;
 pub use signal::CascadeTerminate;
 pub use subscribe_broker::SubscribeBroker;
 pub use supervision_registration::{
@@ -75,6 +76,7 @@ mod message_context;
 mod message_error;
 /// Defines [`OutboundEnvelope`].
 mod outbound_envelope;
+mod payload;
 /// Defines [`SystemSignal`].
 mod signal;
 /// Defines [`SubscribeBroker`] message.

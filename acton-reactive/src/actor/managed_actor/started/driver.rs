@@ -91,10 +91,11 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
         // Preserve the routing addresses when unwrapping a broker message.
         if let Some(request) = envelope
             .message
+            .as_ref()
             .as_any()
             .downcast_ref::<BrokerRequestEnvelope>()
         {
-            envelope.message = request.message.clone();
+            envelope.message = crate::message::Payload::Shared(request.message.clone());
         }
         #[cfg(feature = "ipc")]
         if revoked(&envelope) {

@@ -1296,6 +1296,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         while let Ok(envelope) = self.inbox.try_recv() {
             if let Some(started) = envelope
                 .message
+                .as_ref()
                 .as_any()
                 .downcast_ref::<SupervisedChildStarted>()
             {
@@ -1486,6 +1487,7 @@ mod tests {
             .expect("the inbox is open");
         let started = envelope
             .message
+            .as_ref()
             .as_any()
             .downcast_ref::<SupervisedChildStarted>()
             .expect("a start task sends nothing else")

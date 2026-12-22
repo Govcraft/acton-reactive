@@ -14,18 +14,16 @@
  * limitations under that License.
  */
 
-use std::sync::Arc;
-
 use static_assertions::assert_impl_all;
 
 use crate::message::message_address::MessageAddress;
-use crate::traits::ActonMessage;
+use crate::message::Payload;
 
 /// Represents an envelope that carries a message within the actor system.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Envelope {
     /// The message contained in the envelope.
-    pub message: Arc<dyn ActonMessage + Send + Sync + 'static>,
+    pub(crate) message: Payload,
     /// Direct sends share the recipient's exact mailbox for replies.
     pub(crate) reply_to: Option<MessageAddress>,
     pub recipient: MessageAddress,
@@ -34,8 +32,8 @@ pub struct Envelope {
 impl Envelope {
     /// Keeps an explicit return address, even when both mailboxes have the
     /// same name. A restart can give a new mailbox the old one's identity.
-    pub fn new(
-        message: Arc<dyn ActonMessage + Send + Sync + 'static>,
+    pub(crate) const fn new(
+        message: Payload,
         reply_to: MessageAddress,
         recipient: MessageAddress,
     ) -> Self {
@@ -47,10 +45,7 @@ impl Envelope {
     }
 
     /// Delivery and reply use the very same mailbox.
-    pub(crate) fn direct(
-        message: Arc<dyn ActonMessage + Send + Sync>,
-        recipient: MessageAddress,
-    ) -> Self {
+    pub(crate) const fn direct(message: Payload, recipient: MessageAddress) -> Self {
         Self {
             message,
             reply_to: None,

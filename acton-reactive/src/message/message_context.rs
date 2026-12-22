@@ -14,9 +14,6 @@
  * limitations under that License.
  */
 
-use std::any::Any;
-use std::sync::Arc;
-
 use static_assertions::assert_impl_all;
 
 use crate::common::Envelope;
@@ -59,11 +56,10 @@ impl<S> MessageContext<S> {
             return Some(Self::from_delivery(value, &envelope, token));
         }
 
-        let payload: Arc<dyn Any + Send + Sync> = envelope.message;
         Some(Self {
             #[cfg(feature = "ipc")]
             ipc_context: None,
-            message: Arc::unwrap_or_clone(payload.downcast::<S>().ok()?),
+            message: envelope.message.into_value().ok()?,
             sender: envelope.reply_to,
             recipient: envelope.recipient,
             cancellation: token.clone(),
@@ -139,13 +135,14 @@ assert_impl_all!(MessageContext<u32>: std::panic::UnwindSafe, std::panic::RefUnw
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::Payload;
     use crate::runtime::mpsc;
     use acton_ern::Ern;
 
     #[test]
     fn a_direct_delivery_reuses_the_recipient_for_both_directions() {
         let address = MessageAddress::new(mpsc::channel(1).0, Ern::default());
-        let mail = Envelope::direct(Arc::new(7_u32), address.clone());
+        let mail = Envelope::direct(Payload::local(7_u32), address.clone());
         let ctx = MessageContext::<u32>::from_owned(mail, &CancellationToken::new()).unwrap();
         for route in [ctx.origin_envelope(), ctx.reply_envelope()] {
             assert!(route.reply_to().channel().same_channel(address.channel()));
@@ -163,7 +160,7 @@ mod tests {
         let id = Ern::default();
         let first = MessageAddress::new(mpsc::channel(1).0, id.clone());
         let next = MessageAddress::new(mpsc::channel(1).0, id);
-        let mail = Envelope::new(Arc::new(17_u32), first.clone(), next.clone());
+        let mail = Envelope::new(Payload::local(17_u32), first.clone(), next.clone());
         let token = CancellationToken::new();
         let borrowed = MessageContext::from_delivery(17_u32, &mail, &token);
         let owned = MessageContext::<u32>::from_owned(mail, &token).unwrap();
