@@ -36,9 +36,10 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    apart, approach, captures, drag, fly, force, gathered, halo, huddle, scaled, shove, span,
-    spirals, stride, tears, Body, Bulk, Care, Currents, Extent, Gathering, Point, Pulls, Swarm,
-    Well, BLAST, CLEARANCE, COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
+    apart, approach, captures, drag, fly, force, gathered, halo, huddle, length, plus, scaled,
+    shove, span, spirals, stride, tears, Body, Bulk, Care, Currents, Extent, Gathering, Masses,
+    Numbered, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HIT, HUDDLE, NEARBY,
+    QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
     buried, burned, collapses, core, ending, forged, fuel, level, might, overgrown, overloaded,
@@ -671,8 +672,8 @@ impl Star {
             .near
             .iter()
             .map(|other| {
-                let far = span(other.at, self.at) / GRAIN;
-                other.weight / far.mul_add(far, 1.0)
+                let far = length((span(other.at, self.at) / GRAIN, 1.0));
+                other.weight / (far * far)
             })
             .collect();
         let winds = if shed > 0.0 && weights.iter().any(|weight| *weight > 0.0) {
@@ -967,9 +968,10 @@ struct Roamed {
     closing: bool,
 }
 
-/// The answer: the other masses out there, which pull on its stars.
+/// The sky tells a cluster of all the others out there, which pull on its
+/// stars.
 #[acton_message]
-struct Outside(Vec<Well>);
+struct Outside(Arc<Atlas>);
 
 /// A cluster has gas enough for a new star and asks for a number no
 /// star has.
@@ -1056,6 +1058,9 @@ const FEW: usize = 4;
 /// itself. The pull of everything else reaches it through its region.
 const CLOSEST: usize = 4;
 
+/// How close a cluster has to be for a star to follow where it goes.
+const CLOSE_BY: f64 = 0.25;
+
 /// How far a cluster looks for the bodies close to one of its stars.
 const VICINITY: f64 = 3.0 * GRAIN;
 
@@ -1113,11 +1118,6 @@ async fn recover(keeper: Option<&ActorHandle>, lost: Matter) {
     if let (Some(keeper), true) = (keeper, lost.mass() > 0.0) {
         tell(keeper, Fallback(lost)).await;
     }
-}
-
-/// How long a pull is, as a number.
-fn strength(pull: Point) -> f64 {
-    pull.0.hypot(pull.1)
 }
 
 /// Lights the fuse of a star: its supernova follows in a moment.
@@ -1178,7 +1178,7 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         watch.report(model.looks());
         // A fast star says where it is more often,
         // and so does one that something heavy pulls round.
-        let next = stride(usual, model.speed, strength(model.bend));
+        let next = stride(usual, model.speed, length(model.bend));
         let here = Where {
             star: model.id,
             body: Body {
@@ -1386,7 +1386,7 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             matter: model.matter,
             core: model.core(),
             ghost: model.ghost,
-            speed: strength(model.speed),
+            speed: length(model.speed),
             heat: model.heat,
             light: model.light,
             blast: model.laws.blast(model.matter.mass()),
@@ -1745,7 +1745,7 @@ struct Charted {
 #[derive(Clone, Debug, Default)]
 struct Chart {
     swarm: Swarm<Told>,
-    moves: BTreeMap<u32, Charted>,
+    moves: Numbered<Charted>,
 }
 
 impl Told {
@@ -1754,16 +1754,12 @@ impl Told {
         let (at, since) = (self.well.body.at, now.saturating_duration_since(self.when));
         // One that has not been heard of for long may be anywhere.
         let since = since.as_secs_f64().min(1.0);
-        let on = |at: f64, speed: f64, bend: f64| {
-            let half = bend * since / 2.0;
-            ((speed + half).mul_add(since, at), speed + half + half)
-        };
-        let (x, across) = on(at.0, self.well.speed.0, self.bend.0);
-        let (y, down) = on(at.1, self.well.speed.1, self.bend.1);
+        let (speed, half) = (self.well.speed, scaled(self.bend, since / 2.0));
+        let at = plus(at, scaled(plus(speed, half), since));
         let mass = self.well.body.mass;
         Well {
-            body: Body { at: (x, y), mass },
-            speed: (across, down),
+            body: Body { at, mass },
+            speed: plus(speed, scaled(half, 2.0)),
             ..self.well
         }
     }
@@ -1809,23 +1805,22 @@ impl Chart {
     /// The stars that come within `radius` of a way in the next `ahead`
     /// seconds, the closest first.
     fn passing(&self, way: (Point, Point), ahead: f64, radius: f64, now: Instant) -> Vec<Passer> {
+        let mut passing = Vec::new();
         // Each has moved since it was charted, but not far.
-        let mut passing: Vec<Passer> = self
-            .swarm
-            .near(way.0, radius + STRIDE)
-            .filter_map(|(star, told)| {
-                let well = told.by(now);
-                let (when, far) = approach(way, (well.body.at, well.speed), ahead);
-                (far <= radius).then_some(Passer {
+        self.swarm.near(way.0, radius + STRIDE, |star, told| {
+            let well = told.by(now);
+            let (when, far) = approach(way, (well.body.at, well.speed), ahead);
+            if far <= radius {
+                passing.push(Passer {
                     star,
                     well,
                     kind: told.kind,
                     when,
                     far,
-                })
-            })
-            .collect();
-        passing.sort_by(|a, b| a.far.total_cmp(&b.far).then(a.star.cmp(&b.star)));
+                });
+            }
+        });
+        passing.sort_unstable_by(|a, b| a.far.total_cmp(&b.far).then(a.star.cmp(&b.star)));
         passing
     }
 
@@ -1969,6 +1964,47 @@ impl Chart {
     }
 }
 
+/// A cluster on the map of all of them.
+#[derive(Clone, Copy, Debug)]
+struct Site {
+    cluster: u32,
+    hub: Gathering,
+    // It takes in no more stars.
+    closing: bool,
+}
+
+/// All the clusters there are, as they were when it was drawn.
+///
+/// The sky draws one now and then, and shares it with every cluster.
+#[derive(Clone, Debug, Default)]
+struct Atlas {
+    sites: Masses<Site>,
+    drawn: Option<Instant>,
+}
+
+impl Atlas {
+    fn draw(sites: impl IntoIterator<Item = Site>, now: Instant) -> Self {
+        let wells = sites.into_iter().map(|site| (site.hub.well(), site));
+        Self {
+            sites: Masses::new(wells.collect()),
+            drawn: Some(now),
+        }
+    }
+
+    /// How many seconds old it is.
+    fn age(&self, now: Instant) -> f64 {
+        self.drawn
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
+            .as_secs_f64()
+    }
+
+    /// Where this cluster is on it, and how heavy.
+    fn site(&self, cluster: u32) -> Option<Body> {
+        let mut each = self.sites.each();
+        each.find_map(|(well, site)| (site.cluster == cluster).then_some(well.body))
+    }
+}
+
 /// A star of a region.
 #[derive(Clone, Debug, Default)]
 struct Member {
@@ -1989,6 +2025,8 @@ struct Member {
 #[derive(Clone, Debug, Default)]
 struct Inner {
     hub: Gathering,
+    // When it last said what it adds up to.
+    heard: Option<Instant>,
     handle: Option<Arc<ActorHandle>>,
     // Stars that are to move in once it has started.
     waiting: Vec<u32>,
@@ -2009,22 +2047,23 @@ struct Region {
     // The region around it. The sky has none.
     around: Option<Arc<ActorHandle>>,
     gas: Matter,
-    stars: BTreeMap<u32, Member>,
+    stars: Numbered<Member>,
     chart: Chart,
     // The clusters in it, and which star is in which. A star it lists
     // here is supervised by that cluster and not by this region.
     clusters: BTreeMap<u32, Inner>,
-    homes: BTreeMap<u32, u32>,
+    homes: Numbered<u32>,
     founded: u32,
     // The numbers no star has, and how often each has been given out.
     spare: BTreeSet<u32>,
-    lives: BTreeMap<u32, u32>,
-    // What its stars add up to, the singularities among them, and what
-    // is outside.
+    lives: Numbered<u32>,
+    // What its stars add up to, and the singularities among them.
     hub: Gathering,
     counted_at: Option<Instant>,
     giants: Vec<u32>,
-    outside: Vec<Well>,
+    // All the clusters, and where on that map this one is, if it is one.
+    atlas: Arc<Atlas>,
+    site: Option<Body>,
     // Stars that wait for gas to form of.
     hopeful: Vec<Gather>,
     // How many stars it has taken in, and how often it has looked.
@@ -2048,20 +2087,31 @@ impl Region {
     fn pulls(&self, here: &Where, near: &[Passer], now: Instant) -> (Pulls, Vec<(u32, Well)>) {
         let (star, chart, at) = (here.star, &self.chart, here.body.at);
         let names = chart.pullers(star);
-        let single = |other: &u32| *other != star && !names.contains(other);
-        let (close, light): (Vec<&Passer>, Vec<&Passer>) = near
-            .iter()
-            .filter(|other| single(&other.star))
-            .partition(|other| other.well.body.mass > HEAVY || other.far <= VICINITY);
-        let giants = self.giants.iter().copied().filter(single);
-        let others: BTreeSet<u32> = close.iter().map(|other| other.star).chain(giants).collect();
-        let mut wells: Vec<Well> = others
-            .iter()
-            .filter_map(|other| chart.well(*other, now))
-            .collect();
-        wells.extend(&self.outside);
-        wells.extend(self.clusters.values().map(|inner| inner.hub.well()));
-        let steady = if self.around.is_some() {
+        let mut steady = (0.0, 0.0);
+        let mut others = Vec::new();
+        let mut wells = Vec::new();
+        for other in near.iter().filter(|other| !names.contains(&other.star)) {
+            if other.well.body.mass > HEAVY || other.far <= VICINITY {
+                others.push(other.star);
+                wells.push(other.well);
+            } else if self.around.is_none() {
+                // Out in the sky nobody pulls for the light ones further
+                // off.
+                steady = other.well.adds(steady, at);
+            }
+        }
+        for giant in &self.giants {
+            if *giant != star && !names.contains(giant) && !others.contains(giant) {
+                others.push(*giant);
+                wells.extend(chart.well(*giant, now));
+            }
+        }
+        // What holds itself together does not expand. Did a cluster count
+        // its own mass, it would push itself to the edge of the sky, the
+        // harder the heavier the singularity in it.
+        let mut mass = self.atlas.sites.mass();
+        if self.around.is_some() {
+            mass -= self.site.map_or(0.0, |site| site.mass);
             // The rest of a cluster pulls as one mass.
             let hub = self.hub.well();
             let rest = Well {
@@ -2070,31 +2120,33 @@ impl Region {
             };
             let since = self
                 .counted_at
-                .map_or(Duration::ZERO, |at| at.elapsed())
+                .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
                 .as_secs_f64();
             wells.push(rest.later(since));
-            self.hub.wake(here.body, here.speed)
+            steady = plus(steady, self.hub.wake(here.body, here.speed));
         } else {
-            // Out in the sky nobody pulls for the light ones further off.
-            light
-                .into_iter()
-                .fold((0.0, 0.0), |sum, other| other.well.adds(sum, at))
-        };
-        // What holds itself together does not expand. Did a cluster count
-        // its own mass, it would push itself to the edge of the sky, the
-        // harder the heavier the singularity in it.
-        let elsewhere = if self.around.is_some() {
-            &self.outside
-        } else {
-            &wells
-        };
-        let mass = elsewhere.iter().map(|well| well.body.mass).sum();
+            mass += wells.iter().map(|well| well.body.mass).sum::<f64>();
+        }
+        let age = self.atlas.age(now);
+        let own = self.site.map(|site| site.at);
+        self.atlas.sites.seen(at, own, |well, site| {
+            if site.is_some_and(|site| self.around.is_some() && site.cluster == self.id) {
+                return;
+            }
+            let well = well.later(age);
+            // Only what is close is somewhere else before the next beat.
+            if site.is_some() && span(at, well.body.at) < CLOSE_BY {
+                wells.push(well);
+            } else {
+                steady = well.adds(steady, at);
+            }
+        });
         let around = apart(at, self.extent, mass);
         let mut pulls = Pulls::along(at, here.speed, here.next, wells);
         let dark = halo(at, self.extent);
         let drag = drag(here.body, here.speed, self.extent);
-        for (x, y) in [steady, around, dark, drag] {
-            pulls.steady = (pulls.steady.0 + x, pulls.steady.1 + y);
+        for pull in [steady, around, dark, drag] {
+            pulls.steady = plus(pulls.steady, pull);
         }
         let as_told = |star: u32| Some((star, chart.well(star, now)?));
         (pulls, names.into_iter().filter_map(as_told).collect())
@@ -2120,23 +2172,58 @@ impl Region {
     /// it counts which one pulls the hardest. The next best will not do,
     /// because it would lose the star to the best at once.
     fn holder(&self, here: &Where) -> Option<u32> {
-        let at = here.body.at;
-        let open = || self.clusters.iter().filter(|(_, inner)| !inner.closing);
-        let within = |inner: &Inner, reach: f64| {
-            span(inner.hub.body.at, at) <= reach * inner.hub.radius
-                && inner.hub.captures(here.body, here.speed)
+        let (at, now) = (here.body.at, Instant::now());
+        let age = self.atlas.age(now);
+        let within = |site: &Site, reach: f64| {
+            let hub = site.hub.later(age);
+            span(hub.body.at, at) <= reach * hub.radius && hub.captures(here.body, here.speed)
         };
-        let inside = open()
-            .filter(|(_, inner)| within(inner, 1.0))
-            .max_by(|(_, a), (_, b)| a.hub.body.mass.total_cmp(&b.hub.body.mass));
+        let mut inside: Option<Site> = None;
+        let mut close = false;
+        self.atlas.sites.seen(at, None, |_, site| {
+            let Some(site) = site.filter(|site| !site.closing) else {
+                return;
+            };
+            close |= within(&site, REACH);
+            let heavier = inside.is_none_or(|best| site.hub.body.mass > best.hub.body.mass);
+            if heavier && within(&site, 1.0) {
+                inside = Some(site);
+            }
+        });
+        // Mostly it is close to none of them.
         let hardest = || {
-            open()
-                .map(|(cluster, inner)| (strength(inner.hub.well().field(at)), (cluster, inner)))
+            let open = self.atlas.sites.each().filter(|(_, site)| !site.closing);
+            open.map(|(well, site)| (length(well.later(age).field(at)), site))
                 .max_by(|(a, _), (b, _)| a.total_cmp(b))
                 .map(|(_, held)| held)
-                .filter(|(_, inner)| within(inner, REACH))
+                .filter(|site| within(site, REACH))
         };
-        inside.or_else(hardest).map(|(cluster, _)| *cluster)
+        let held = inside.or_else(|| if close { hardest() } else { None });
+        held.map(|site| site.cluster)
+    }
+
+    /// The clusters around this one, or in the sky.
+    fn outside(&self) -> impl Iterator<Item = Well> + '_ {
+        let own = self.around.as_ref().map(|_| self.id);
+        let sites = self.atlas.sites.each();
+        sites
+            .filter(move |(_, site)| Some(site.cluster) != own)
+            .map(|(well, _)| well)
+    }
+
+    /// Draws the clusters in this region anew.
+    fn draw(&self, now: Instant) -> Atlas {
+        let sites = self.clusters.iter().map(|(cluster, inner)| {
+            let since = inner
+                .heard
+                .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+            Site {
+                cluster: *cluster,
+                hub: inner.hub.later(since.as_secs_f64()),
+                closing: inner.closing,
+            }
+        });
+        Atlas::draw(sites, now)
     }
 
     /// Whether a cluster has no hold on a star of its own any more: it
@@ -2144,20 +2231,18 @@ impl Region {
     fn loses(&self, here: &Where) -> bool {
         let (well, at) = (self.hub.well(), here.body.at);
         let far = span(self.hub.body.at, at) / self.hub.radius;
-        let own = strength(well.field(at));
+        let own = length(well.field(at));
         let torn = || {
-            self.outside
-                .iter()
-                .any(|other| strength(other.field(at)) > TIDAL * own)
+            self.outside()
+                .any(|other| length(other.field(at)) > TIDAL * own)
         };
         self.closing || far > FAR && !well.holds(at, here.speed) || far > 1.0 && torn()
     }
 
     /// Whether a heavier cluster takes this one in.
     fn swallowed(&self) -> bool {
-        self.outside
-            .iter()
-            .any(|other| other.body.mass > self.hub.body.mass && self.hub.joins(other))
+        self.outside()
+            .any(|other| other.body.mass > self.hub.body.mass && self.hub.joins(&other))
     }
 
     /// The bodies this star is to pull on from now on.
@@ -2439,7 +2524,7 @@ impl Making {
         crowd.retain(|(_, (body, speed))| well.holds(body.at, *speed));
         let clear = model.clusters.values().all(|inner| {
             let far = span(inner.hub.body.at, well.body.at);
-            far > inner.hub.radius.mul_add(reach, room)
+            far - room > inner.hub.radius * reach
         });
         if crowd.len() < QUORUM || !clear {
             return false;
@@ -2479,11 +2564,14 @@ impl Making {
             cluster,
             at: hub.body.at,
         });
+        let now = Instant::now();
         let inner = Inner {
             hub,
+            heard: Some(now),
             ..Inner::default()
         };
         model.clusters.insert(cluster, inner);
+        model.atlas = Arc::new(model.draw(now));
         for (star, _) in crowd {
             // The cluster has not started, so each of them waits.
             model.send(star, cluster);
@@ -2729,8 +2817,7 @@ impl Making {
         let (at, speed) = if model.around.is_some() {
             let far = model.hub.radius * 1.5f64.mul_add(model.dice.roll(), 0.3);
             let (sin, cos) = (TAU * model.dice.roll()).sin_cos();
-            let middle = model.hub.body.at;
-            let at = (far.mul_add(cos, middle.0), far.mul_add(sin, middle.1));
+            let at = plus(model.hub.body.at, scaled((cos, sin), far));
             (at, model.hub.swirl(at, &model.within(Instant::now())))
         } else {
             let at = model.extent.anywhere(&mut model.dice);
@@ -2846,23 +2933,15 @@ impl Making {
             };
             inner.hub = roamed.hub;
             inner.closing = roamed.closing;
-            let handle = inner.handle.clone();
-            let outside: Vec<Well> = model
-                .clusters
-                .iter()
-                .filter(|(cluster, _)| **cluster != roamed.cluster)
-                .map(|(_, inner)| inner.hub.well())
-                .collect();
-            Reply::pending(async move {
-                if let Some(cluster) = handle {
-                    tell(&cluster, Outside(outside)).await;
-                }
-            })
+            inner.heard = Some(Instant::now());
+            Reply::ready()
         });
         let count = self.watch.clone();
         region.mutate_on::<Outside>(move |actor, ctx| {
             count.count();
-            actor.model.outside.clone_from(&ctx.message().0);
+            let model = &mut actor.model;
+            model.atlas = Arc::clone(&ctx.message().0);
+            model.site = model.atlas.site(model.id);
             Reply::ready()
         });
         let count = self.watch.clone();
@@ -2894,6 +2973,7 @@ impl Making {
             let model = &mut actor.model;
             model.gas += dissolved.matter;
             model.clusters.remove(&dissolved.cluster);
+            model.atlas = Arc::new(model.draw(Instant::now()));
             // Whoever was still on its way there is gone with it.
             let gone: Vec<u32> = model
                 .homes
@@ -3011,7 +3091,8 @@ impl Making {
 
     /// Makes stars of the gas between the stars, under the numbers of
     /// stars that became part of others. The more gas there is, the more
-    /// of them at once.
+    /// of them at once. Then draws the clusters anew and tells each of all
+    /// the others.
     fn condense(&self, actor: &mut ManagedActor<Started, Region>) -> Work {
         let me = actor.handle().clone();
         let model = &mut actor.model;
@@ -3031,7 +3112,18 @@ impl Making {
             };
             self.form(actor, grant);
         }
-        Box::pin(async move { endowed(served, &me).await })
+        let model = &mut actor.model;
+        model.atlas = Arc::new(model.draw(Instant::now()));
+        let clusters = model.clusters.values();
+        let clusters: Vec<Arc<ActorHandle>> =
+            clusters.filter_map(|inner| inner.handle.clone()).collect();
+        let atlas = Arc::clone(&model.atlas);
+        Box::pin(async move {
+            endowed(served, &me).await;
+            for cluster in clusters {
+                tell(&cluster, Outside(Arc::clone(&atlas))).await;
+            }
+        })
     }
 
     /// Answers the onlooker: passes heat on, says where a star is, takes
@@ -3297,9 +3389,9 @@ pub async fn tend(
 #[cfg(test)]
 mod tests {
     use super::{
-        begin, fly, tell, unbounded_channel, ActorHandle, Body, Bulk, Care, Chart, Dawn, Enrol,
-        Extent, Find, Found, Gathering, Gone, Instant, Kind, Laws, Left, Light, Matter, Point,
-        Region, Sighting, Star, Watch, Well, Where, NEARBY,
+        begin, fly, tell, unbounded_channel, ActorHandle, Atlas, Body, Bulk, Care, Chart, Dawn,
+        Enrol, Extent, Find, Found, Gathering, Gone, Instant, Kind, Laws, Left, Light, Matter,
+        Point, Region, Sighting, Site, Star, Watch, Where, NEARBY,
     };
     use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
     use acton_test::prelude::*;
@@ -3390,11 +3482,21 @@ mod tests {
             mass: 0.4,
             next: 1.0,
         };
-        let pulled = |own: f64, outside: Vec<Well>| {
+        let pulled = |own: f64, other: Option<Gathering>| {
+            let site = |cluster: u32, hub: Gathering| Site {
+                cluster,
+                hub,
+                closing: false,
+            };
+            let others = other.map(|hub| site(2, hub));
+            let sites = others.into_iter().chain([site(1, hub(at, own))]);
+            let atlas = Atlas::draw(sites, Instant::now());
             let region = Region {
+                id: 1,
                 around: Some(Arc::new(sky.clone())),
                 hub: hub(at, own),
-                outside,
+                site: atlas.site(1),
+                atlas: Arc::new(atlas),
                 extent,
                 ..Region::default()
             };
@@ -3403,11 +3505,11 @@ mod tests {
             let gone = fly(at, (0.0, 0.0), &pulls, 1.0, extent).at;
             (gone.0 - at.0, gone.1 - at.1)
         };
-        let (light, heavy) = (pulled(50.0, vec![]), pulled(5000.0, vec![]));
+        let (light, heavy) = (pulled(50.0, None), pulled(5000.0, None));
         assert!(light.0 < 0.0 && light.1 < 0.0, "{light:?}");
         assert!(heavy.0 < 0.0 && heavy.1 < 0.0, "{heavy:?}");
         // Another one draws it closer.
-        let other = pulled(5000.0, vec![hub((0.9, 0.6), 1000.0).well()]);
+        let other = pulled(5000.0, Some(hub((0.9, 0.6), 1000.0)));
         assert!(other.0 < heavy.0, "{other:?} {heavy:?}");
         app.shutdown_all().await.expect("the runtime stops");
     }

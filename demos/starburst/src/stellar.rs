@@ -494,17 +494,15 @@ pub fn overloaded(heat: f64) -> bool {
 /// The whole number nearest to `value` that fits in `bits` bits, for an
 /// onlooker that counts in steps.
 pub fn steps(value: f64, bits: u32) -> u32 {
-    let scaled = value + 0.5;
-    // Finds the largest step that is not above the value, one bit at a
-    // time, because a float does not convert to an integer losslessly.
-    (0..bits.min(32)).rev().fold(0, |step, bit| {
-        let higher = step | 1 << bit;
-        if scaled >= f64::from(higher) {
-            higher
-        } else {
-            step
-        }
-    })
+    // From here on up a float has no room for a fraction, and its last
+    // bits are the whole number that was added to this one.
+    const WHOLE: f64 = 4_503_599_627_370_496.0;
+    let most = u32::MAX.checked_shr(32 - bits.min(32)).unwrap_or(0);
+    let raised = (value.max(0.0) + 0.5).min(f64::from(most));
+    let near = raised + WHOLE;
+    let step = u32::try_from(near.to_bits() & u64::from(u32::MAX)).unwrap_or(most);
+    // That went to the nearest one, which may be the next above.
+    step - u32::from(near - WHOLE > raised)
 }
 
 /// A share from 0 to 1 as one of 256 steps: 0 is none, 255 all of it.
