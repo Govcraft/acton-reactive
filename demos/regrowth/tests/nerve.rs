@@ -125,8 +125,8 @@ async fn cuts_in_different_places_wear_nobody_out() {
 
 /// Cuts a nerve in one place until its supervisor gives up, and checks that
 /// this costs exactly the segments in `path`.
-async fn wear_out(at: u32, end: u32, path: Range<u32>) {
-    let mut bench = Bench::new(small(), ALL).await;
+async fn wear_out((nerve, all): (Group, Range<u32>), at: u32, end: u32, path: Range<u32>) {
+    let mut bench = Bench::new(nerve, all).await;
     for _ in 0..3 {
         bench.poke([at]).await;
         let events = bench.grown(at..end).await;
@@ -150,10 +150,18 @@ async fn wear_out(at: u32, end: u32, path: Range<u32>) {
 #[acton_test]
 async fn a_side_branch_cut_in_one_place_too_often_grows_anew() {
     // What it turned off from never hears of it.
-    wear_out(SIDE_TIP.start + 4, SIDE_TIP.end, SIDE_TIP).await;
+    wear_out((small(), ALL), SIDE_TIP.start + 4, SIDE_TIP.end, SIDE_TIP).await;
 }
 
 #[acton_test]
 async fn a_fibre_cut_in_one_place_too_often_grows_anew() {
-    wear_out(TWIG.start + 6, TIP.end, 0..OTHER_BRANCH.end).await;
+    wear_out((small(), ALL), TWIG.start + 6, TIP.end, 0..OTHER_BRANCH.end).await;
+}
+
+#[acton_test]
+async fn a_side_branch_that_grows_anew_costs_none_at_the_same_fork() {
+    let stretch = |segments, branches| Stretch { segments, branches };
+    // The longest branch goes on, and the other two turn off together.
+    let three = nerve(&[stretch(5, 3), stretch(9, 0), stretch(6, 0), stretch(6, 0)]);
+    wear_out((three, 0..26), 16, 20, 14..20).await;
 }

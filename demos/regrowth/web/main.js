@@ -15,7 +15,7 @@ const FINEST = 0.75;
 const MOST = 2560 * 1440;
 // Frames further apart than this are late, in seconds. At worst it draws this
 // part of the pixels in each direction.
-const LATE = 0.0182;
+const LATE = 0.021;
 const COARSEST = 0.6;
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -38,7 +38,8 @@ const TISSUES = {
     near: [15, 7],
     good: () => true,
     says: (cuts) => several(cuts, "You hurt one cell, and no other stopped.", (n) => `You hurt ${n} cells, and no other stopped.`),
-    whole: "ring",
+    did: "One cell",
+    whole: "the whole ring",
   },
   "one-for-all": {
     shape: cysts.shape,
@@ -49,7 +50,8 @@ const TISSUES = {
     near: [15, 8],
     good: () => true,
     says: (cuts, others) => several(cuts, `You hurt one cell, and the ${others} joined to it stopped too.`, (n) => `You hurt ${n} cells, and ${others} joined to them stopped too.`),
-    whole: "group",
+    did: "One cell",
+    whole: "the whole group",
   },
   "rest-for-one": {
     shape: arbor,
@@ -58,9 +60,10 @@ const TISSUES = {
     fall: 2.6,
     apart: 0.25,
     near: [13, 5.5],
-    good: (beyond, total) => beyond > 60 && beyond < total / 8,
+    good: (beyond, total) => beyond > Math.min(60, total / 20) && beyond < total / 5,
     says: (cuts, others) => several(cuts, `You cut one segment, and ${others} beyond it stopped.`, (n) => `You cut ${n} segments, and ${others} beyond them stopped.`),
-    whole: "stretch",
+    did: "One segment",
+    whole: "all its segments",
   },
 };
 
@@ -134,8 +137,9 @@ const culture = (name, scope, [wide, high], free) => {
   const tell = () => {
     const { cuts, lost, gaveUp, touched } = wound;
     if (cuts === 0) return;
-    const parts = [kind.says(cuts, figure.format(Math.max(0, touched.size - cuts)))];
-    if (gaveUp > 0) parts.push(`One cell failed too often, so its supervisor was replaced with the whole ${kind.whole}.`);
+    const parts = gaveUp > 0
+      ? [`${kind.did} failed too often, so its supervisor was replaced with ${kind.whole}.`]
+      : [kind.says(cuts, figure.format(Math.max(0, touched.size - cuts)))];
     const rest = figure.format(total - touched.size);
     if (whole < total) parts.push(touched.size === 1 ? "It is growing back." : `${figure.format(Math.max(0, touched.size - (total - whole)))} of ${figure.format(touched.size)} have grown back.`);
     else parts.push(touched.size === 1 ? `It has grown back.` : `All have grown back. The other ${rest} never stopped.`);
@@ -266,17 +270,21 @@ const start = async () => {
   canvas.addEventListener("pointerleave", () => (over = -1));
   for (const button of document.querySelectorAll("main button")) button.addEventListener("click", () => seen.somewhere());
 
-  // When frames come late, it draws fewer pixels until they don't.
-  let [frames, spent] = [0, 0];
+  // When most frames come late, it draws fewer pixels until they don't. After
+  // a while in time it tries more again, and waits longer each time that was
+  // too much.
+  let [frames, late, steady, wait] = [0, 0, 0, 10];
   const pace = (took) => {
     if (took > 0.2) return;
-    [frames, spent] = [frames + 1, spent + took];
+    [frames, late] = [frames + 1, late + (took > LATE ? 1 : 0)];
     if (frames < 40) return;
-    if (spent / frames > LATE && detail > COARSEST) {
-      detail = Math.max(COARSEST, detail * 0.88);
-      fit();
-    }
-    [frames, spent] = [0, 0];
+    const slow = late > frames / 3;
+    [frames, late, steady] = [0, 0, slow ? 0 : steady + 1];
+    const next = slow ? Math.max(COARSEST, detail * 0.88) : steady >= wait ? Math.min(1, detail / 0.88) : detail;
+    if (next === detail) return;
+    if (next > detail) [steady, wait] = [0, wait * 2];
+    detail = next;
+    fit();
   };
 
   let before = seconds();

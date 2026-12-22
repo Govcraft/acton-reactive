@@ -420,7 +420,8 @@ pub async fn prepare(
 ) -> Result<ActorHandle, TooDeep> {
     slide.check()?;
     let making = Making { pace, watch };
-    let mut actor = app.new_actor::<Tissue>();
+    let config = ActorConfig::new(Ern::default(), None).with_supervision_strategy(slide.strategy);
+    let mut actor = app.new_actor_with_config::<Tissue>(config);
     making.group(Arc::new(slide), None)(&mut actor);
     Ok(actor.start().await)
 }

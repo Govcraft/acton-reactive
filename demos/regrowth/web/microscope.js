@@ -272,7 +272,7 @@ export const microscope = (canvas) => {
 
   /** Draws a tissue: its `sharp` layers, and those that are `soft`. The more
    * `mist`, the further its light spreads. */
-  const draw = ({ film, sharp, soft, mist }, { time, focus, view, sparks }) => {
+  const draw = ({ film, sharp, soft, mist = 0.58 }, { time, focus, view, sparks }) => {
     if (sheets[0]?.wide !== canvas.width || sheets[0]?.high !== canvas.height) resize();
     const [middle, half] = [view.slice(0, 2), view[2]];
     const shape = canvas.width > canvas.height ? [canvas.width / canvas.height, 1] : [1, canvas.height / canvas.width];

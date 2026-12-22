@@ -1,5 +1,5 @@
-// Germ cells of a fruit fly: groups of sixteen that came from one cell and
-// are still joined, by a strand that branches through all of them.
+// Cells of a fruit fly that will become sperm, which are called germ cells:
+// groups of sixteen that came from one cell and are still joined, by a strand that branches through all of them.
 
 import { BEHIND, COMMON, VIEW } from "./microscope.js";
 import { cut, dice, middle, rooms, rounded, scatter, settle } from "./plane.js";

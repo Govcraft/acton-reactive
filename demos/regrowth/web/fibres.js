@@ -176,6 +176,5 @@ export const fibres = (scope, tissue) => {
       scope.squares(BODY, bodies.flatMap(({ x, y, radius, depth, hue }) => [x, y, radius, depth, hue, 0]), [4, 2]),
     ],
     soft: [scope.spots(behind)],
-    mist: 0.58,
   };
 };
