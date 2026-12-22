@@ -1,7 +1,7 @@
 # Starburst
 
 A night sky in a web page, in which every star is an Acton actor. Up to
-100,000 of them run in one browser tab, with no server.
+500,000 of them start in one browser tab, with no server.
 
 ```shell
 make starburst
@@ -90,9 +90,9 @@ dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 
 ## A sky in several workers
 
-A browser gives each thread one core, and 100,000 stars need about nine. So
-the page divides the sky into as many as twelve patches and gives each a
-Web Worker with an actor system of its own.
+A browser gives each thread one core, and 500,000 stars need more than
+that. So the page divides the sky into as many as sixteen patches and gives
+each a Web Worker with an actor system of its own.
 
 In each of those a ferry actor stands for every other patch. A star that
 crosses the edge moves to the ferry the way it would move to a cluster,
@@ -103,7 +103,8 @@ stars feel, meet and orbit each other across the edges. The edges move
 once a second towards the busier side, so that no worker has much more to
 do than another.
 
-The page starts with fewer stars on a computer with fewer cores.
+The page starts with fewer stars on a computer with fewer cores or less
+memory. It asks for 22 threads and 8 GB to start with all 500,000.
 
 ## Things to try
 
@@ -157,15 +158,18 @@ cargo run --release --example observatory -- 15 4800
 
 - The laws are real and the numbers are not. Light is slow and stars are
   few, so that a galaxy forms in a minute.
-- The sky is much larger than the screen, which shows the middle of it. It
-  has edges, and what reaches them bounces off out of sight. Space expands just enough to keep an evenly filled sky from
-  falling into its middle, and a wide halo of dark matter gently pulls back
-  what flies off.
+- The sky is much larger than the screen, which shows the middle of it. Of
+  500,000 stars about 12,000 begin in view. The sky has edges, and what
+  reaches them bounces off out of sight. Space expands just enough to keep
+  an evenly filled sky from falling into its middle, and a wide halo of
+  dark matter gently pulls back what flies off.
 - Real stars hardly ever run into each other. In a flat sky their ways
   cross all the time, so far more of them become one here, and every time
-  the star that is left flares up. Of 100,000 stars about 64,000 are left
-  after five seconds and about 8,000 after a minute.
-- 100,000 stars take about 0.9 GB in the workers, and the page itself some
+  the star that is left flares up. Of 500,000 stars about 370,000 are
+  left after five seconds and about 40,000 after a minute.
+- While all 500,000 are there, some of them look where they go later than
+  they meant to. On a desktop with 24 cores that is over within ten seconds.
+- 500,000 stars take about 4.2 GB in the workers, and the page itself some
   more. A browser never gets that back from a worker, however few stars are
   left.
 - A panic aborts a WebAssembly module, so a supernova stops the star's

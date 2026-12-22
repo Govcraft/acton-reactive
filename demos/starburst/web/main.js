@@ -15,8 +15,10 @@ const CARE = [
 const MOST = 500000;
 // How many stars one worker looks after, and how the sky can be divided.
 const STARS_A_WORKER = 8500;
-// How many stars to start with for each core that is free.
+// How many stars to start with at most for each core that is free, and for
+// each gigabyte the computer has. They fill about half of it.
 const STARS_A_CORE = 25000;
+const STARS_A_GIGABYTE = 62500;
 const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3], [4, 4]];
 // How many words the actors say one thing in.
 const WORDS = 7;
@@ -478,6 +480,9 @@ function explain(problem) {
 /** Everything the actors have reported about one sky, and what is drawn of it. */
 /** The cores that are not needed for the page and for whatever else runs. */
 const spareCores = () => Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
+
+/** How many stars to start with on this computer. Not every browser says how much memory there is. */
+const fitting = () => Math.min(MOST, spareCores() * STARS_A_CORE, (navigator.deviceMemory || 8) * STARS_A_GIGABYTE);
 
 /** How many workers look after a sky of so many stars, in columns and rows. */
 function grid(stars) {
@@ -1577,7 +1582,7 @@ async function open() {
 
   fit();
   // As many as this computer has cores for, until someone chooses.
-  crowd.value = Math.min(MOST, spareCores() * STARS_A_CORE);
+  crowd.value = fitting();
   show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
