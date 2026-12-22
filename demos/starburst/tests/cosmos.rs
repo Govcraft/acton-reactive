@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 const PATIENT: Duration = Duration::from_secs(20);
 
+/// How long a sky has to show everything that can happen in one.
+const BUSY: Duration = Duration::from_secs(12);
+
 /// Laws under which stars move and meet, but shed nothing, and under
 /// which no star forms of the gas between them.
 fn quiet() -> Laws {
@@ -79,8 +82,18 @@ impl Night {
 
     /// Collects sightings until `done` accepts what has been seen so far.
     async fn until(&mut self, done: impl Fn(&[Sighting]) -> bool) -> Vec<Sighting> {
+        let seen = self.within(PATIENT, done).await;
+        seen.unwrap_or_else(|news| panic!("it never came to that: {news:?}"))
+    }
+
+    /// Like `until`, but tells how often it saw what if `done` never does.
+    async fn within(
+        &mut self,
+        patience: Duration,
+        done: impl Fn(&[Sighting]) -> bool,
+    ) -> Result<Vec<Sighting>, BTreeMap<String, u32>> {
         let mut seen = Vec::new();
-        let deadline = Instant::now() + PATIENT;
+        let deadline = Instant::now() + patience;
         while !done(&seen) {
             let left = deadline.saturating_duration_since(Instant::now());
             // A timeout lets through what is already there, so a sky that
@@ -98,14 +111,14 @@ impl Night {
                     let end = name.find([' ', '(']).unwrap_or(name.len());
                     *news.entry(name[..end].to_owned()).or_default() += 1;
                 }
-                panic!("it never came to that: {news:?}");
+                return Err(news);
             };
             if let Sighting::Seen { star, mass, .. } = sighting {
                 self.first.entry(star).or_insert(mass);
             }
             seen.push(sighting);
         }
-        seen
+        Ok(seen)
     }
 
     async fn report(&mut self) -> Report {
@@ -415,12 +428,22 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
         ..quiet()
     };
     // Close enough for several clusters to form and to trade stars.
-    let places: Vec<Point> = scatter(STARS, Extent::default(), &mut Dice::new(3))
-        .iter()
-        .map(|(x, y)| (x.mul_add(0.55, 0.225), y.mul_add(0.55, 0.225)))
-        .collect();
-    let mut night = Night::begin(places, Care::OneForOne, laws);
-    night.until(busy).await;
+    let places = |seed: u64| -> Vec<Point> {
+        scatter(STARS, Extent::default(), &mut Dice::new(seed))
+            .iter()
+            .map(|(x, y)| (x.mul_add(0.55, 0.225), y.mul_add(0.55, 0.225)))
+            .collect()
+    };
+    // A cluster hardly ever throws a star out, so not every sky sees it all.
+    let mut skies = 3..9;
+    let mut night = loop {
+        let seed = skies.next().expect("one of the skies is busy");
+        let mut night = Night::begin(places(seed), Care::OneForOne, laws);
+        if night.within(BUSY, busy).await.is_ok() {
+            break night;
+        }
+        night.end().await;
+    };
     // A calm in which nothing sheds matter shows whether it is all there.
     // A singularity gives off gas on every beat, and what it gives off
     // during a count is in it twice or not at all. So beats all but stop.
