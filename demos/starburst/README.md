@@ -82,6 +82,9 @@ dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 
 ## Things to try
 
+- Look closely at a singularity as it drifts. It bends the light of what
+  lies behind it: stars stretch into arcs around it, and one right behind
+  it becomes a ring.
 - Wait a minute. Clusters merge into galaxies, and a singularity of
   hundreds of suns settles in the middle of some of them.
 - Hold the pointer on a star to pour heat into it until it explodes.

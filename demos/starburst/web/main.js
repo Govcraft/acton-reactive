@@ -31,6 +31,12 @@ const FADE_MS = 260;
 const FEAST_MS = 650;
 const FEAST = 7;
 const DISC = 0.8;
+// How far from a singularity light is bent visibly, in widths of the ring
+// that a star right behind it is drawn out to. That ring grows with the
+// root of the mass, and the horizon with the mass itself. The second
+// number is how far behind it the sky is, in the unit of every length.
+const LENS_REACH = 5;
+const LENS_DEPTH = 0.6;
 // Supernovae that can be drawn at once, after the stars. A busy sky has
 // more than a thousand clouds of gas at a time.
 const NOVAE = 2048;
@@ -154,6 +160,45 @@ void main() {
   vec3 colour = (gas * disc + vec3(1.0, 0.82, 0.6) * lens + vec3(0.5, 0.34, 0.8) * exp(-d * d * 4.0) * 0.12) * light * core * edge;
   // Its middle is black and hides whatever is there.
   gl_FragColor = vec4(colour, max(1.0 - core, max(colour.r, max(colour.g, colour.b))));
+}`;
+
+// A singularity bends the light of all that lies behind it. What is behind
+// its rim is seen pushed outwards, what is right behind it as a ring, and
+// inside that ring everything a second time, small and upside down. The
+// middle and the ring are in pixels of the page.
+const LENS_VERTEX = `
+attribute vec2 corner;
+uniform vec2 view;
+uniform vec2 at;
+uniform float ring;
+varying vec2 place;
+void main() {
+  place = corner * ring * ${LENS_REACH.toFixed(1)};
+  vec2 clip = (at + place) / view * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+}`;
+
+const LENS_FRAGMENT = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 place;
+uniform sampler2D sky;
+uniform vec2 view;
+uniform vec2 at;
+uniform float ring;
+void main() {
+  float r = length(place) / ring;
+  if (r > ${LENS_REACH.toFixed(1)}) discard;
+  // The angle light is bent by falls with the distance it passes at. It is
+  // let run out towards the rim, so that no edge shows.
+  float bend = (1.0 - smoothstep(0.4, 1.0, r / ${LENS_REACH.toFixed(1)})) / max(r * r, 0.0001);
+  vec2 from = (at + place * (1.0 - bend)) / view;
+  vec2 inside = step(vec2(0.0), from) * step(from, vec2(1.0));
+  // Close to the middle the whole sky is squeezed into next to nothing.
+  gl_FragColor = texture2D(sky, vec2(from.x, 1.0 - from.y)) * inside.x * inside.y * smoothstep(0.2, 0.45, r);
 }`;
 
 // The gas a supernova throws out is a cloud of its own, drawn in a square
@@ -446,12 +491,14 @@ async function open() {
   let gasProgram;
   let sheetProgram;
   let holeProgram;
+  let lensProgram;
   try {
     starProgram = painter(gl, STAR_VERTEX, STAR_FRAGMENT);
     glowProgram = painter(gl, GLOW_VERTEX, GLOW_FRAGMENT);
     gasProgram = painter(gl, GAS_VERTEX, GAS_FRAGMENT);
     sheetProgram = painter(gl, SHEET_VERTEX, SHEET_FRAGMENT);
     holeProgram = painter(gl, HOLE_VERTEX, HOLE_FRAGMENT);
+    lensProgram = painter(gl, LENS_VERTEX, LENS_FRAGMENT);
   } catch (error) {
     explain(`This browser could not prepare the drawing of the sky: ${error.message}`);
     return;
@@ -482,7 +529,9 @@ async function open() {
   const pits = new Float32Array(PITS * 6 * PIT_WIDTH);
   const square = new Float32Array(CORNERS);
   const [cloudBuffer, pitBuffer, squareBuffer] = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
-  for (const { paint } of sheets) {
+  // What lies behind a singularity, copied from the screen as large as that.
+  const behind = { paint: gl.createTexture(), wide: 0, high: 0 };
+  for (const { paint } of [...sheets, behind]) {
     gl.bindTexture(gl.TEXTURE_2D, paint);
     for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
       gl.texParameteri(gl.TEXTURE_2D, name, value);
@@ -540,6 +589,33 @@ async function open() {
     });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
+  };
+  /** Bends what has been drawn around each of these singularities. One after
+   * another, so that where two are close each bends what the other did. */
+  const drawLenses = (lenses) => {
+    if (lenses.length === 0) return;
+    gl.bindTexture(gl.TEXTURE_2D, behind.paint);
+    if (behind.wide !== canvas.width || behind.high !== canvas.height) {
+      [behind.wide, behind.high] = [canvas.width, canvas.height];
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, behind.wide, behind.high, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.useProgram(lensProgram);
+    bind(lensProgram, "corner", 2, squareBuffer, square);
+    const [at, ring] = ["at", "ring"].map((name) => gl.getUniformLocation(lensProgram, name));
+    gl.uniform2f(gl.getUniformLocation(lensProgram, "view"), width, height);
+    gl.disable(gl.BLEND);
+    for (const [x, y, wide] of lenses) {
+      // The screen counts its rows from below.
+      const far = wide * LENS_REACH + 2;
+      const [left, right] = [x - far, x + far].map((edge) => Math.min(behind.wide, Math.max(0, Math.round(edge * ratio))));
+      const [low, top] = [height - y - far, height - y + far].map((edge) => Math.min(behind.high, Math.max(0, Math.round(edge * ratio))));
+      if (right <= left || top <= low) continue;
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, left, low, left, low, right - left, top - low);
+      gl.uniform2f(at, x, y);
+      gl.uniform1f(ring, wide);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+    gl.enable(gl.BLEND);
   };
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE);
@@ -879,6 +955,8 @@ async function open() {
 
   // The discs of the singularities as they were just drawn.
   const discs = [];
+  // Where they bend light, and how wide the ring around each is.
+  const lenses = [];
   let before = performance.now();
   function frame(now) {
     // This comes first, so that an error in one frame does not stop the sky.
@@ -896,6 +974,7 @@ async function open() {
     const [across, down] = [width / wide, zoom()];
     let deep = 0;
     discs.length = 0;
+    lenses.length = 0;
     for (let star = 0; star < MOST; star += 1) {
       const look = star * 4;
       const [px, py] = [star * 2, star * 2 + 1];
@@ -946,6 +1025,9 @@ async function open() {
         const core = Field.horizon(s.drawn.mass[star]) * down;
         const side = Math.max(4.5 / ratio, core * 5);
         if (deep < PITS) lay(pits, deep, PIT_WIDTH, [places[px], places[py], light, side]);
+        const ring = fade * Math.sqrt(core * (2.25 * core + LENS_DEPTH * down));
+        // One that is too narrow to see would only cost time.
+        if (ring * ratio > 1.5) lenses.push([places[px], places[py], ring]);
         discs.push([star, places[px], places[py], (side * DISC) ** 2]);
         s.inside[star] = 0;
         deep += 1;
@@ -1060,6 +1142,7 @@ async function open() {
       gl.drawArrays(gl.POINTS, 0, total);
     }
     gl.viewport(0, 0, canvas.width, canvas.height);
+    drawLenses(lenses);
     // The singularities come last, over everything else.
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     drawSquares(holeProgram, pitBuffer, pits, PIT, PIT_WIDTH, Math.min(PITS, deep));
