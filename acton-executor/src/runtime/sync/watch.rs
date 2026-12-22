@@ -10,7 +10,7 @@ use std::{
     ops::Deref,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
     },
 };
 
@@ -136,6 +136,19 @@ impl<T> Sender<T> {
         self.shared.receivers.load(Ordering::Acquire)
     }
 
+    /// Keeps the channel open for existing receivers without retaining its
+    /// snapshot once the last receiver and ordinary sender are gone.
+    ///
+    /// Use this when the publisher has no reason to keep an unobserved value.
+    /// Dropping the returned handle still signals closure to waiting receivers.
+    #[must_use]
+    pub fn into_observed(self) -> ObservedSender<T> {
+        // Reserve the new publisher's place before dropping this sender.
+        // Receivers must never observe a transient sender count of zero.
+        self.shared.senders.fetch_add(1, Ordering::Relaxed);
+        ObservedSender(Arc::downgrade(&self.shared))
+    }
+
     /// Captures the latest value without affecting any receiver.
     pub fn borrow(&self) -> Ref<T> {
         Ref(Arc::clone(&self.shared.state().value))
@@ -198,6 +211,33 @@ impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         if self.shared.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.shared.changed.notify(usize::MAX);
+        }
+    }
+}
+
+/// A publisher that holds its channel open without owning the last snapshot.
+/// Created by [`Sender::into_observed`].
+#[derive(Debug)]
+pub struct ObservedSender<T>(Weak<Shared<T>>);
+
+impl<T> ObservedSender<T> {
+    /// Gets a temporary publisher if the channel still has a receiver.
+    /// Receivers can depart at any point after this check.
+    pub fn upgrade(&self) -> Option<Sender<T>> {
+        let shared = self.0.upgrade()?;
+        if shared.receivers.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        shared.senders.fetch_add(1, Ordering::Relaxed);
+        Some(Sender { shared })
+    }
+}
+
+impl<T> Drop for ObservedSender<T> {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.upgrade() {
+            // Release the reserved sender count and wake receivers on close.
+            drop(Sender { shared });
         }
     }
 }

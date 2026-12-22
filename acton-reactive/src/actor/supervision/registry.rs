@@ -492,7 +492,7 @@ pub struct ChildSlot {
     restart_policy: RestartPolicy,
     generation: RestartGeneration,
     state: SlotState,
-    status: Option<watch::Sender<SupervisionStatus>>,
+    status: Option<watch::ObservedSender<SupervisionStatus>>,
 
     /// This child's restart allowance, if it was given one.
     allowance: Option<Arc<RestartLimiterConfig>>,
@@ -664,11 +664,12 @@ impl ChildSlot {
     /// Once every [`SupervisedChild`](super::SupervisedChild) of this child is
     /// gone nobody can ask for another, so the channel goes too.
     pub fn publish(&mut self) -> bool {
-        let watched = |status: &watch::Sender<_>| status.receiver_count() > 0;
-        if !self.status.as_ref().is_some_and(watched) {
+        let Some(status) = self
+            .status
+            .as_ref()
+            .and_then(watch::ObservedSender::upgrade)
+        else {
             self.status = None;
-        }
-        let Some(status) = &self.status else {
             return false;
         };
         let troubles = self.troubles.as_deref();
@@ -787,7 +788,7 @@ impl SupervisionRegistry {
             allowance: new.limiter,
             generation: RestartGeneration::FIRST,
             state: SlotState::Running,
-            status: Some(new.status),
+            status: Some(new.status.into_observed()),
             troubles: None,
         };
 
@@ -824,7 +825,7 @@ impl SupervisionRegistry {
             allowance: new.limiter,
             generation: RestartGeneration::FIRST,
             state: SlotState::Pending,
-            status: Some(new.status),
+            status: Some(new.status.into_observed()),
             troubles: None,
         };
 
@@ -1509,6 +1510,7 @@ mod tests {
         assert!(slot.troubles.is_none(), "nothing has gone wrong yet");
 
         drop(watchers);
+        assert!(slot.status.as_ref().unwrap().upgrade().is_none());
         slot.set_state(SlotState::Down);
 
         assert!(!slot.publish(), "there is nobody to wake");

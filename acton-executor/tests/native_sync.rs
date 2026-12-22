@@ -169,6 +169,54 @@ fn subscribers_observe_the_latest_value_published_while_no_one_listened() {
 }
 
 #[test]
+fn an_observed_publisher_releases_the_snapshot_with_the_last_observer() {
+    let value = Arc::new(1);
+    let (sender, receiver) = watch::channel(value.clone());
+    let observed = sender.into_observed();
+    let last = receiver.clone();
+    drop(receiver);
+    assert_eq!(Arc::strong_count(&value), 2);
+    assert!(observed.upgrade().is_some());
+    drop(last);
+    assert_eq!(Arc::strong_count(&value), 1);
+    assert!(observed.upgrade().is_none());
+}
+
+#[test]
+fn an_observed_publisher_keeps_the_channel_open_and_wakes_waiters_on_drop() {
+    let (sender, mut receiver) = watch::channel(1);
+    let observed = sender.into_observed();
+    assert_eq!(receiver.has_changed(), Ok(false));
+    observed.upgrade().unwrap().send(2).unwrap();
+    complete(receiver.changed()).unwrap();
+    assert_eq!(*receiver.borrow(), 2);
+    let counter = Arc::new(WakeCount::default());
+    let waker = Waker::from(counter.clone());
+    let mut waiting = pin!(receiver.changed());
+    assert!(waiting
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(observed);
+    assert_eq!(counter.count(), 1);
+    assert_eq!(complete(waiting), Err(watch::RecvError));
+}
+
+#[test]
+fn an_ordinary_publisher_can_subscribe_again_after_observers_leave() {
+    let (sender, receiver) = watch::channel(1);
+    let observed = sender.clone().into_observed();
+    drop(receiver);
+    assert!(observed.upgrade().is_none());
+    let receiver = sender.subscribe();
+    drop(sender);
+    observed.upgrade().unwrap().send(2).unwrap();
+    drop(observed);
+    assert_eq!(*receiver.borrow(), 2);
+    assert_eq!(receiver.has_changed(), Err(watch::RecvError));
+}
+
+#[test]
 fn an_unseen_final_update_precedes_closure() {
     let (sender, mut receiver) = watch::channel(0);
     let last = sender.clone();
