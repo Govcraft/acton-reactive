@@ -372,7 +372,13 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
     let mut night = Night::begin(places, Care::OneForOne, laws);
     night.until(busy).await;
     // A calm in which nothing sheds matter shows whether it is all there.
-    night.order(Order::Decree(quiet()));
+    // A singularity gives off gas on every beat, and what it gives off
+    // during a count is in it twice or not at all. So beats all but stop.
+    let calm = Laws {
+        beat: Duration::from_hours(24),
+        ..quiet()
+    };
+    night.order(Order::Decree(calm));
     let whole = (0..400).map(|star| night.first[&star]).sum();
     night.adds_up_to(whole).await;
     night.end().await;
