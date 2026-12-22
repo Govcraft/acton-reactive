@@ -134,7 +134,7 @@ where
     {
         let subscriber_id = self.id();
         let message_type_id = TypeId::of::<M>();
-        let message_type_name = std::any::type_name::<M>().to_string();
+        let message_type_name = std::any::type_name::<M>();
         // Create the subscription message with the actor's handle as context.
         let subscription = SubscribeBroker {
             subscriber_id,
@@ -194,7 +194,7 @@ where
     {
         let subscriber_id = self.id();
         let message_type_id = TypeId::of::<M>();
-        let message_type_name = std::any::type_name::<M>().to_string();
+        let message_type_name = std::any::type_name::<M>();
         // Create the removal message with the actor's handle as context.
         let unsubscription = RemoveSubscription {
             subscriber_id,

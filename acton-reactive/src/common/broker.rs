@@ -74,7 +74,7 @@ pub(super) struct Publication(pub(super) SharedMessage);
 pub struct Broker {
     /// A thread-safe map storing subscribers keyed by message `TypeId`.
     /// The value is a set of tuples containing the subscriber's ID (`Ern`) and its `ActorHandle`.
-    subscribers: Subscribers,
+    subscribers: Option<Subscribers>,
     /// Reuse the allocation, never the routes. Each publication takes a
     /// fresh snapshot and drains it before the next broker command.
     routes: Vec<MessageAddress>,
@@ -125,7 +125,7 @@ impl Broker {
     /// single subscription), and `RemoveAllSubscriptions` (removing an actor from
     /// all subscriptions), and starts the actor.
     ///
-    /// The subscription-bookkeeping handlers are registered with `mutate_on` so the
+    /// The subscription-bookkeeping handlers use `mutate_on_sync` so the
     /// broker processes them sequentially, in arrival order. This makes the ordering
     /// between subscribe, unsubscribe, and broadcast requests contractual rather than
     /// dependent on how concurrent read-only handlers happen to be drained.
@@ -162,49 +162,31 @@ impl Broker {
                 let request = event.message();
                 actor.model.distribute(request.message_type_id, &request.message)
             })
-            .mutate_on::<SubscribeBroker>(|actor, event| {
-                // Handler for subscription requests.
-                let subscription_msg = event.message.clone();
-                let type_id = subscription_msg.message_type_id;
-                let subscriber_handle = subscription_msg.subscriber_context.clone();
-                let subscriber_id = subscription_msg.subscriber_id;
-                trace!(subscriber = %subscriber_id, message_type = ?type_id, "Broker received SubscribeBroker");
-
-                let subscribers_map = actor.model.subscribers.clone(); // Clone Arc<DashMap>
-                Box::pin(async move {
-                    trace!(subscriber = %subscriber_id, message_type = ?type_id, "Subscription added");
-                    Self::subscribe(&subscribers_map,type_id,(subscriber_id,subscriber_handle));
-                })
+            .mutate_on_sync::<SubscribeBroker>(|actor, event| {
+                // The broker processes these requests serially. Only retiring
+                // roots can access the table concurrently with the broker.
+                let table = actor.model.subscribers.get_or_insert_with(|| {
+                    Arc::new(SubscriptionTable::with_shard_amount(4))
+                });
+                let request = event.message();
+                let type_id = request.message_type_id;
+                trace!(subscriber = %request.subscriber_id, message_type = ?type_id, "Broker received SubscribeBroker");
+                Self::subscribe(table, type_id, (request.subscriber_id.clone(), request.subscriber_context.clone()));
             })
-            .mutate_on::<RemoveSubscription>(|actor, event| {
-                // Handler for single-subscription removal requests.
-                let unsubscription_msg = event.message.clone();
-                let type_id = unsubscription_msg.message_type_id;
-                let subscriber_handle = unsubscription_msg.subscriber_context.clone();
-                let subscriber_id = unsubscription_msg.subscriber_id;
-                trace!(subscriber = %subscriber_id, message_type = ?type_id, "Broker received RemoveSubscription");
-
-                let subscribers_map = actor.model.subscribers.clone(); // Clone Arc<DashMap>
-                Box::pin(async move {
-                    Self::remove_subscription(
-                        &subscribers_map,
-                        type_id,
-                        &(subscriber_id.clone(), subscriber_handle),
-                    );
-                    trace!(subscriber = %subscriber_id, message_type = ?type_id, "Subscription removed");
-                })
+            .mutate_on_sync::<RemoveSubscription>(|actor, event| {
+                let request = event.message();
+                let type_id = request.message_type_id;
+                trace!(subscriber = %request.subscriber_id, message_type = ?type_id, "Broker received RemoveSubscription");
+                if let Some(table) = &actor.model.subscribers {
+                    Self::remove_subscription(table, type_id, &(request.subscriber_id.clone(), request.subscriber_context.clone()));
+                }
             })
-            .mutate_on::<RemoveAllSubscriptions>(|actor, event| {
-                // Handler for full removal requests, sent automatically when an actor stops.
-                let subscriber=event.message.subscriber.clone();
-                let subscriber_id = subscriber.id();
-                trace!(subscriber = %subscriber_id, "Broker received RemoveAllSubscriptions");
-
-                let subscribers_map = actor.model.subscribers.clone(); // Clone Arc<DashMap>
-                Box::pin(async move {
-                    Self::remove_all_subscriptions(&subscribers_map, &subscriber);
-                    trace!(subscriber = %subscriber_id, "All subscriptions removed");
-                })
+            .mutate_on_sync::<RemoveAllSubscriptions>(|actor, event| {
+                let subscriber = &event.message().subscriber;
+                trace!(subscriber = %subscriber.id(), "Broker received RemoveAllSubscriptions");
+                if let Some(table) = &actor.model.subscribers {
+                    Self::remove_all_subscriptions(table, subscriber);
+                }
             })
             .mutate_on::<FlushBroadcasts>(|_actor, event| {
                 // The barrier. This handler does no work of its own; reaching it is the
@@ -230,7 +212,10 @@ impl Broker {
     /// Admit ordinary and compact requests in the same FIFO. IPC forwarding
     /// follows local delivery, even when some subscribers need more time.
     fn distribute(&mut self, type_id: TypeId, message: &SharedMessage) -> FutureBox {
-        let waiting = Self::fan_out(&self.subscribers, &mut self.routes, type_id, message);
+        let waiting = match &self.subscribers {
+            Some(table) => Self::fan_out(table, &mut self.routes, type_id, message),
+            None => Vec::new(),
+        };
         if waiting.is_empty() {
             #[cfg(feature = "ipc")]
             Self::forward_to_ipc(
