@@ -4,7 +4,7 @@
 
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Order, Portrait, Report, Sighting, Watch};
-use crate::space::{horizon, scatter, Care, GRAIN};
+use crate::space::{horizon, scatter, Care, Extent, GRAIN};
 use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
@@ -16,7 +16,7 @@ const WIDEST: f64 = 5.0;
 /// A running sky.
 #[wasm_bindgen]
 pub struct Field {
-    wide: f64,
+    extent: Extent,
     watch: Watch,
     sightings: UnboundedReceiver<Sighting>,
     orders: UnboundedSender<Order>,
@@ -26,16 +26,16 @@ pub struct Field {
 
 #[wasm_bindgen]
 impl Field {
-    /// Starts a sky of `stars` stars, `wide` times as wide as it is
-    /// high. `care` says how every cluster will restart its stars: 0 one
+    /// Starts a sky of `stars` stars, `shape` times as wide as it is
+    /// high and as large as so many stars need. `care` says how every cluster will restart its stars: 0 one
     /// for one, 1 one for all, 2 rest for one. The same `seed` scatters
     /// the stars the same way.
     #[wasm_bindgen(constructor)]
-    pub fn open(stars: u32, wide: f64, care: u32, seed: u32) -> Self {
-        let wide = wide.clamp(1.0 / WIDEST, WIDEST);
+    pub fn open(stars: u32, shape: f64, care: u32, seed: u32) -> Self {
+        let extent = Extent::of(stars, shape.clamp(1.0 / WIDEST, WIDEST));
         let dawn = Dawn {
-            wide,
-            stars: scatter(stars, wide, &mut Dice::new(u64::from(seed))),
+            extent,
+            stars: scatter(stars, extent, &mut Dice::new(u64::from(seed))),
             care: match care {
                 0 => Care::OneForOne,
                 1 => Care::OneForAll,
@@ -54,7 +54,7 @@ impl Field {
             }
         }));
         Self {
-            wide,
+            extent,
             watch,
             sightings,
             orders,
@@ -63,12 +63,17 @@ impl Field {
         }
     }
 
+    /// How wide this sky is and how high, in the unit of every length.
+    pub fn extent(&self) -> Vec<f64> {
+        vec![self.extent.wide, self.extent.tall]
+    }
+
     /// Everything seen since the last call, five words per sighting. The
     /// kind is in the top four bits of the first.
     pub fn sightings(&mut self) -> Vec<u32> {
         let mut seen = Vec::with_capacity(5 * self.sightings.len());
         while let Ok(sighting) = self.sightings.try_recv() {
-            seen.extend(sighting.packed(self.wide));
+            seen.extend(sighting.packed(self.extent));
         }
         seen
     }
@@ -150,7 +155,7 @@ pub struct Likeness {
     /// pulls.
     #[wasm_bindgen(readonly)]
     pub ghost: f64,
-    /// How fast it moves, in sky heights a second.
+    /// How fast it moves, in units a second.
     #[wasm_bindgen(readonly)]
     pub speed: f64,
     /// How much of that is hydrogen.

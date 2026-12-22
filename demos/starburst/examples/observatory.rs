@@ -15,13 +15,13 @@ use runtime::mpsc::unbounded_channel;
 use runtime::time::sleep;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
-use starburst::space::{huddle, scatter, span, Care, Point};
+use starburst::space::{huddle, scatter, span, Care, Extent, Point};
 use starburst::stellar::{Kind, Laws};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const ROUND: Duration = Duration::from_secs(2);
-const WIDE: f64 = 1.6;
+const SHAPE: f64 = 1.6;
 
 /// What one round saw.
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,6 +53,7 @@ struct Told {
 /// What the observatory keeps track of from one round to the next.
 #[derive(Clone, Debug, Default)]
 struct Chart {
+    extent: Extent,
     clusters: BTreeMap<u32, Told>,
     stars: BTreeMap<u32, Seen>,
 }
@@ -90,7 +91,11 @@ impl Chart {
                 // A star that was fast and then hardly moves for seconds
                 // did not follow an orbit.
                 let now = Instant::now();
-                if at.0 <= 0.0 || at.1 <= 0.0 || at.0 >= WIDE || at.1 >= 1.0 {
+                if at.0 <= 0.0
+                    || at.1 <= 0.0
+                    || at.0 >= self.extent.wide
+                    || at.1 >= self.extent.tall
+                {
                     round.edge += 1;
                 }
                 if seen.pace > DASH && seen.dashed.is_none_or(|(_, most)| seen.pace > most) {
@@ -179,9 +184,10 @@ async fn main() -> Result<(), Trouble> {
         _ => Care::RestForOne,
     };
     let laws = Laws::from_dials(number(3, 30), number(4, 4000), number(5, 0), number(6, 4));
+    let extent = Extent::of(stars, SHAPE);
     let dawn = Dawn {
-        wide: WIDE,
-        stars: scatter(stars, WIDE, &mut Dice::new(7)),
+        extent,
+        stars: scatter(stars, extent, &mut Dice::new(7)),
         care,
         seed: 7,
     };
@@ -194,7 +200,10 @@ async fn main() -> Result<(), Trouble> {
     println!("{stars} stars, clusters restart {care:?}, {laws:?}");
     println!("  time  messages/s   free  bound  clusters  founded  ended  joined  thrown  met  burst  super  shed  largest  radius  middle       giants  dwarfs  neutron  holes  heaviest  fastest  matter: free  bound  clouds  between  all");
     let mut handled = watch.handled();
-    let mut chart = Chart::default();
+    let mut chart = Chart {
+        extent,
+        ..Chart::default()
+    };
     for round in 1..=rounds {
         sleep(ROUND).await;
         let mut seen = Round::default();

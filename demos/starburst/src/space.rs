@@ -1,7 +1,7 @@
 //! Where things are, and how they pull on each other. Plain arithmetic on
 //! points, so it is tested without a clock or an actor.
 //!
-//! The sky is one unit high and as wide as its screen makes it. Lengths
+//! The sky is as large as its stars need and has the shape of its screen. Lengths
 //! are in that unit and speeds in units a second.
 
 use crate::dice::Dice;
@@ -129,15 +129,56 @@ fn dot(one: Point, other: Point) -> f64 {
     x + y
 }
 
-/// Scatters `count` points evenly over a sky `wide` units wide: one to a
-/// square of a grid, anywhere in its square.
-pub fn scatter(count: u32, wide: f64, dice: &mut Dice) -> Vec<Point> {
-    let wide = wide.max(0.01);
+/// How many stars a new sky has to a square of one unit. That leaves
+/// about three grains between a star and the next.
+const DENSITY: f64 = 3200.0;
+
+/// How large a sky is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent {
+    /// From its left to its right edge.
+    pub wide: f64,
+    /// From its top to its bottom edge.
+    pub tall: f64,
+}
+
+impl Default for Extent {
+    fn default() -> Self {
+        Self {
+            wide: 1.0,
+            tall: 1.0,
+        }
+    }
+}
+
+impl Extent {
+    /// The sky that `stars` stars begin in, `shape` times as wide as it
+    /// is high. Twice the stars take twice the room: they are as far
+    /// apart as those of any other sky, and there is more to see.
+    pub fn of(stars: u32, shape: f64) -> Self {
+        let shape = shape.max(0.01);
+        let tall = (f64::from(stars.max(1)) / DENSITY / shape).sqrt();
+        Self {
+            wide: tall * shape,
+            tall,
+        }
+    }
+
+    /// Anywhere in it.
+    pub fn anywhere(self, dice: &mut Dice) -> Point {
+        (dice.roll() * self.wide, dice.roll() * self.tall)
+    }
+}
+
+/// Scatters `count` points evenly over a sky: one to a square of a grid,
+/// anywhere in its square.
+pub fn scatter(count: u32, sky: Extent, dice: &mut Dice) -> Vec<Point> {
+    let (wide, tall) = (sky.wide.max(0.01), sky.tall.max(0.01));
     // The side of a square that fits `count` squares into the sky.
-    let side = (wide / f64::from(count.max(1))).sqrt();
+    let side = (wide * tall / f64::from(count.max(1))).sqrt();
     let across = steps(wide / side + 0.5, 16).max(1);
     let down = count.div_ceil(across);
-    let (step_x, step_y) = (wide / f64::from(across), 1.0 / f64::from(down.max(1)));
+    let (step_x, step_y) = (wide / f64::from(across), tall / f64::from(down.max(1)));
     (0..count)
         .map(|index| {
             let (col, row) = (index % across, index / across);
@@ -459,8 +500,8 @@ impl Pulls {
 /// middle though, towards which everything in it would pull. This is
 /// what the same mass, spread evenly, would pull there, the other way. It
 /// fades close to the edges, so that nothing is pressed against them.
-pub fn apart(at: Point, wide: f64, mass: f64) -> Point {
-    let half = (wide.max(0.01) / 2.0, 0.5);
+pub fn apart(at: Point, sky: Extent, mass: f64) -> Point {
+    let half = (sky.wide.max(0.01) / 2.0, sky.tall.max(0.01) / 2.0);
     let push = GRAVITY * mass.max(0.0) / dot(half, half).sqrt();
     let along = |at: f64, half: f64| {
         let off = ((at - half) / half).clamp(-1.0, 1.0);
@@ -486,7 +527,7 @@ pub struct Flight {
 /// Nothing but these pulls changes its speed, so it keeps its energy and
 /// goes round and round. It takes steps short enough for its orbit, half
 /// of each pull before and half of it after every move.
-pub fn fly(at: Point, speed: Point, pulls: &Pulls, seconds: f64, wide: f64) -> Flight {
+pub fn fly(at: Point, speed: Point, pulls: &Pulls, seconds: f64, sky: Extent) -> Flight {
     let seconds = seconds.clamp(0.0, 2.0);
     let halfway = |speed: Point, bend: Point, step: f64| plus(speed, scaled(bend, step / 2.0));
     let mut flight = Flight {
@@ -509,7 +550,7 @@ pub fn fly(at: Point, speed: Point, pulls: &Pulls, seconds: f64, wide: f64) -> F
         let step = pulls.pace(midway).min(left);
         gone += step;
         let pulled = halfway(flight.speed, flight.bend, step);
-        let (at, speed) = drift(flight.at, pulled, step, wide);
+        let (at, speed) = drift(flight.at, pulled, step, sky);
         let bend = pulls.bend(at, gone);
         flight = Flight {
             at,
@@ -568,18 +609,18 @@ impl Currents {
 
 /// Where a body is and how fast it drifts after `seconds` in which
 /// nothing pulled on it. It never exceeds the swiftest drift, and turns
-/// back at the edges of a sky `wide` wide.
-pub fn drift(at: Point, speed: Point, seconds: f64, wide: f64) -> (Point, Point) {
+/// back at the edges of the sky.
+pub fn drift(at: Point, speed: Point, seconds: f64, sky: Extent) -> (Point, Point) {
     let seconds = seconds.clamp(0.0, 2.0);
     let pace = dot(speed, speed).sqrt();
     let speed = scaled(speed, LIGHT / pace.max(LIGHT));
     let (mut vx, mut vy) = speed;
     let (mut x, mut y) = plus(at, scaled(speed, seconds));
-    if x < 0.0 || x > wide {
-        (x, vx) = (x.clamp(0.0, wide), -vx);
+    if x < 0.0 || x > sky.wide {
+        (x, vx) = (x.clamp(0.0, sky.wide), -vx);
     }
-    if !(0.0..=1.0).contains(&y) {
-        (y, vy) = (y.clamp(0.0, 1.0), -vy);
+    if y < 0.0 || y > sky.tall {
+        (y, vy) = (y.clamp(0.0, sky.tall), -vy);
     }
     ((x, y), (vx, vy))
 }
@@ -903,11 +944,16 @@ mod tests {
     use super::{
         apart, approach, captures, dot, drift, fly, force, gathered, horizon, huddle, middle, plus,
         pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, Body, Bulk,
-        Currents, Dice, Duration, Flight, Gathering, Matter, Point, Pulls, Swarm, Well, BLAST,
-        CLOSE, COMMON, GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE,
-        TIGHT, TOUCH,
+        Currents, Dice, Duration, Extent, Flight, Gathering, Matter, Point, Pulls, Swarm, Well,
+        BLAST, CLOSE, COMMON, DENSITY, GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY, SHORTEST, SOFT,
+        SPIRAL, SQUARE, TIGHT, TOUCH,
     };
     use crate::stellar::steps;
+
+    const SKY: Extent = Extent {
+        wide: 1.6,
+        tall: 1.0,
+    };
 
     fn close(left: f64, right: f64) -> bool {
         (left - right).abs() < 1e-9
@@ -915,7 +961,7 @@ mod tests {
 
     #[test]
     fn expansion_makes_up_for_the_pull_of_a_sky_filled_evenly() {
-        let (wide, across) = (1.6, 160);
+        let across = 160;
         let each = 2000.0 / f64::from(across * 100);
         let pulled = |at: Point| {
             (0..across * 100).fold((0.0, 0.0), |sum, one| {
@@ -927,7 +973,7 @@ mod tests {
             })
         };
         for at in [(0.95, 0.5), (0.8, 0.6), (0.65, 0.42)] {
-            let (pulled, pushed) = (pulled(at), apart(at, wide, 2000.0));
+            let (pulled, pushed) = (pulled(at), apart(at, SKY, 2000.0));
             let left = plus(pulled, pushed);
             let share = (dot(left, left) / dot(pulled, pulled)).sqrt();
             assert!(share < 0.2, "{share} of the pull is left at {at:?}");
@@ -935,7 +981,7 @@ mod tests {
         // It presses nothing against the edges, and moves nothing in the
         // very middle.
         for still in [(0.8, 0.5), (0.0, 0.5), (1.6, 0.5), (0.8, 0.0), (0.8, 1.0)] {
-            let push = apart(still, wide, 2000.0);
+            let push = apart(still, SKY, 2000.0);
             assert!(dot(push, push) < 1e-20, "{push:?} at {still:?}");
         }
     }
@@ -943,7 +989,7 @@ mod tests {
     #[test]
     fn scattered_points_cover_the_sky_evenly() {
         let mut dice = Dice::new(5);
-        let points = scatter(2400, 1.6, &mut dice);
+        let points = scatter(2400, SKY, &mut dice);
         assert_eq!(points.len(), 2400);
         assert!(points
             .iter()
@@ -956,8 +1002,27 @@ mod tests {
                 .count();
             assert!((560..=640).contains(&inside), "{inside} in one quarter");
         }
-        assert_eq!(scatter(0, 1.0, &mut dice), []);
-        assert_eq!(scatter(1, 1.0, &mut dice).len(), 1);
+        assert_eq!(scatter(0, SKY, &mut dice), []);
+        assert_eq!(scatter(1, SKY, &mut dice).len(), 1);
+    }
+
+    #[test]
+    fn more_stars_get_more_room_and_not_less_of_it_each() {
+        let room = |sky: Extent| sky.wide * sky.tall;
+        let (some, more) = (Extent::of(3000, 1.6), Extent::of(12_000, 1.6));
+        assert!((room(more) / room(some) - 4.0).abs() < 1e-9);
+        assert!((more.wide / more.tall - 1.6).abs() < 1e-9);
+        assert!((3000.0 / room(some) - DENSITY).abs() < 1e-6);
+        // They begin everywhere in it.
+        let points = scatter(12_000, more, &mut Dice::new(5));
+        assert!(points
+            .iter()
+            .any(|(x, y)| *x > 0.95 * more.wide && *y > 0.95 * more.tall));
+        assert!(points
+            .iter()
+            .all(|(x, y)| *x <= more.wide && *y <= more.tall));
+        // Even a sky for nobody is there.
+        assert!(room(Extent::of(0, 0.0)) > 0.0);
     }
 
     #[test]
@@ -1064,7 +1129,7 @@ mod tests {
         let (mut least, mut most, mut seconds) = (f64::MAX, 0.0f64, 0.0);
         for beat in 0..600u32 {
             let step = [0.9, 0.25, 0.6, 0.31][usize::try_from(beat % 4).unwrap_or(0)];
-            flight = fly(flight.at, flight.speed, &pulls, step, 1.6);
+            flight = fly(flight.at, flight.speed, &pulls, step, SKY);
             seconds += step;
             let far = span(flight.at, heavy.body.at);
             (least, most) = (least.min(far), most.max(far));
@@ -1085,7 +1150,7 @@ mod tests {
 
     #[test]
     fn a_star_without_a_pull_never_slows_down() {
-        let flight = fly((0.1, 0.5), (0.05, 0.0), &Pulls::default(), 2.0, 1.6);
+        let flight = fly((0.1, 0.5), (0.05, 0.0), &Pulls::default(), 2.0, SKY);
         assert!(close(flight.at.0, 0.2) && close(flight.speed.0, 0.05));
         assert_eq!(flight.bend, (0.0, 0.0));
     }
@@ -1101,7 +1166,7 @@ mod tests {
         let mut pulls = Pulls::of((0.36, 0.3), vec![heavy]);
         let (mut at, mut speed) = ((0.36, 0.3), heavy.orbit((0.36, 0.3)));
         for _ in 0..60 {
-            let flight = fly(at, speed, &pulls, 0.4, 1.6);
+            let flight = fly(at, speed, &pulls, 0.4, SKY);
             (at, speed) = (flight.at, flight.speed);
             pulls.pass(0.4);
         }
@@ -1144,7 +1209,7 @@ mod tests {
         let (mut nearest, mut furthest) = (f64::INFINITY, 0.0f64);
         let pulls = Pulls::of(start, vec![heavy]);
         for _ in 0..steps(turn / 0.25, 16) {
-            let flight = fly(state.0, state.1, &pulls, 0.25, 1.6);
+            let flight = fly(state.0, state.1, &pulls, 0.25, SKY);
             state = (flight.at, flight.speed);
             let far = span(state.0, (0.8, 0.5));
             nearest = nearest.min(far);
@@ -1181,7 +1246,7 @@ mod tests {
         let (mut at, mut speed) = (start, still);
         let mut fastest = 0.0f64;
         for _ in 0..240 {
-            let flight = fly(at, speed, &pulls, SHORTEST, 1.6);
+            let flight = fly(at, speed, &pulls, SHORTEST, SKY);
             (at, speed) = (flight.at, flight.speed);
             fastest = fastest.max(speed.0.hypot(speed.1));
             let far = span(at, heavy.body.at);
@@ -1294,9 +1359,9 @@ mod tests {
                 steady: hub.wake(body, speed),
                 ..Pulls::of(body.at, vec![hub.well()])
             };
-            let flight = fly(body.at, speed, &pulls, SHORTEST, 1.6);
+            let flight = fly(body.at, speed, &pulls, SHORTEST, SKY);
             (body.at, speed) = (flight.at, flight.speed);
-            (hub.body.at, hub.speed) = drift(hub.body.at, hub.speed, SHORTEST, 1.6);
+            (hub.body.at, hub.speed) = drift(hub.body.at, hub.speed, SHORTEST, SKY);
         }
         let far = span(body.at, hub.body.at);
         assert!(far < 0.2 * hub.radius, "it is still {far} away");
@@ -1318,9 +1383,9 @@ mod tests {
                 }
                 let there = Pulls::of(one.at, vec![Well::of(other, slow)]);
                 let back = Pulls::of(other.at, vec![Well::of(one, fast)]);
-                let flight = fly(one.at, fast, &there, SHORTEST, 1.6);
+                let flight = fly(one.at, fast, &there, SHORTEST, SKY);
                 (one.at, fast) = (flight.at, flight.speed);
-                let flight = fly(other.at, slow, &back, SHORTEST, 1.6);
+                let flight = fly(other.at, slow, &back, SHORTEST, SKY);
                 (other.at, slow) = (flight.at, flight.speed);
             }
             assert!(met.is_some_and(|beat| beat > 0), "{mass} suns: {met:?}");
@@ -1545,20 +1610,20 @@ mod tests {
 
     #[test]
     fn a_body_drifts_by_its_own_speed_and_turns_back_at_the_edges() {
-        let (at, speed) = drift((0.5, 0.5), (0.1, -0.05), 1.0, 1.6);
+        let (at, speed) = drift((0.5, 0.5), (0.1, -0.05), 1.0, SKY);
         assert!(close(at.0, 0.6) && close(at.1, 0.45));
         assert_eq!(speed, (0.1, -0.05));
         // Never past the swiftest drift.
-        let (_, speed) = drift((0.5, 0.5), (0.0, 50.0), 1.0, 1.6);
+        let (_, speed) = drift((0.5, 0.5), (0.0, 50.0), 1.0, SKY);
         assert!(close(speed.0, 0.0) && close(speed.1, 0.2));
         // At an edge it stays inside and comes back as fast.
-        let (at, speed) = drift((1.59, 0.5), (0.2, 0.0), 1.0, 1.6);
+        let (at, speed) = drift((1.59, 0.5), (0.2, 0.0), 1.0, SKY);
         assert!(close(at.0, 1.6) && close(speed.0, -0.2));
-        let (at, speed) = drift((0.5, 0.01), (0.0, -0.2), 1.0, 1.6);
+        let (at, speed) = drift((0.5, 0.01), (0.0, -0.2), 1.0, SKY);
         assert!(close(at.1, 0.0) && close(speed.1, 0.2));
         // No time, no change.
         assert_eq!(
-            drift((0.5, 0.5), (0.1, 0.1), 0.0, 1.6),
+            drift((0.5, 0.5), (0.1, 0.1), 0.0, SKY),
             ((0.5, 0.5), (0.1, 0.1))
         );
     }
@@ -1633,7 +1698,10 @@ mod tests {
     #[test]
     fn a_cluster_pulls_from_its_edge_unless_its_mass_reaches_further() {
         let hub = |mass: f64, radius: f64| Gathering {
-            body: Body { at: (0.5, 0.5), mass },
+            body: Body {
+                at: (0.5, 0.5),
+                mass,
+            },
             radius,
             ..Gathering::default()
         };

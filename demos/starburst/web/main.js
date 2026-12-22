@@ -507,7 +507,10 @@ async function open() {
   let field = null;
   let s = blank();
   let stars = 0;
+  // How large it is, in the unit the actors measure in.
   let wide = 1;
+  let tall = 1;
+  let shape = 1;
   let care = 0;
   let seed = crypto.getRandomValues(new Uint32Array(1))[0];
 
@@ -517,12 +520,13 @@ async function open() {
     if (fresh || stars === 0) {
       seed = fresh ? crypto.getRandomValues(new Uint32Array(1))[0] : seed;
       stars = Number(crowd.value);
-      wide = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
+      shape = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
     }
     s = blank();
     looks.fill(-1);
     hover(-1);
-    field = new Field(stars, wide, care, seed);
+    field = new Field(stars, shape, care, seed);
+    [wide, tall] = field.extent();
     handledBefore = field.handled();
     rate = 0;
     notice.hidden = false;
@@ -555,7 +559,7 @@ async function open() {
       } else if (kind === 9) {
         s.medium = b / 256;
       } else if (kind === 5) {
-        const [x, y] = [((b & 0xffff) / 65535) * wide, (b >>> 16) / 65535];
+        const [x, y] = [((b & 0xffff) / 65535) * wide, ((b >>> 16) / 65535) * tall];
         s.clusters[who] = { x, y, radius: grain, told: { x, y, radius: grain }, members: 0, stars: 0, cloud: 0, cloudDrawn: 0, metals: 0 };
       } else if (kind === 8) {
         const cluster = s.clusters[who];
@@ -567,7 +571,7 @@ async function open() {
       } else if (kind === 12) {
         const cluster = s.clusters[who];
         if (!cluster) continue;
-        cluster.told = { x: ((b & 0xffff) / 65535) * wide, y: (b >>> 16) / 65535, radius: (c & 0xffff) / 65535 };
+        cluster.told = { x: ((b & 0xffff) / 65535) * wide, y: ((b >>> 16) / 65535) * tall, radius: (c & 0xffff) / 65535 };
       } else if (kind === 13) {
         // Its stars move back out to the sky, or into another cluster.
         for (let star = 0; star < MOST; star += 1) {
@@ -578,7 +582,7 @@ async function open() {
         continue;
       } else if (kind === 1) {
         s.told.x[who] = ((b & 0xffff) / 65535) * wide;
-        s.told.y[who] = (b >>> 16) / 65535;
+        s.told.y[who] = ((b >>> 16) / 65535) * tall;
         s.told.vx[who] = (((c & 0xffff) / 65535) * 2 - 1) * 0.25;
         s.told.vy[who] = (((c >>> 16) / 65535) * 2 - 1) * 0.25;
         s.told.ax[who] = ((e & 0xffff) / 65535) * 2 - 1;
@@ -693,7 +697,9 @@ async function open() {
     else field.inspect(star);
   }
 
-  const brush = () => Math.max(18, grain * height * 3.5);
+  // How many pixels one unit is.
+  const zoom = () => height / tall;
+  const brush = () => Math.max(18, grain * zoom() * 3.5);
   const pour = () => {
     const under = near(brush());
     if (under.length > 0) field.heat(Uint32Array.from(under), 16);
@@ -749,7 +755,7 @@ async function open() {
     $("label-heat").textContent = `At ${percent(portrait.heat)} of the heat it can take. ${fate}`;
     const others = kinOf(portrait.star).length - 1;
     const along = others === 0 ? "only this star starts again" : `${whole.format(others)} more start again with it`;
-    const pace = `Moves ${(portrait.speed * 100).toFixed(1)}% of the sky's height a second and pulls on the ${portrait.neighbours} bodies closest to it.`;
+    const pace = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the sky's height a second and pulls on the ${portrait.neighbours} bodies closest to it.`;
     $("label-care").textContent = bound ? `${pace} Its cluster restarts ${CARE[care].how}: if it explodes, ${along}.` : pace;
     $("label-ern").textContent = `This entry is its reply to a message. It answers as ${portrait.name}`;
     const label = $("label");
@@ -789,11 +795,11 @@ async function open() {
     pen.strokeStyle = "#a9c6ff";
     pen.beginPath();
     pen.moveTo(x, y);
-    pen.lineTo(x + s.told.vx[hovered] * 2 * height, y + s.told.vy[hovered] * 2 * height);
+    pen.lineTo(x + s.told.vx[hovered] * 2 * zoom(), y + s.told.vy[hovered] * 2 * zoom());
     pen.stroke();
     pen.lineWidth = 1;
     pen.strokeStyle = "#ece6d6";
-    const ring = Math.max(3, grain * height * 0.55);
+    const ring = Math.max(3, grain * zoom() * 0.55);
     for (const star of kin) {
       pen.globalAlpha = star === hovered ? 0.95 : 0.5;
       pen.beginPath();
@@ -816,7 +822,7 @@ async function open() {
     const glide = 1 - Math.exp(-passed * 8);
     const swell = 1 - Math.exp(-passed * 1.2);
     const [fed, drained] = [70, FEAST_MS].map((ms) => 1 - Math.exp((-passed * 1000) / ms));
-    const across = width / wide;
+    const [across, down] = [width / wide, zoom()];
     let deep = 0;
     discs.length = 0;
     for (let star = 0; star < MOST; star += 1) {
@@ -834,9 +840,9 @@ async function open() {
         const since = (now - s.seenAt[star]) / 1000;
         const bent = Math.min(1, since);
         const vx = (s.told.vx[star] + s.told.ax[star] * bent) * across;
-        const vy = (s.told.vy[star] + s.told.ay[star] * bent) * height;
+        const vy = (s.told.vy[star] + s.told.ay[star] * bent) * down;
         const x = s.told.x[star] * across + vx * since - (s.told.ax[star] * bent * bent * across) / 2;
-        const y = s.told.y[star] * height + vy * since - (s.told.ay[star] * bent * bent * height) / 2;
+        const y = s.told.y[star] * down + vy * since - (s.told.ay[star] * bent * bent * down) / 2;
         if (s.placed[star]) {
           places[px] += vx * passed;
           places[py] += vy * passed;
@@ -866,7 +872,7 @@ async function open() {
         s.feast[star] += more * (more > 0 ? fed : drained);
         const light = (fade * 1.8 * s.feast[star]) / (s.feast[star] + FEAST);
         // Its dark core is as wide as its Schwarzschild radius says.
-        const core = Field.horizon(s.drawn.mass[star]) * height;
+        const core = Field.horizon(s.drawn.mass[star]) * down;
         const side = Math.max(4.5 / ratio, core * 5);
         if (deep < PITS) lay(pits, deep, PIT_WIDTH, [places[px], places[py], light, side]);
         discs.push([star, places[px], places[py], (side * DISC) ** 2]);
@@ -900,7 +906,7 @@ async function open() {
       }
     }
     let puffs = 0;
-    const unit = grain * height;
+    const unit = grain * down;
     // The more gas there is in the sky, the less each cloud of it shines.
     const glowing = s.blasts.filter((blast) => now - blast.at < GAS_MS).length;
     const shine = Math.min(1, Math.sqrt(140 / Math.max(1, glowing)));
@@ -915,7 +921,7 @@ async function open() {
       looks.set([flash < 1 && !blast.shed ? 0.55 + 0.35 * force : -1, 0, wide, Math.min(1, flash)], at * 4);
       const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
       places[at * 2] = blast.x + blast.vx * across * gone;
-      places[at * 2 + 1] = blast.y + blast.vy * height * gone;
+      places[at * 2 + 1] = blast.y + blast.vy * down * gone;
       const age = since / GAS_MS;
       if (age >= 0.94) return;
       // When there are more than can be drawn, the oldest quarter fades
@@ -945,7 +951,7 @@ async function open() {
       for (const part of ["x", "y", "radius"]) cluster[part] += (cluster.told[part] - cluster[part]) * ease * 0.5;
       cluster.cloudDrawn += (cluster.cloud - cluster.cloudDrawn) * ease * 0.4;
       glowPlaces[index * 2] = cluster.x * across;
-      glowPlaces[index * 2 + 1] = cluster.y * height;
+      glowPlaces[index * 2 + 1] = cluster.y * down;
       const amount = 0.05 + 0.07 * Math.min(1.5, cluster.cloudDrawn / (Math.max(1, cluster.members) * 0.1));
       const rich = Math.min(1, cluster.metals * 3.2);
       glows.set([amount * (0.25 + 0.95 * rich), amount * (0.5 - 0.3 * rich), amount * (1.25 - 0.6 * rich), 4 + (5 * cluster.radius) / grain], index * 4);

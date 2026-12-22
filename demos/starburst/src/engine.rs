@@ -37,8 +37,8 @@ use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
     apart, approach, captures, fly, force, gathered, huddle, scaled, shove, span, spirals, stride,
-    tears, Body, Bulk, Care, Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE,
-    COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
+    tears, Body, Bulk, Care, Currents, Extent, Gathering, Point, Pulls, Swarm, Well, BLAST,
+    CLEARANCE, COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
     buried, burned, collapses, core, ending, forged, fuel, level, might, overgrown, overloaded,
@@ -175,15 +175,16 @@ pub enum Sighting {
 }
 
 impl Sighting {
-    /// Five words for a page that draws a sky `wide` wide. The kind is in
-    /// the top four bits of the first, above what it is about.
-    pub fn packed(self, wide: f64) -> [u32; 5] {
+    /// Five words for a page that draws this sky. The kind is in the top
+    /// four bits of the first, above what it is about.
+    pub fn packed(self, sky: Extent) -> [u32; 5] {
         const WHO: u32 = 0x00ff_ffff;
         // The root of a mass is sent, up to that of this many suns, so
         // that both a light star and a heavy singularity can be told.
         const MOST: f64 = 100.0;
         let place = |at: Point| {
-            steps(at.0 / wide.max(1e-9) * 65535.0, 16) | steps(at.1 * 65535.0, 16) << 16
+            let share = |part: f64, whole: f64| steps(part / whole.max(1e-9) * 65535.0, 16);
+            share(at.0, sky.wide) | share(at.1, sky.tall) << 16
         };
         // From minus `most` to `most` in 65536 steps.
         let signed = |part: f64, most: f64| steps(f64::midpoint(part / most, 1.0) * 65535.0, 16);
@@ -309,8 +310,8 @@ impl Watch {
 /// How a sky begins.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dawn {
-    /// How wide the sky is. It is one unit high.
-    pub wide: f64,
+    /// How large the sky is.
+    pub extent: Extent,
     /// Where each star begins.
     pub stars: Vec<Point>,
     /// How every cluster looks after its stars.
@@ -404,7 +405,7 @@ pub struct Books {
 /// What a body knows of another close by.
 #[derive(Clone, Debug)]
 struct Neighbour {
-    handle: ActorHandle,
+    handle: Arc<ActorHandle>,
     at: Point,
     // How hard it pulls.
     weight: f64,
@@ -470,13 +471,13 @@ struct Star {
     // that changes its speed in a second.
     pulls: Pulls,
     bend: Point,
-    wide: f64,
+    extent: Extent,
     // The bodies close by, as whoever keeps track of it last said.
     near: Arc<[Neighbour]>,
     // The region that supervises it, and the sky, which is the last to
     // take what nobody else is there to take.
-    region: Option<ActorHandle>,
-    sky: Option<ActorHandle>,
+    region: Option<Arc<ActorHandle>>,
+    sky: Option<Arc<ActorHandle>>,
     // The number of its cluster and how many stars that had taken in
     // before it, unless it is out in the sky.
     bound: Option<(u32, u32)>,
@@ -552,7 +553,7 @@ impl Star {
     fn coast(&mut self, now: Instant) {
         let since = self.moved(now);
         self.moved_at = Some(now);
-        let flight = fly(self.at, self.speed, &self.pulls, since, self.wide);
+        let flight = fly(self.at, self.speed, &self.pulls, since, self.extent);
         (self.at, self.speed, self.bend) = (flight.at, flight.speed, flight.bend);
         self.pulls.pass(since);
     }
@@ -740,7 +741,7 @@ struct Around {
 /// inside it, or out of one that has no hold on it any more.
 #[acton_message]
 struct Move {
-    to: ActorHandle,
+    to: Arc<ActorHandle>,
     // The number of the cluster it moves into.
     cluster: Option<u32>,
 }
@@ -818,7 +819,7 @@ struct Blast {
 #[acton_message]
 struct Fuse {
     star: u32,
-    into: ActorHandle,
+    into: Arc<ActorHandle>,
 }
 
 /// A star gives everything it is to the star it met.
@@ -881,7 +882,7 @@ impl Request for Describe {
 #[acton_message]
 struct Arrived {
     star: u32,
-    handle: ActorHandle,
+    handle: Arc<ActorHandle>,
 }
 
 /// A region tells a star it started the laws, and one that it started
@@ -922,9 +923,9 @@ struct Find(u32);
 #[acton_message]
 enum Found {
     /// Here it is.
-    Star(ActorHandle),
+    Star(Arc<ActorHandle>),
     /// This cluster knows.
-    Within(ActorHandle),
+    Within(Arc<ActorHandle>),
     /// No star has that number.
     Nobody,
 }
@@ -938,7 +939,7 @@ impl Request for Find {
 struct Gather {
     star: u32,
     mass: f64,
-    handle: ActorHandle,
+    handle: Arc<ActorHandle>,
 }
 
 #[acton_message]
@@ -954,7 +955,7 @@ struct Fallback(Matter);
 #[acton_message]
 struct Opened {
     cluster: u32,
-    handle: ActorHandle,
+    handle: Arc<ActorHandle>,
 }
 
 /// A cluster tells the region around it what its stars add up to.
@@ -1015,7 +1016,7 @@ struct Ledger {
     stars: f64,
     members: u32,
     bound: u32,
-    clusters: Vec<ActorHandle>,
+    clusters: Vec<Arc<ActorHandle>>,
 }
 
 impl Request for Audit {
@@ -1153,7 +1154,6 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     star.mutate_on::<Beat>(move |actor, _| {
         watch.count();
         let now = Instant::now();
-        let me = actor.handle().clone();
         let model = &mut actor.model;
         if !model.stage.lives() {
             return Reply::ready();
@@ -1198,7 +1198,7 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             ignite(actor);
         }
         kindle(actor);
-        drop(me.send_after(Beat, next));
+        drop(actor.handle().send_after(Beat, next));
         Reply::pending(async move {
             let mut lost = gas;
             for (nth, other) in near.iter().enumerate() {
@@ -1211,7 +1211,7 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             if let Some(region) = &region {
                 tell(region, here).await;
             }
-            recover(region.as_ref().or(sky.as_ref()), lost).await;
+            recover(region.as_deref().or(sky.as_deref()), lost).await;
         })
     });
 }
@@ -1307,7 +1307,7 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         report.report(model.looks());
         let keeper = model.region.clone().or_else(|| model.sky.clone());
         kindle(actor);
-        Reply::pending(async move { recover(keeper.as_ref(), gas).await })
+        Reply::pending(async move { recover(keeper.as_deref(), gas).await })
     });
 }
 
@@ -1353,7 +1353,7 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             if let Some(region) = &region {
                 carry(region, burst, matter, &mut lost).await;
             }
-            recover(sky.as_ref(), lost).await;
+            recover(sky.as_deref(), lost).await;
             // Its region starts another in its place once this one has
             // stopped.
             tell(&me, SystemSignal::Terminate).await;
@@ -1437,7 +1437,7 @@ fn farewell(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
                 // A cluster that dissolved is gone before its last stars.
                 carry(&region, stopped, matter, &mut lost).await;
             }
-            recover(sky.as_ref(), lost).await;
+            recover(sky.as_deref(), lost).await;
         }
     });
 }
@@ -1509,7 +1509,7 @@ fn roam(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             }
             if lost.mass() > 0.0 {
                 watch.report(Sighting::Faded(star));
-                recover(sky.as_ref(), lost).await;
+                recover(sky.as_deref(), lost).await;
             }
             tell(&me, SystemSignal::Terminate).await;
         })
@@ -1536,7 +1536,7 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         Reply::pending(async move {
             let mut lost = Matter::default();
             carry(&into, Absorb { bulk, kind }, bulk.matter, &mut lost).await;
-            recover(sky.as_ref(), lost).await;
+            recover(sky.as_deref(), lost).await;
             if let Some(region) = region {
                 // Nobody is to start another star in its place.
                 if region.release(&me.id()).await.is_ok() {
@@ -1557,11 +1557,11 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
 struct Place {
     bound: Option<(u32, u32)>,
     seed: u32,
-    wide: f64,
+    extent: Extent,
     // The star as it joined, or as the region formed it.
     first: Enrol,
-    region: ActorHandle,
-    sky: ActorHandle,
+    region: Arc<ActorHandle>,
+    sky: Arc<ActorHandle>,
     watch: Watch,
 }
 
@@ -1579,7 +1579,7 @@ impl Place {
             model.life = life;
             model.pace = dice.swing();
             model.dice = dice;
-            model.wide = self.wide;
+            model.extent = self.extent;
             model.region = Some(self.region.clone());
             model.sky = Some(self.sky.clone());
             model.bound = self.bound;
@@ -1612,7 +1612,7 @@ impl Place {
                 me.subscribe::<Decree>().await;
                 let arrived = Arrived {
                     star: place,
-                    handle: me.clone(),
+                    handle: Arc::new(me.clone()),
                 };
                 tell(&region, arrived).await;
             }
@@ -1657,7 +1657,7 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let gather = Gather {
             star: model.id,
             mass: model.laws.appetite(rank),
-            handle: me,
+            handle: Arc::new(me),
         };
         let region = model.region.clone();
         Reply::pending(async move {
@@ -1688,7 +1688,7 @@ fn awake(actor: &mut ManagedActor<Started, Star>, watch: &Watch) {
 
 /// Tells a star that meets another to become part of it, once they are
 /// together.
-async fn joined(meeting: Option<(ActorHandle, Fuse, Duration)>) {
+async fn joined(meeting: Option<(Arc<ActorHandle>, Fuse, Duration)>) {
     match meeting {
         Some((goes, fuse, Duration::ZERO)) => tell(&goes, fuse).await,
         Some((goes, fuse, wait)) => drop(goes.send_after(fuse, wait)),
@@ -1846,6 +1846,10 @@ impl Chart {
         let Some(charted) = self.moves.get_mut(&star) else {
             return;
         };
+        // Mostly they are the ones it had before.
+        if charted.pulls == others {
+            return;
+        }
         for other in std::mem::replace(&mut charted.pulls, others.clone()) {
             if let Some(charted) = self.moves.get_mut(&other) {
                 charted.pulled.retain(|puller| *puller != star);
@@ -1969,7 +1973,7 @@ impl Chart {
 #[derive(Clone, Debug, Default)]
 struct Member {
     // Nobody is there while it starts, or starts again.
-    handle: Option<ActorHandle>,
+    handle: Option<Arc<ActorHandle>>,
     // Where it was last and how fast, for the one started in its place.
     at: Point,
     speed: Point,
@@ -1985,7 +1989,7 @@ struct Member {
 #[derive(Clone, Debug, Default)]
 struct Inner {
     hub: Gathering,
-    handle: Option<ActorHandle>,
+    handle: Option<Arc<ActorHandle>>,
     // Stars that are to move in once it has started.
     waiting: Vec<u32>,
     // It takes in no more stars.
@@ -1997,13 +2001,13 @@ struct Inner {
 struct Region {
     id: u32,
     seed: u32,
-    wide: f64,
+    extent: Extent,
     laws: Laws,
     dice: Dice,
     // How the gas between the stars flows. A cluster has none of its own.
     currents: Currents,
     // The region around it. The sky has none.
-    around: Option<ActorHandle>,
+    around: Option<Arc<ActorHandle>>,
     gas: Matter,
     stars: BTreeMap<u32, Member>,
     chart: Chart,
@@ -2076,7 +2080,11 @@ impl Region {
                 .into_iter()
                 .fold((0.0, 0.0), |sum, other| other.well.adds(sum, at))
         };
-        let around = apart(at, self.wide, wells.iter().map(|well| well.body.mass).sum());
+        let around = apart(
+            at,
+            self.extent,
+            wells.iter().map(|well| well.body.mass).sum(),
+        );
         let mut pulls = Pulls::along(at, here.speed, here.next, wells);
         for (x, y) in [steady, around] {
             pulls.steady = (pulls.steady.0 + x, pulls.steady.1 + y);
@@ -2153,7 +2161,7 @@ impl Region {
     }
 
     /// What tells one star to become part of another, and in how long.
-    fn fuse(&self, meeting: Meeting) -> Option<(ActorHandle, Fuse, Duration)> {
+    fn fuse(&self, meeting: Meeting) -> Option<(Arc<ActorHandle>, Fuse, Duration)> {
         let known = |star: u32| self.stars.get(&star)?.handle.clone();
         let (goes, into) = known(meeting.goes).zip(known(meeting.stays))?;
         let wait = if meeting.when > SOON {
@@ -2167,7 +2175,7 @@ impl Region {
 
     /// The stars an explosion of this might at this place reaches, each
     /// with the share of its force that gets there and the push it gives.
-    fn struck(&self, at: Point, might: f64) -> Vec<(ActorHandle, f64, Point)> {
+    fn struck(&self, at: Point, might: f64) -> Vec<(Arc<ActorHandle>, f64, Point)> {
         let still = (at, (0.0, 0.0));
         self.chart
             .passing(still, 0.0, BLAST * might, Instant::now())
@@ -2193,7 +2201,7 @@ impl Region {
 
     /// Tells a star to move into a cluster, or has it wait until that
     /// has started.
-    fn send(&mut self, star: u32, cluster: u32) -> Option<(ActorHandle, Move)> {
+    fn send(&mut self, star: u32, cluster: u32) -> Option<(Arc<ActorHandle>, Move)> {
         let inner = self.clusters.get_mut(&cluster)?;
         let member = self.stars.get_mut(&star)?;
         member.sent = Some(Instant::now());
@@ -2209,7 +2217,7 @@ impl Region {
 
     /// Forgets a star for good. Its number is free, which the sky keeps
     /// and a cluster passes outwards.
-    fn strike(&mut self, star: u32) -> Option<(ActorHandle, Gone)> {
+    fn strike(&mut self, star: u32) -> Option<(Arc<ActorHandle>, Gone)> {
         let known = self.stars.remove(&star).is_some() | self.homes.remove(&star).is_some();
         self.chart.forget(star);
         if !known {
@@ -2223,7 +2231,7 @@ impl Region {
     }
 
     /// What tells the region around a cluster that a number is free.
-    fn free(&self, star: u32) -> Option<(ActorHandle, Gone)> {
+    fn free(&self, star: u32) -> Option<(Arc<ActorHandle>, Gone)> {
         let cluster = Some(self.id);
         Some((self.around.clone()?, Gone { star, cluster }))
     }
@@ -2250,10 +2258,10 @@ struct Making {
 struct Founding {
     cluster: u32,
     hub: Gathering,
-    wide: f64,
+    extent: Extent,
     seed: u32,
     laws: Laws,
-    around: ActorHandle,
+    around: Arc<ActorHandle>,
 }
 
 impl Making {
@@ -2267,7 +2275,7 @@ impl Making {
             let model = &mut region.model;
             model.id = cluster;
             model.seed = founding.seed;
-            model.wide = founding.wide;
+            model.extent = founding.extent;
             model.laws = founding.laws;
             model.hub = founding.hub;
             model.around = Some(founding.around.clone());
@@ -2281,7 +2289,7 @@ impl Making {
                 drop(me.send_after(Survey, TICK));
                 async move {
                     me.subscribe::<Decree>().await;
-                    let handle = me.clone();
+                    let handle = Arc::new(me);
                     tell(&around, Opened { cluster, handle }).await;
                 }
             });
@@ -2423,10 +2431,10 @@ impl Making {
         let founding = Founding {
             cluster,
             hub,
-            wide: model.wide,
+            extent: model.extent,
             seed: model.seed,
             laws: model.laws,
-            around: me.clone(),
+            around: Arc::new(me.clone()),
         };
         let name = format!("cluster-{cluster}");
         let supervised = ActorConfig::for_supervised_child(name, me, Some(self.broker.clone()))
@@ -2607,7 +2615,7 @@ impl Making {
             let model = &mut actor.model;
             drop(me.send_after(Rain, model.laws.rain));
             // The heavier a star, the more of the gas it sweeps up.
-            let (reached, weights): (Vec<ActorHandle>, Vec<f64>) = model
+            let (reached, weights): (Vec<Arc<ActorHandle>>, Vec<f64>) = model
                 .stars
                 .values()
                 .filter(|member| member.mass > 0.0)
@@ -2666,7 +2674,7 @@ impl Making {
             member.mass += matter.mass();
             if model.around.is_none() && remains.is_none() {
                 // The gas between the stars gathers anywhere.
-                member.at = (model.dice.roll() * model.wide, model.dice.roll());
+                member.at = model.extent.anywhere(&mut model.dice);
                 member.speed = model.currents.at(member.at);
             }
             let welcome = Welcome {
@@ -2691,7 +2699,7 @@ impl Making {
         &self,
         actor: &mut ManagedActor<Started, Region>,
         grant: Grant,
-    ) -> Option<(ActorHandle, Gone)> {
+    ) -> Option<(Arc<ActorHandle>, Gone)> {
         let Grant { star, life } = grant;
         let model = &mut actor.model;
         if model.gone || model.closing || model.gas.mass() < SEED {
@@ -2706,7 +2714,7 @@ impl Making {
             let at = (far.mul_add(cos, middle.0), far.mul_add(sin, middle.1));
             (at, model.hub.swirl(at))
         } else {
-            let at = (model.dice.roll() * model.wide, model.dice.roll());
+            let at = model.extent.anywhere(&mut model.dice);
             (at, model.currents.at(at))
         };
         let enrol = Enrol {
@@ -2733,17 +2741,18 @@ impl Making {
         &self,
         actor: &mut ManagedActor<Started, Region>,
         enrol: Enrol,
-    ) -> Option<(ActorHandle, Gone)> {
+    ) -> Option<(Arc<ActorHandle>, Gone)> {
         let me = actor.handle().clone();
+        let region = Arc::new(me.clone());
         let model = &mut actor.model;
         let (star, bulk) = (enrol.star, enrol.bulk);
         let place = Place {
             bound: model.around.is_some().then_some((model.id, model.taken)),
             seed: model.seed,
-            wide: model.wide,
+            extent: model.extent,
             first: enrol,
-            region: me.clone(),
-            sky: model.around.clone().unwrap_or_else(|| me.clone()),
+            sky: model.around.clone().unwrap_or_else(|| Arc::clone(&region)),
+            region,
             watch: self.watch.clone(),
         };
         let open = !model.gone;
@@ -2795,7 +2804,7 @@ impl Making {
                 inner.handle = Some(handle.clone());
                 std::mem::take(&mut inner.waiting)
             });
-            let moving: Vec<(ActorHandle, Move)> = waiting
+            let moving: Vec<(Arc<ActorHandle>, Move)> = waiting
                 .into_iter()
                 .flatten()
                 .filter_map(|star| model.send(star, cluster))
@@ -2904,7 +2913,7 @@ impl Making {
     /// region around it. A cluster that has too few left, or whose middle
     /// is inside a heavier one, lets go of its stars, and stops when the
     /// last of them has left.
-    fn add_up(&self, actor: &mut ManagedActor<Started, Region>, around: ActorHandle) -> Work {
+    fn add_up(&self, actor: &mut ManagedActor<Started, Region>, around: Arc<ActorHandle>) -> Work {
         let me = actor.handle().clone();
         let model = &mut actor.model;
         let living = model.chart.swarm.len();
@@ -3023,7 +3032,7 @@ impl Making {
                     within.entry(*cluster).or_default().push(*star);
                 }
             }
-            let within: Vec<(ActorHandle, Pour)> = within
+            let within: Vec<(Arc<ActorHandle>, Pour)> = within
                 .into_iter()
                 .filter_map(|(cluster, stars)| {
                     let handle = model.clusters.get(&cluster)?.handle.clone()?;
@@ -3100,7 +3109,7 @@ impl Region {
 }
 
 /// Tells the region around a cluster of a number that is free.
-async fn outward(gone: Option<(ActorHandle, Gone)>) {
+async fn outward(gone: Option<(Arc<ActorHandle>, Gone)>) {
     if let Some((around, gone)) = gone {
         tell(&around, gone).await;
     }
@@ -3108,7 +3117,7 @@ async fn outward(gone: Option<(ActorHandle, Gone)>) {
 
 /// Gives gas to the stars that wait for it, the first to ask first, as
 /// long as there is enough for a star.
-fn endow(model: &mut Region) -> Vec<(ActorHandle, Matter)> {
+fn endow(model: &mut Region) -> Vec<(Arc<ActorHandle>, Matter)> {
     let mut served = Vec::new();
     while model.gas.mass() >= SEED && !model.hopeful.is_empty() {
         let Gather { star, mass, handle } = model.hopeful.remove(0);
@@ -3123,7 +3132,7 @@ fn endow(model: &mut Region) -> Vec<(ActorHandle, Matter)> {
 
 /// Sends the gas on its way. What a star that stopped meanwhile does not
 /// get falls back.
-async fn endowed(served: Vec<(ActorHandle, Matter)>, me: &ActorHandle) {
+async fn endowed(served: Vec<(Arc<ActorHandle>, Matter)>, me: &ActorHandle) {
     let mut lost = Matter::default();
     for (star, matter) in served {
         carry(&star, Gathered(matter), matter, &mut lost).await;
@@ -3146,7 +3155,7 @@ async fn begin(
         watch: watch.clone(),
     };
     let mut sky = app.new_actor_with_name::<Region>("sky".to_owned());
-    sky.model.wide = dawn.wide;
+    sky.model.extent = dawn.extent;
     sky.model.seed = dawn.seed;
     sky.model.laws = laws;
     sky.model.dice = Dice::new(u64::from(dawn.seed) ^ 0x5350_4143_4500_0000);
@@ -3269,15 +3278,21 @@ pub async fn tend(
 #[cfg(test)]
 mod tests {
     use super::{
-        begin, tell, unbounded_channel, ActorHandle, Body, Bulk, Care, Chart, Dawn, Enrol, Find,
-        Found, Gone, Instant, Kind, Laws, Left, Light, Matter, Sighting, Star, Watch, Where,
+        begin, tell, unbounded_channel, ActorHandle, Body, Bulk, Care, Chart, Dawn, Enrol, Extent,
+        Find, Found, Gone, Instant, Kind, Laws, Left, Light, Matter, Sighting, Star, Watch, Where,
         NEARBY,
     };
     use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
     use acton_test::prelude::*;
+    use std::sync::Arc;
+
+    /// A sky one unit high.
+    const fn wide(wide: f64) -> Extent {
+        Extent { wide, tall: 1.0 }
+    }
 
     /// The actor that is this star now, for the region that supervises it.
-    async fn who(region: &ActorHandle, star: u32) -> Option<ActorHandle> {
+    async fn who(region: &ActorHandle, star: u32) -> Option<Arc<ActorHandle>> {
         match region.ask(Find(star)).await {
             Ok(Found::Star(handle)) => Some(handle),
             _ => None,
@@ -3290,7 +3305,7 @@ mod tests {
         let (watch, mut seen) = Watch::new();
         let (_orders, desk) = unbounded_channel();
         let dawn = Dawn {
-            wide: 1.0,
+            extent: Extent::default(),
             stars: vec![(0.2, 0.2), (0.8, 0.8)],
             care: Care::OneForOne,
             seed: 7,
@@ -3500,10 +3515,16 @@ mod tests {
             supernova: true,
         };
         // Two fifths hydrogen and one fifth helium, of one sun in all.
-        assert_eq!(burst(4262).packed(1.0), [0x3000_10a6, 0x011a_3366, 1, 0, 0]);
-        assert_eq!(Sighting::Faded(1).packed(1.0), [0x4000_0001, 0, 0, 0, 0]);
         assert_eq!(
-            Sighting::Formed { star: 7, life: 3 }.packed(1.0),
+            burst(4262).packed(Extent::default()),
+            [0x3000_10a6, 0x011a_3366, 1, 0, 0]
+        );
+        assert_eq!(
+            Sighting::Faded(1).packed(Extent::default()),
+            [0x4000_0001, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            Sighting::Formed { star: 7, life: 3 }.packed(Extent::default()),
             [0x7000_0007, 3, 0, 0, 0]
         );
         let enrolled = Sighting::Enrolled {
@@ -3511,17 +3532,23 @@ mod tests {
             cluster: 2,
             turn: 9,
         };
-        assert_eq!(enrolled.packed(1.0), [0x6000_0007, 2, 9, 0, 0]);
+        assert_eq!(
+            enrolled.packed(Extent::default()),
+            [0x6000_0007, 2, 9, 0, 0]
+        );
         let thrown = Sighting::Thrown {
             star: 7,
             cluster: 2,
         };
-        assert_eq!(thrown.packed(1.0), [0xb000_0007, 2, 0, 0, 0]);
+        assert_eq!(thrown.packed(Extent::default()), [0xb000_0007, 2, 0, 0, 0]);
         let merged = Sighting::Merged { star: 7, into: 4 };
-        assert_eq!(merged.packed(1.0), [0xe000_0007, 4, 0, 0, 0]);
-        assert_eq!(Sighting::Ready(4263).packed(1.0), [0xa000_10a7, 0, 0, 0, 0]);
+        assert_eq!(merged.packed(Extent::default()), [0xe000_0007, 4, 0, 0, 0]);
+        assert_eq!(
+            Sighting::Ready(4263).packed(Extent::default()),
+            [0xa000_10a7, 0, 0, 0, 0]
+        );
         // A number too large for its field cannot change the kind.
-        assert_eq!(burst(u32::MAX).packed(1.0)[0] >> 28, 3);
+        assert_eq!(burst(u32::MAX).packed(Extent::default())[0] >> 28, 3);
     }
 
     #[test]
@@ -3543,7 +3570,7 @@ mod tests {
         // The right edge of a sky 1.6 wide, going down and left as fast as
         // the field holds, and pulled up and right as hard. The root of 25 is half that of the most.
         assert_eq!(
-            seen.packed(1.6),
+            seen.packed(wide(1.6)),
             [
                 0x1000_0009,
                 0x0000_ffff,
@@ -3563,7 +3590,7 @@ mod tests {
             kind: Kind::Hole,
             swell: 0.0,
         };
-        assert_eq!(hole.packed(1.6)[3], 0x03ff_19c8);
+        assert_eq!(hole.packed(wide(1.6))[3], 0x03ff_19c8);
         // A red giant tells how far it has swollen, above what it is.
         let giant = Sighting::Seen {
             star: 9,
@@ -3579,12 +3606,15 @@ mod tests {
             kind: Kind::Giant,
             swell: 1.0,
         };
-        assert_eq!(giant.packed(1.6)[3], 0xfc80_66ff);
+        assert_eq!(giant.packed(wide(1.6))[3], 0xfc80_66ff);
         let founded = Sighting::Founded {
             cluster: 3,
             at: (0.8, 1.0),
         };
-        assert_eq!(founded.packed(1.6), [0x5000_0003, 0xffff_8000, 0, 0, 0]);
+        assert_eq!(
+            founded.packed(wide(1.6)),
+            [0x5000_0003, 0xffff_8000, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -3597,11 +3627,11 @@ mod tests {
             metals: 1.0,
         };
         assert_eq!(
-            weighed.packed(1.0),
+            weighed.packed(Extent::default()),
             [0x8000_0005, 0x0040_00a0, 0x00ff_0028, 0, 0]
         );
         assert_eq!(
-            Sighting::Medium(1.5).packed(1.0),
+            Sighting::Medium(1.5).packed(Extent::default()),
             [0x9000_0000, 0x180, 0, 0, 0]
         );
     }
@@ -3613,9 +3643,12 @@ mod tests {
             at: (1.0, 1.0),
             radius: 0.5,
         };
-        assert_eq!(moved.packed(2.0), [0xc000_0009, 0xffff_8000, 0x8000, 0, 0]);
         assert_eq!(
-            Sighting::Dissolved(9).packed(2.0),
+            moved.packed(wide(2.0)),
+            [0xc000_0009, 0xffff_8000, 0x8000, 0, 0]
+        );
+        assert_eq!(
+            Sighting::Dissolved(9).packed(wide(2.0)),
             [0xd000_0009, 0, 0, 0, 0]
         );
     }

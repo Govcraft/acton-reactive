@@ -6,7 +6,7 @@ use runtime::task::JoinHandle;
 use runtime::time::timeout;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Books, Dawn, Order, Portrait, Report, Sighting, Trouble, Watch};
-use starburst::space::{scatter, Care, Point, GRAIN};
+use starburst::space::{scatter, Care, Extent, Point, GRAIN};
 use starburst::stellar::Laws;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ impl Night {
         let (reporter, reports) = unbounded_channel();
         let count = u32::try_from(stars.len()).expect("a sky this small");
         let dawn = Dawn {
-            wide: 1.0,
+            extent: Extent::default(),
             stars,
             care,
             seed: 7,
@@ -333,7 +333,7 @@ async fn rest_for_one_starts_the_star_and_those_that_joined_after_it() {
 
 #[acton_test]
 async fn a_sky_that_is_given_up_starts_no_more_stars() {
-    let places = scatter(5000, 1.0, &mut Dice::new(5));
+    let places = scatter(5000, Extent::default(), &mut Dice::new(5));
     let night = Night::begin(places, Care::OneForOne, quiet());
     let Night {
         orders,
@@ -366,7 +366,7 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
         ..quiet()
     };
     // Close enough for several clusters to form and to trade stars.
-    let places: Vec<Point> = scatter(STARS, 1.0, &mut Dice::new(3))
+    let places: Vec<Point> = scatter(STARS, Extent::default(), &mut Dice::new(3))
         .iter()
         .map(|(x, y)| (x.mul_add(0.55, 0.225), y.mul_add(0.55, 0.225)))
         .collect();
