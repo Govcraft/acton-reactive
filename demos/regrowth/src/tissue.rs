@@ -290,7 +290,7 @@ impl Making {
     ) {
         let me = actor.handle().clone();
         let stage = match rule {
-            Rule::Outwards(_) => self.pace.outwards,
+            Rule::Outwards => self.pace.outwards,
             Rule::Alone | Rule::InStep => self.pace.stage,
         };
         let blueprint = self.clone().cell(cell, nth, stage, me.clone());

@@ -18,8 +18,8 @@ pub enum Rule {
     Alone,
     /// All the others, none of them behind it.
     InStep,
-    /// The one that is this many before it, which must have begun to grow.
-    Outwards(usize),
+    /// The one before it, which must have begun to grow.
+    Outwards,
 }
 
 /// A supervisor and what it looks after: some cells, and some groups with
@@ -112,66 +112,29 @@ impl fmt::Display for TooDeep {
 
 impl std::error::Error for TooDeep {}
 
-/// How many cells there are of each sort.
-#[derive(Clone, Debug)]
-pub struct Sizes {
-    /// The cells around each villus of a gut.
-    pub villi: Vec<u32>,
-    /// The germ cells in each cyst of a testis.
-    pub cysts: Vec<u32>,
-    /// The cells of an arm without its fingers.
-    pub arm: u32,
-    pub fingers: Vec<u32>,
-    /// How many cells of the arm lie side by side, and of a finger.
-    pub row: u32,
-    pub finger_row: u32,
+/// The lining of a gut, with so many cells around each of its villi. They
+/// are numbered in this order. Each cell gets by without the others.
+pub fn gut(villi: &[u32]) -> Group {
+    side_by_side("villus", villi, SupervisionStrategy::OneForOne, Rule::Alone)
 }
 
-/// Three tissues on one slide: a gut, a testis and an arm. Their cells are
-/// numbered in this order, and those of the arm from the body outwards.
-pub fn slide(sizes: &Sizes) -> Group {
+/// The germ cells of a testis, with so many in each of its cysts. They are
+/// numbered in this order. Those of one cyst are joined, so none gets by
+/// without the others.
+pub fn testis(cysts: &[u32]) -> Group {
+    side_by_side("cyst", cysts, SupervisionStrategy::OneForAll, Rule::InStep)
+}
+
+/// Groups of so many cells each, which get by without each other.
+fn side_by_side(name: &str, counts: &[u32], strategy: SupervisionStrategy, rule: Rule) -> Group {
     let mut next = 0;
-    let mut take = |count: u32| {
+    let groups = (0..).zip(counts).map(|(nth, count): (u32, _)| {
         let first = next;
         next += count;
-        first..next
-    };
-    let row = |cells: u32| Rule::Outwards(usize::try_from(cells.max(1)).unwrap_or(1));
-    let mut several = |name: &str, counts: &[u32], strategy, rule| -> Vec<Group> {
-        (0..)
-            .zip(counts)
-            .map(|(nth, count): (u32, _)| {
-                Group::of_cells(format!("{name}-{nth}"), strategy, rule, take(*count))
-            })
-            .collect()
-    };
-    let villi = several(
-        "villus",
-        &sizes.villi,
-        SupervisionStrategy::OneForOne,
-        Rule::Alone,
-    );
-    let cysts = several(
-        "cyst",
-        &sizes.cysts,
-        SupervisionStrategy::OneForAll,
-        Rule::InStep,
-    );
-    let outwards = SupervisionStrategy::RestForOne;
-    let mut arm = several("arm", &[sizes.arm], outwards, row(sizes.row));
-    let fingers = several("finger", &sizes.fingers, outwards, row(sizes.finger_row));
-
-    // The hand comes after all cells of the arm, so any cut takes it too.
-    if let Some(arm) = arm.first_mut() {
-        let hand = Group::of_parts("hand".into(), arm.cells.len(), fingers);
-        arm.parts.push(hand);
-    }
-    let mut tissues = vec![
-        Group::of_parts("gut".into(), 0, villi),
-        Group::of_parts("testis".into(), 0, cysts),
-    ];
-    tissues.append(&mut arm);
-    Group::of_parts("slide".into(), 0, tissues)
+        Group::of_cells(format!("{name}-{nth}"), strategy, rule, first..next)
+    });
+    let groups = groups.collect();
+    Group::of_parts("tissue".into(), 0, groups)
 }
 
 /// A stretch of nerve fibre from one fork to the next, or to a tip.
@@ -264,7 +227,7 @@ impl Path {
             ..Group::of_cells(
                 name,
                 SupervisionStrategy::RestForOne,
-                Rule::Outwards(1),
+                Rule::Outwards,
                 self.segments,
             )
         }
@@ -306,11 +269,7 @@ impl Growth {
         match self.rule {
             Rule::Alone => self.go(cell..cell + 1),
             Rule::InStep => self.go(0..self.stages.len()),
-            Rule::Outwards(row) => {
-                let mut next = self.go(cell..cell + 1);
-                next.extend(self.go(cell + row..cell + row + 1));
-                next
-            }
+            Rule::Outwards => self.go(cell..cell + 2),
         }
     }
 
@@ -354,8 +313,8 @@ impl Growth {
                 .stages
                 .iter()
                 .all(|other| other.is_some_and(|other| other >= stage)),
-            Rule::Outwards(row) => cell
-                .checked_sub(row)
+            Rule::Outwards => cell
+                .checked_sub(1)
                 .is_none_or(|before| self.stages[before] >= Some(BEARING)),
         };
         self.open && stage < GROWN && !self.growing[cell] && depends
@@ -364,7 +323,7 @@ impl Growth {
 
 #[cfg(test)]
 mod tests {
-    use super::{nerve, slide, Growth, Rule, Sizes, Stretch, TooDeep, GROWN};
+    use super::{gut, nerve, testis, Growth, Rule, Stretch, TooDeep, GROWN};
     use acton_reactive::prelude::{SupervisionStrategy, MAX_SUPERVISION_DEPTH};
 
     fn alive(rule: Rule, cells: usize) -> Growth {
@@ -398,19 +357,18 @@ mod tests {
     }
 
     #[test]
-    fn an_arm_grows_from_the_body_outwards() {
-        let mut growth = alive(Rule::Outwards(2), 5);
-        assert_eq!(growth.begin(), [0, 1]);
-        assert_eq!(growth.reached(0, 1), [0, 2]);
-        assert_eq!(growth.reached(1, GROWN), [3]);
-        assert_eq!(growth.reached(3, GROWN), []);
-        assert_eq!(growth.reached(2, 1), [2, 4]);
-        assert_eq!(growth.reach(), Some(4));
-        growth.reached(4, 1);
-        assert_eq!(growth.reach(), Some(5));
-        growth.lost(2);
+    fn a_fibre_grows_from_the_cell_body_outwards() {
+        let mut growth = alive(Rule::Outwards, 4);
+        assert_eq!(growth.begin(), [0]);
+        assert_eq!(growth.reached(0, 1), [0, 1]);
+        assert_eq!(growth.reached(1, 1), [1, 2]);
+        assert_eq!(growth.reached(0, GROWN), []);
         assert_eq!(growth.reach(), Some(2));
-        assert_eq!(alive(Rule::Outwards(1), 3).reach(), None);
+        growth.reached(2, 1);
+        assert_eq!(growth.reach(), Some(3));
+        growth.lost(1);
+        assert_eq!(growth.reach(), Some(1));
+        assert_eq!(alive(Rule::Outwards, 3).reach(), None);
     }
 
     const fn stretch(segments: u32, branches: u32) -> Stretch {
@@ -467,29 +425,18 @@ mod tests {
     }
 
     #[test]
-    fn every_cell_has_one_supervisor() {
-        let sizes = Sizes {
-            villi: vec![3, 4],
-            cysts: vec![2, 2],
-            arm: 6,
-            fingers: vec![2, 3],
-            row: 2,
-            finger_row: 1,
-        };
-        let slide = slide(&sizes);
-        assert_eq!(slide.span(), 0..22);
-        let [gut, testis, arm] = slide.parts.as_slice() else {
-            panic!("there are three tissues");
-        };
-        assert_eq!((gut.span(), testis.span()), (0..7, 7..11));
-        assert_eq!(arm.cells, (11..17).collect::<Vec<_>>());
-        assert_eq!((arm.span(), arm.parts[0].after), (11..22, 6));
-        let fingers = &arm.parts[0].parts;
-        assert_eq!((fingers[0].span(), fingers[1].span()), (17..19, 19..22));
-        assert_eq!(gut.parts[1].strategy, SupervisionStrategy::OneForOne);
-        assert_eq!(testis.parts[1].strategy, SupervisionStrategy::OneForAll);
-        assert_eq!(arm.strategy, SupervisionStrategy::RestForOne);
-        assert_eq!(fingers[1].strategy, SupervisionStrategy::RestForOne);
-        assert_eq!(arm.parts[0].strategy, SupervisionStrategy::OneForOne);
+    fn villi_and_cysts_get_by_without_each_other() {
+        for (tissue, strategy) in [
+            (gut(&[3, 4]), SupervisionStrategy::OneForOne),
+            (testis(&[3, 4]), SupervisionStrategy::OneForAll),
+        ] {
+            assert_eq!(tissue.strategy, SupervisionStrategy::OneForOne);
+            let [first, second] = tissue.parts.as_slice() else {
+                panic!("there are two groups");
+            };
+            assert_eq!((first.span(), second.span()), (0..3, 3..7));
+            assert_eq!((first.strategy, second.strategy), (strategy, strategy));
+            assert_ne!(first.name, second.name);
+        }
     }
 }

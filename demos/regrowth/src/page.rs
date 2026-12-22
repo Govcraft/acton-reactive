@@ -2,13 +2,13 @@
 //! tissues: it starts them and carries words between the page and the
 //! actors.
 
-use crate::growth::{nerve, slide, Group, Sizes, Stretch};
+use crate::growth::{gut, nerve, testis, Group, Stretch};
 use crate::tissue::{prepare, Event, Pace, Poke};
 use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
 
-/// A slide with its living tissues.
+/// A slide with a living tissue.
 #[wasm_bindgen]
 pub struct Slide {
     pokes: UnboundedSender<Poke>,
@@ -18,27 +18,16 @@ pub struct Slide {
 
 #[wasm_bindgen]
 impl Slide {
-    /// Starts so many cells around each villus of a gut, in each cyst of a
-    /// testis, in an arm and in each of its fingers. The cells are numbered
-    /// in this order, and those of the arm and its fingers outwards. Of the
-    /// arm, `row` lie side by side, and `finger_row` of a finger.
-    #[wasm_bindgen(constructor)]
-    pub fn open(
-        villi: Vec<u32>,
-        cysts: Vec<u32>,
-        arm: u32,
-        fingers: Vec<u32>,
-        row: u32,
-        finger_row: u32,
-    ) -> Result<Self, JsError> {
-        Self::of(slide(&Sizes {
-            villi,
-            cysts,
-            arm,
-            fingers,
-            row,
-            finger_row,
-        }))
+    /// Starts so many cells around each villus of a gut. The cells are
+    /// numbered in this order.
+    pub fn gut(villi: &[u32]) -> Result<Self, JsError> {
+        Self::of(gut(villi))
+    }
+
+    /// Starts so many germ cells in each cyst of a testis. The cells are
+    /// numbered in this order.
+    pub fn testis(cysts: &[u32]) -> Result<Self, JsError> {
+        Self::of(testis(cysts))
     }
 
     /// Starts nerve cells with their fibres, stretch by stretch. A stretch
