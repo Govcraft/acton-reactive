@@ -667,16 +667,20 @@ fn farewell(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     });
 }
 
-/// Everything a star can do, free or in a cluster.
-fn equip(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
-    farewell(star, watch);
-    roam(star, watch);
-    fuse(star, watch);
-    settle(star, watch);
-    beat(star, watch);
-    receive(star, watch);
-    explode(star, watch);
-    attend(star, watch);
+/// Everything a star can do, free or in a cluster. All the stars of a sky
+/// share this, and keep to themselves only what they are.
+pub fn habits(watch: &Watch) -> Behavior<Star> {
+    Behavior::new(|star| {
+        announce(star);
+        farewell(star, watch);
+        roam(star, watch);
+        fuse(star, watch);
+        settle(star, watch);
+        beat(star, watch);
+        receive(star, watch);
+        explode(star, watch);
+        attend(star, watch);
+    })
 }
 
 /// Moves to another region: the star has itself released from
@@ -802,7 +806,7 @@ pub struct Place {
     pub region: ActorHandle,
     pub sky: ActorHandle,
     pub view: View,
-    pub watch: Watch,
+    pub habits: Behavior<Star>,
 }
 
 impl Place {
@@ -836,26 +840,25 @@ impl Place {
                 model.at = bulk.at;
                 model.speed = bulk.speed;
             }
-
-            self.announce(star);
-            equip(star, &self.watch);
+            star.follow(&self.habits);
         }
     }
+}
 
-    /// Tells the region the handle of a star that started.
-    fn announce(&self, star: &mut ManagedActor<Idle, Star>) {
-        let (place, region) = (self.first.star, self.region.clone());
-        star.after_start(move |actor| {
-            let (me, region) = (actor.handle().clone(), region.clone());
-            async move {
-                let arrived = Arrived {
-                    star: place,
-                    handle: me.clone(),
-                };
+/// Tells its region the handle of a star that started.
+fn announce(star: &mut ManagedActor<Idle, Star>) {
+    star.after_start(|actor| {
+        let arrived = Arrived {
+            star: actor.model.id,
+            handle: actor.handle().clone(),
+        };
+        let region = actor.model.region.clone();
+        async move {
+            if let Some(region) = region {
                 tell(&region, arrived).await;
             }
-        });
-    }
+        }
+    });
 }
 
 /// Begins to live. A star that joined goes on as it was. One that is

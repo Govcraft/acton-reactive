@@ -6,7 +6,7 @@ use super::messages::{
     Aftershock, Audit, Decree, Describe, Divide, Enrol, Find, FirstLight, Found, Pour, Survey,
 };
 use super::region::{regional, First, Making, Region, TICK};
-use super::star::newborn;
+use super::star::{habits, newborn};
 use super::watch::{Books, Dawn, Order, Report, Sighting, Watch};
 use super::{tell, Trouble};
 use crate::dice::Dice;
@@ -36,6 +36,7 @@ async fn begin(
         care: dawn.care,
         broker: app.broker(),
         watch: watch.clone(),
+        habits: habits(watch),
     };
     let config = regional(ActorConfig::new_with_name("sky")?);
     let mut sky = app.new_actor_with_config::<Region>(config);

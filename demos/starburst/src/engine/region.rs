@@ -14,7 +14,7 @@ use super::messages::{
     Heed, Ledger, Left, Lights, Looms, Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped,
     Survey, Want, Welcome, Where, Wind,
 };
-use super::star::{newborn, Place};
+use super::star::{newborn, Place, Star};
 use super::watch::{Sighting, Watch};
 use super::{carry, recover, tell, Work};
 use crate::dice::Dice;
@@ -801,6 +801,7 @@ pub struct Making {
     pub care: Care,
     pub broker: BrokerRef,
     pub watch: Watch,
+    pub habits: Behavior<Star>,
 }
 
 /// What a cluster begins with.
@@ -1389,7 +1390,7 @@ impl Making {
             first: enrol,
             sky: model.around.clone().unwrap_or_else(|| region.clone()),
             region,
-            watch: self.watch.clone(),
+            habits: self.habits.clone(),
         };
         // A star that comes back is another actor, and needs a name that no
         // actor here ever had. The end of the one it was before may still
