@@ -20,27 +20,37 @@ use acton_ern::Ern;
 use acton_executor::TurnBudget;
 
 use crate::actor::{Escalation, RestartLimiterConfig, RestartPolicy, SupervisionStrategy};
+use crate::common::config::CONFIG;
 use crate::common::{BrokerRef, ParentRef};
 use crate::traits::ActorHandleInterface;
 
-/// How deep a chain of supervised children may go.
+/// How deep a chain of supervised children may go unless the application's
+/// configuration says otherwise.
 ///
 /// A child's identifier is its parent's with one part appended, so this is also
-/// the number of parts an actor's [`Ern`] may carry. Reaching it is refused by
-/// [`ActorConfig::for_supervised_child`] under this name, rather than surfacing
-/// `acton-ern`'s generic message about parts.
-///
-/// # This value is not free to change
-///
-/// It must equal the cap `acton-ern` itself enforces. Version 2 hardcodes 10
-/// inside `Ern::add_part` and exposes no constant, no accessor, and no
-/// `add_part_with_limit` to read it from. Raising this number without an
-/// `acton-ern` 3 that raises its own cap would only move which error you get:
-/// the check below would stop firing first and `add_part` would refuse the same
-/// part anyway, with a worse message.
-///
-/// `a_child_at_the_depth_limit_is_refused_by_name` fails if that drift happens.
+/// the number of parts its [`Ern`] carries. `max_supervision_depth` in the
+/// `[limits]` table of `config.toml` replaces it for the whole process. Read
+/// the value in force from `CONFIG.limits.max_supervision_depth`.
 pub const MAX_SUPERVISION_DEPTH: usize = 10;
+
+/// The identifier of a child of this parent, unless that would be more than
+/// `deepest` levels down.
+///
+/// Checking here names supervision in the error, where `acton-ern` could only
+/// speak of parts.
+fn child_id(parent: &Ern, name: String, deepest: usize) -> anyhow::Result<Ern> {
+    let depth = parent.parts().len();
+    if depth >= deepest {
+        return Err(anyhow::anyhow!(
+            "supervision depth limit reached: {parent} is already {depth} \
+             levels deep, and the maximum supervision depth is {deepest}, so \
+             '{name}' cannot be added beneath it. Raise max_supervision_depth \
+             in the [limits] table of config.toml to nest deeper"
+        ));
+    }
+    // By itself `acton-ern` stops at a default of its own.
+    Ok(parent.add_part_with_limit(name, deepest)?)
+}
 
 /// Configuration parameters required to initialize a new actor.
 ///
@@ -215,26 +225,21 @@ impl ActorConfig {
     /// # Errors
     ///
     /// Returns an error if `name` is not a valid identifier segment, or if the
-    /// parent already sits at [`MAX_SUPERVISION_DEPTH`].
+    /// parent already sits at the maximum supervision depth. That is
+    /// [`MAX_SUPERVISION_DEPTH`] unless `max_supervision_depth` is set in the
+    /// `[limits]` table of `config.toml`.
     pub fn for_supervised_child(
         name: impl Into<String>,
         parent: ParentRef,
         broker: Option<BrokerRef>,
     ) -> anyhow::Result<Self> {
-        let parent_id = parent.id();
-        let depth = parent_id.parts().len();
-        if depth >= MAX_SUPERVISION_DEPTH {
-            let name = name.into();
-            return Err(anyhow::anyhow!(
-                "supervision depth limit reached: {parent_id} is already \
-                 {depth} levels deep, and the maximum supervision depth is \
-                 {MAX_SUPERVISION_DEPTH}, so '{name}' cannot be added beneath it"
-            ));
-        }
-
         // The parent's `Ern` is used directly rather than round-tripped through
         // its string form, which would not reproduce the same identifier.
-        let id = parent_id.add_part(name.into())?;
+        let id = child_id(
+            &parent.id(),
+            name.into(),
+            CONFIG.limits.max_supervision_depth,
+        )?;
         Ok(Self {
             id,
             broker,
@@ -517,8 +522,8 @@ mod supervised_child_identity_tests {
         (0..depth).fold(
             Ern::with_root("pool").expect("'pool' is a valid Ern root"),
             |ern, level| {
-                ern.add_part(format!("level{level}"))
-                    .expect("depth is within what acton-ern allows")
+                ern.add_part_with_limit(format!("level{level}"), depth)
+                    .expect("the path has room for this many parts")
             },
         )
     }
@@ -529,7 +534,7 @@ mod supervised_child_identity_tests {
 
         let error = ActorConfig::for_supervised_child(
             "one_too_many",
-            ActorHandle::new(deep.clone(), crate::runtime::mpsc::channel(8).0),
+            ActorHandle::new(deep, crate::runtime::mpsc::channel(8).0),
             None,
         )
         .expect_err("the parent is already at the depth limit");
@@ -544,16 +549,28 @@ mod supervised_child_identity_tests {
             message.contains("one_too_many"),
             "the refusal should name the child that was refused: {message}"
         );
-
-        // `MAX_SUPERVISION_DEPTH` is the dependency's boundary, not merely some
-        // number below it: at this same depth acton-ern refuses the part on its
-        // own. Raising the constant without an acton-ern whose cap also rises
-        // would stop our check firing first, and the assertions above would then
-        // see acton-ern's message instead of ours.
         assert!(
-            deep.add_part("one_too_many").is_err(),
-            "acton-ern's own cap must sit exactly at MAX_SUPERVISION_DEPTH"
+            message.contains("max_supervision_depth"),
+            "the refusal should name the setting that raises the limit: {message}"
         );
+    }
+
+    #[test]
+    fn the_depth_limit_can_lie_beyond_what_acton_ern_defaults_to() {
+        let deepest = MAX_SUPERVISION_DEPTH * 3;
+        let id = child_id(&ern_at_depth(deepest - 1), "last".into(), deepest)
+            .expect("one level remains");
+        assert_eq!(id.parts().len(), deepest);
+        let error = child_id(&id, "one_too_many".into(), deepest).expect_err("none remains");
+        assert!(error.to_string().contains("supervision depth"), "{error}");
+    }
+
+    #[test]
+    fn the_depth_limit_can_be_lower() {
+        let root = ern_at_depth(0);
+        let child = child_id(&root, "child".into(), 1).expect("one level is allowed");
+        assert!(child_id(&child, "grandchild".into(), 1).is_err());
+        assert!(child_id(&root, "child".into(), 0).is_err());
     }
 
     #[test]

@@ -440,7 +440,8 @@ ActorConfig::for_supervised_child(name, parent: ParentRef, broker: Option<Broker
 `new` takes **two** arguments in v11. The 8.x three-argument form
 `ActorConfig::new(id, Some(parent), broker)` no longer exists.
 
-`for_supervised_child` enforces `MAX_SUPERVISION_DEPTH` and returns an error
+`for_supervised_child` enforces `limits.max_supervision_depth` from
+`config.toml`, by default `MAX_SUPERVISION_DEPTH` (10), and returns an error
 rather than building an over-deep identifier.
 
 Const builders, all chainable:
