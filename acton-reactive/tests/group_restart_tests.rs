@@ -610,11 +610,6 @@ async fn a_group_restart_is_charged_to_the_child_that_failed_and_not_to_its_sibl
     // it per child and three children failing in rotation exhaust an allowance
     // of five in under two rounds, and a healthy supervisor escalates children
     // that never failed.
-    //
-    // Measured through the allowance rather than a counter: with `max_restarts:
-    // 2`, a per-child charge gives every sibling two group restarts' worth of
-    // credit and the third round escalates. Charged once, each child has only
-    // spent what it caused.
     let mut runtime = ActonApp::launch_async().await;
     let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     let counters = Counters::new();
@@ -632,26 +627,30 @@ async fn a_group_restart_is_charged_to_the_child_that_failed_and_not_to_its_sibl
     .start()
     .await;
 
-    let children = hire_all(&parent, &mut registrations).await?;
+    let mut children = hire_all(&parent, &mut registrations).await?;
 
     // Fail `bravo` three times. Only bravo is ever the cause, so only bravo's
     // allowance should be spent; alpha and charlie are stopped and restarted
     // each round without being charged for it.
-    let mut current = children[1].1.clone();
     for round in 1..=3u32 {
-        current.stop().await?;
+        children[1].1.stop().await?;
+
+        // Building a child precedes its start report. Each sibling
+        // reports independently, so wait for all three before observing
+        // their states or initiating the next group restart.
+        for (name, (child, handle)) in NAMES.iter().zip(&mut children) {
+            *handle =
+                runtime::time::timeout(PATIENCE, child.wait_generation(generation_after(round)))
+                    .await
+                    .unwrap_or_else(|_| panic!("{name} must come back for round {round}"))?;
+        }
 
         let expected = usize::try_from(round).expect("a small round number") + 1;
         assert_eq!(
-            wait_for_builds(&counters, [expected, expected, expected]).await,
+            [counters.builds(0), counters.builds(1), counters.builds(2)],
             [expected, expected, expected],
             "round {round} must rebuild the whole group"
         );
-
-        let mut child = children[1].0.clone();
-        current = runtime::time::timeout(PATIENCE, child.wait_generation(generation_after(round)))
-            .await
-            .unwrap_or_else(|_| panic!("bravo must come back for round {round}"))?;
     }
 
     // The measurement. Each child publishes its own limiter's count, so this
