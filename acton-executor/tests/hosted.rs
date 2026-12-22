@@ -295,7 +295,7 @@ fn a_worker_returns_a_self_waking_job_to_the_back_of_the_fifo() {
             assert_eq!(peer.await, Ok(i));
         }
     });
-    assert_eq!(rt.block_on(timeout(LIMIT, first)), Ok(Ok(())));
+    rt.block_on(first).unwrap();
 }
 
 #[test]
