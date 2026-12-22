@@ -2,7 +2,7 @@ use slab::Slab;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
 use std::thread::{self, Thread};
@@ -19,14 +19,17 @@ struct Key {
 }
 
 pub(super) struct Ticket {
-    key: Key,
+    // Only a parked job can move. Read and update the slot under the
+    // queue lock, so a concurrent wake always finds its current index.
+    slot: AtomicUsize,
+    generation: u64,
     pool: Weak<Pool>,
 }
 
 impl Ticket {
     pub(super) fn notify(&self, abort: bool) {
         if let Some(pool) = self.pool.upgrade() {
-            pool.signal(self.key, abort);
+            pool.signal(self, abort);
         }
     }
 }
@@ -53,9 +56,9 @@ struct Queue {
     // Only external tickets and running turns need the generation as well.
     ready: VecDeque<usize>,
     tasks: Slab<Entry>,
-    // Bound the cost of trimming a sparse table as tasks finish. A
-    // long-lived task may prevent us from freeing the last occupied slot.
-    peak_tasks: usize,
+    // Zero keeps modest bursts warm. After a large one, compact only
+    // when the population drops by another factor of eight.
+    trim_below: usize,
     stopped: bool,
     driver: Option<Thread>,
     // Tasks stay FIFO. The most recently parked thread is most likely
@@ -90,7 +93,9 @@ impl Queue {
             cancelled: false,
         });
         debug_assert_eq!(slot, key.slot);
-        self.peak_tasks = self.peak_tasks.max(self.tasks.len());
+        if self.tasks.len() > 512 {
+            self.trim_below = self.trim_below.max(self.tasks.len() / 8 + 1);
+        }
         self.ready.push_back(slot);
     }
 
@@ -105,15 +110,20 @@ impl Queue {
         // shutdown drains the entire table while the worker is polling.
         if self.lookup(key).is_some() {
             self.tasks.remove(key.slot);
-            // Keep small queues warm. Once a large burst drains wait
-            // for another substantial drop before trimming again. Live
-            // entries keep their indices and external tickets stay valid.
-            if self.tasks.capacity() > 512
-                && self.tasks.len() <= self.peak_tasks.div_ceil(4)
-                && self.ready.is_empty()
-            {
-                self.peak_tasks = self.tasks.len();
-                self.tasks.shrink_to_fit();
+            // Never move queued or running jobs.
+            if self.tasks.len() < self.trim_below && self.ready.is_empty() {
+                self.tasks.compact(|entry, _, slot| {
+                    let Some(job) = &entry.job else {
+                        return false;
+                    };
+                    job.ticket().slot.store(slot, Ordering::Relaxed);
+                    true
+                });
+                self.trim_below = if self.tasks.capacity() > 64 {
+                    self.tasks.len() / 8 + 1
+                } else {
+                    0
+                };
                 self.ready.shrink_to(64);
             }
         }
@@ -222,7 +232,8 @@ impl Pool {
         let mut queue = self.lock();
         let key = queue.reserve();
         let ticket = Ticket {
-            key,
+            slot: AtomicUsize::new(key.slot),
+            generation: key.generation,
             pool: Arc::downgrade(self),
         };
         let (job, handle) = task::prepare(ticket, future);
@@ -236,8 +247,12 @@ impl Pool {
         handle
     }
 
-    fn signal(&self, key: Key, abort: bool) {
+    fn signal(&self, ticket: &Ticket, abort: bool) {
         let mut queue = self.lock();
+        let key = Key {
+            slot: ticket.slot.load(Ordering::Relaxed),
+            generation: ticket.generation,
+        };
         let Some(entry) = queue.lookup(key) else {
             return;
         };
@@ -396,6 +411,46 @@ impl Drop for Driver<'_> {
 mod tests {
     use super::*;
     use std::future::{pending, ready};
+
+    #[test]
+    fn a_parked_task_can_move_and_still_receive_its_original_wake() {
+        let pool = Arc::new(Pool::new(0));
+        let stale = pool.spawn(ready(()));
+        for _ in 0..1024 {
+            drop(pool.spawn(ready(())));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut first = true;
+        let survivor = pool.spawn(std::future::poll_fn(move |cx| {
+            if std::mem::take(&mut first) {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }));
+        let aborted = pool.spawn(pending::<()>());
+        // The last completion finds an empty FIFO and two parked tasks.
+        drop(pool.spawn(ready(())));
+        while pool.tick() {}
+        assert!(pool.lock().tasks.capacity() < 64);
+        stale.abort();
+        assert!(!pool.tick());
+        let wake = rx.try_recv().unwrap();
+        wake.wake_by_ref();
+        assert!(pool.tick());
+        assert!(survivor.is_finished());
+        assert!(!aborted.is_finished());
+        let next = pool.spawn(pending::<()>());
+        assert!(pool.tick());
+        wake.wake();
+        assert!(!pool.tick());
+        aborted.abort();
+        assert!(pool.tick());
+        assert!(aborted.is_finished());
+        assert!(!next.is_finished());
+        pool.stop();
+    }
 
     #[test]
     fn trimming_a_burst_preserves_live_slots_and_rejects_stale_tickets() {

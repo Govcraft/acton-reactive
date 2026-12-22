@@ -158,6 +158,7 @@ impl<T> Future for JoinHandle<T> {
 }
 
 trait Runnable: Send {
+    fn ticket(&self) -> &Ticket;
     fn poll(self: Pin<&mut Self>, notified: &mut bool) -> Poll<()>;
     fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker>;
 }
@@ -178,6 +179,14 @@ where
     F: Future + Send,
     F::Output: Send + 'static,
 {
+    fn ticket(&self) -> &Ticket {
+        &self
+            .reply
+            .as_ref()
+            .expect("a parked task has join state")
+            .ticket
+    }
+
     fn poll(self: Pin<&mut Self>, notified: &mut bool) -> Poll<()> {
         let this = self.project();
         let task = this.reply.as_ref().expect("a running task has join state");
@@ -223,6 +232,10 @@ pub(super) struct Job {
 }
 
 impl Job {
+    pub(super) fn ticket(&self) -> &Ticket {
+        self.future.ticket()
+    }
+
     pub(super) fn poll(&mut self, notified: &mut bool) -> Poll<()> {
         self.future.as_mut().poll(notified)
     }
