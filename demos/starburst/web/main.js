@@ -276,12 +276,13 @@ void main() {
 const SHEET_FRAGMENT = `
 precision mediump float;
 uniform sampler2D sheet;
+uniform float thick;
 varying vec2 at;
 void main() {
   // Where it is thickest the stars in front of it still have to show.
   vec3 gas = texture2D(sheet, at).rgb;
   float light = max(gas.r, max(gas.g, gas.b));
-  gas /= 1.0 + 0.3 * light * light;
+  gas /= 1.0 + thick * light * light;
   gl_FragColor = vec4(gas, max(gas.r, max(gas.g, gas.b)));
 }`;
 
@@ -290,6 +291,19 @@ const CORNERS = [-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1];
 // The numbers each corner of a cloud takes, and how many there are in all.
 const CLOUD = [["corner", 2], ["at", 2], ["cloud", 4], ["made", 4]];
 const CLOUD_WIDTH = 12;
+// The larger a cloud, the coarser the sheet it can be drawn on without
+// losing any of its threads. Each sheet has half the size of the one before,
+// and takes the clouds that are this many of its pixels in radius, or more.
+const SHEETS = 3;
+const SHEET_LEAST = 64;
+/** Which sheet suits a cloud with this radius on the finest, and how much of
+ * it is to be drawn on the next one already, so that it changes unseen. */
+function sheetFor(radius) {
+  const level = Math.min(SHEETS - 1, Math.max(0, Math.log2(radius / SHEET_LEAST)));
+  const on = Math.floor(level);
+  const over = Math.max(0, (level - on - 0.75) * 4);
+  return [on, over * over * (3 - 2 * over)];
+}
 // The same for a singularity, and how many can be drawn at once.
 const PIT = [["corner", 2], ["at", 2], ["hole", 2]];
 const PIT_WIDTH = 6;
@@ -454,14 +468,16 @@ async function open() {
     gl.vertexAttribPointer(at, width, gl.FLOAT, false, 0, 0);
   };
   // Gas is soft and covers a lot of sky, so it is drawn at half the size
-  // on a sheet of its own.
-  const clouds = new Float32Array(NOVAE * 6 * CLOUD_WIDTH);
+  // or less, on sheets of its own.
+  const sheets = Array.from({ length: SHEETS }, () => ({ paint: gl.createTexture(), easel: gl.createFramebuffer(), clouds: new Float32Array(NOVAE * 6 * CLOUD_WIDTH), count: 0, wide: 1, high: 1 }));
   const pits = new Float32Array(PITS * 6 * PIT_WIDTH);
   const square = new Float32Array(CORNERS);
-  const [cloudBuffer, pitBuffer, squareBuffer, sheet, easel] = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer(), gl.createTexture(), gl.createFramebuffer()];
-  gl.bindTexture(gl.TEXTURE_2D, sheet);
-  for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
-    gl.texParameteri(gl.TEXTURE_2D, name, value);
+  const [cloudBuffer, pitBuffer, squareBuffer] = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
+  for (const { paint } of sheets) {
+    gl.bindTexture(gl.TEXTURE_2D, paint);
+    for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
+      gl.texParameteri(gl.TEXTURE_2D, name, value);
+    }
   }
   const noise = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, noise);
@@ -493,15 +509,26 @@ async function open() {
     gl.uniform2f(gl.getUniformLocation(program, "view"), width, height);
     gl.drawArrays(gl.TRIANGLES, 0, count * 6);
   };
-  /** Draws the gas of this many supernovae on the sheet. */
-  const drawGas = (count) => {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
-    gl.viewport(0, 0, Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2));
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.bindTexture(gl.TEXTURE_2D, noise);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    drawSquares(gasProgram, cloudBuffer, clouds, CLOUD, CLOUD_WIDTH, count);
-    gl.blendFunc(gl.ONE, gl.ONE);
+  /** Lays a sheet over all that is being drawn on. */
+  const laySheet = (paint, thick) => {
+    gl.useProgram(sheetProgram);
+    gl.bindTexture(gl.TEXTURE_2D, paint);
+    gl.uniform1f(gl.getUniformLocation(sheetProgram, "thick"), thick);
+    bind(sheetProgram, "corner", 2, squareBuffer, square);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  };
+  /** Draws all the gas, the largest clouds first, each sheet on the next. */
+  const drawGas = () => {
+    sheets.forEach(({ easel, clouds, count, wide, high }, index) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
+      gl.viewport(0, 0, wide, high);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (index > 0) laySheet(sheets[index - 1].paint, 0);
+      gl.bindTexture(gl.TEXTURE_2D, noise);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      drawSquares(gasProgram, cloudBuffer, clouds, CLOUD, CLOUD_WIDTH, count);
+      gl.blendFunc(gl.ONE, gl.ONE);
+    });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
   };
@@ -553,10 +580,15 @@ async function open() {
     canvas.width = marks.width = Math.round(width * ratio);
     canvas.height = marks.height = Math.round(height * ratio);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.bindTexture(gl.TEXTURE_2D, sheet);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2), 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet, 0);
+    sheets.forEach((sheet, index) => {
+      // The coarsest comes first.
+      const part = 2 ** (SHEETS - index);
+      [sheet.wide, sheet.high] = [Math.ceil(canvas.width / part), Math.ceil(canvas.height / part)];
+      gl.bindTexture(gl.TEXTURE_2D, sheet.paint);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sheet.wide, sheet.high, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.easel);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet.paint, 0);
+    });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -829,6 +861,8 @@ async function open() {
   const discs = [];
   let before = performance.now();
   function frame(now) {
+    // This comes first, so that an error in one frame does not stop the sky.
+    requestAnimationFrame(frame);
     const passed = Math.min(0.1, (now - before) / 1000);
     before = now;
     listen(now);
@@ -922,14 +956,16 @@ async function open() {
         if ((x - left) ** 2 + (y - top) ** 2 < reach) s.inside[hole] += 1;
       }
     }
-    let puffs = 0;
+    for (const sheet of sheets) sheet.count = 0;
     const unit = grain * down;
     // The more gas there is in the sky, the less each cloud of it shines.
     const glowing = s.blasts.filter((blast) => now - blast.at < GAS_MS).length;
     const shine = Math.min(1, Math.sqrt(140 / Math.max(1, glowing)));
     s.blasts.forEach((blast, index) => {
       const at = MOST + index;
-      const since = now - blast.at;
+      // A frame is dated by when it began, which can be just before the
+      // page heard of the explosion.
+      const since = Math.max(0, now - blast.at);
       const flash = since / (blast.supernova ? 2.4 * FLASH_MS : FLASH_MS);
       // The heavier the star was, the brighter and larger its end. A
       // supernova outshines everything around it.
@@ -955,9 +991,14 @@ async function open() {
       // The gas of a heavy star is hotter and takes longer to cool.
       const hot = blast.shed ? blast.form : Math.min(1, Math.max(0, (force - 0.9) / 1.3));
       const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
-      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), blast.hydrogen, blast.helium, sort, hot];
-      lay(clouds, puffs, CLOUD_WIDTH, cloud);
-      puffs += 1;
+      const light = room * shine * (0.7 + 0.35 * force);
+      const [on, over] = sheetFor((radius * ratio) / 2);
+      for (const [level, part] of [[on, 1 - over], [on + 1, over]]) {
+        if (part === 0) continue;
+        const sheet = sheets[SHEETS - 1 - level];
+        lay(sheet.clouds, sheet.count, CLOUD_WIDTH, [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, light * part, blast.hydrogen, blast.helium, sort, hot]);
+        sheet.count += 1;
+      }
     });
 
     // The gas of each cluster: blue while it is as the universe made it,
@@ -976,12 +1017,9 @@ async function open() {
       glows.set([amount * (0.25 + 0.95 * rich), amount * (0.5 - 0.3 * rich), amount * (1.25 - 0.6 * rich), 4 + (5 * cluster.radius) / grain], index * 4);
     }
 
-    drawGas(puffs);
+    drawGas();
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(sheetProgram);
-    gl.bindTexture(gl.TEXTURE_2D, sheet);
-    bind(sheetProgram, "corner", 2, squareBuffer, square);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    laySheet(sheets[SHEETS - 1].paint, 0.3);
     const light = [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]];
     for (const [program, total, pairs] of [
       [glowProgram, count, [["at", 2, buffers.glowPlaces, glowPlaces], ["glow", 4, buffers.glows, glows]]],
@@ -1002,7 +1040,6 @@ async function open() {
     gl.blendFunc(gl.ONE, gl.ONE);
 
     mark();
-    requestAnimationFrame(frame);
   }
 
   const show = () => {
