@@ -1,7 +1,7 @@
 //! Keep the same ordered handlers and completion checks as the scheduler benchmark.
 use crate::{Experiment, Sample};
 use acton_reactive::prelude::{
-    ActorConfig, ActorHandle, ActorHandleInterface, ActorRuntime, Behavior, Broadcaster,
+    ActonApp, ActorConfig, ActorHandle, ActorHandleInterface, ActorRuntime, Behavior, Broadcaster,
     BrokerRequest, FlushBroadcasts, Idle, ManagedActor, Reply, Request, Subscribable,
     SupervisionStrategy,
 };
@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const CASES: &[&str] = &[
+    "systems",
+    "subscribed",
     "roots",
+    "roots_stopped",
     "wide",
     "hooked",
     "shared",
@@ -40,7 +43,10 @@ pub const CASES: &[&str] = &[
     "broadcast",
     "broadcast_warm",
     "publish",
+    "subscriptions",
     "spawn",
+    "tasks",
+    "tasks_joined",
     "tokens_flat",
     "tokens_deep",
     "channel",
@@ -415,6 +421,71 @@ async fn broadcast(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     run.sample(profile, u64::from(run.count) * SUBSCRIBERS)
 }
 
+async fn systems(run: &Experiment) -> Sample {
+    let mut apps = Vec::with_capacity(run.count as usize);
+    let profile = run.begin();
+    for _ in 0..run.count {
+        let mut app = ActonApp::launch_async().await;
+        let broker = app.broker();
+        if run.name == "subscribed" {
+            let actor = counter(&mut app).await;
+            actor.subscribe::<Increment>().await;
+            broker.broadcast(Increment(1)).await;
+            broker.ask(FlushBroadcasts).await.expect("flush broadcasts");
+            verify(&actor, 1).await;
+        } else {
+            broker.ask(FlushBroadcasts).await.expect("start broker");
+        }
+        apps.push(app);
+    }
+    let result = run.sample(profile, u64::from(run.count));
+    for mut app in apps {
+        app.shutdown_all().await.expect("stop application");
+    }
+    result
+}
+
+async fn roots_stopped(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let mut actors = Vec::with_capacity(run.count as usize);
+    let profile = run.begin();
+    for _ in 0..run.count {
+        actors.push(counter(app).await);
+    }
+    for handle in &actors {
+        verify(handle, 0).await;
+    }
+    assert_eq!(app.actor_count(), actors.len());
+    for handle in actors {
+        handle.stop().await.expect("stop root");
+    }
+    assert_eq!(app.actor_count(), 0);
+    run.sample(profile, u64::from(run.count))
+}
+
+async fn subscriptions(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let actor = counter(app).await;
+    let broker = app.broker();
+    let cycle = async || {
+        for _ in 0..run.count {
+            actor.subscribe::<Increment>().await;
+            actor.unsubscribe_async::<Increment>().await;
+        }
+        broker.ask(FlushBroadcasts).await.expect("subscriptions");
+    };
+    cycle().await;
+    let profile = run.begin();
+    cycle().await;
+    let result = run.sample(profile, u64::from(run.count));
+    // The final unsubscribe must have taken effect. Subscribing again
+    // must still deliver the next publication exactly once.
+    broker.broadcast(Increment(100)).await;
+    actor.subscribe::<Increment>().await;
+    broker.broadcast(Increment(1)).await;
+    broker.ask(FlushBroadcasts).await.expect("flush broadcasts");
+    verify(&actor, 1).await;
+    result
+}
+
 fn tokens(run: &Experiment) -> Sample {
     let root = runtime::sync::CancellationToken::new();
     let mut children = Vec::with_capacity(run.count as usize);
@@ -451,12 +522,39 @@ async fn channel(run: &Experiment, runtime: &Runtime) -> Sample {
     run.sample(profile, u64::from(count))
 }
 
+async fn tasks(run: &Experiment, runtime: &Runtime) -> Sample {
+    // The current-thread runtime cannot poll these jobs until we yield.
+    // Keep the caller's join handles out of the measured allocations.
+    let mut handles = Vec::with_capacity(run.count as usize);
+    let profile = run.begin();
+    for i in 0..run.count {
+        handles.push(runtime.spawn(async move { black_box(i) }));
+    }
+    let units = u64::from(run.count);
+    let join = async move {
+        for (i, task) in handles.into_iter().enumerate() {
+            assert_eq!(task.await.expect("join task") as usize, i);
+        }
+    };
+    if run.name == "tasks" {
+        let queued = run.sample(profile, units);
+        join.await;
+        queued
+    } else {
+        join.await;
+        run.sample(profile, units)
+    }
+}
+
 pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime) -> Sample {
     match run.name.as_str() {
+        "systems" | "subscribed" => systems(run).await,
+        "roots_stopped" => roots_stopped(run, app).await,
         "roots" | "wide" | "hooked" | "shared" | "supervised" | "watched" => {
             population(run, app).await
         }
         "broadcast" | "broadcast_warm" | "publish" => broadcast(run, app).await,
+        "subscriptions" => subscriptions(run, app).await,
         "families" => families(run, app).await,
         "find_small" | "find_wide" => find_child(run, app).await,
         "send_only" => send_only(run, app).await,
@@ -465,6 +563,7 @@ pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime
         "ask_bytes" => ask_bytes(run, app).await,
         "tokens_flat" | "tokens_deep" => tokens(run),
         "channel" => channel(run, runtime).await,
+        "tasks" | "tasks_joined" => tasks(run, runtime).await,
         "lifecycle" => {
             let profile = run.begin();
             for _ in 0..run.count {

@@ -34,7 +34,10 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 
 | Case | Unit and end of measurement |
 | --- | --- |
+| `systems` | One newly launched application with its broker running on the shared scheduler |
+| `subscribed` | One application with a subscribed counter after one verified broadcast |
 | `roots` | One live counter with two individually registered handlers |
+| `roots_stopped` | One counter in the same population after stopping all counters and dropping their handles |
 | `wide` | One live counter with 16 handlers, verified through an early and the final registration |
 | `hooked` | The same 16 handlers and four lifecycle hooks |
 | `shared` | One live counter sharing the same two handlers through a `Behavior` |
@@ -56,7 +59,10 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `broadcast` | One verified subscriber delivery, eight per publication |
 | `broadcast_warm` | The same explicit `BrokerRequest` delivery after one full publication batch drained |
 | `publish` | The same warmed delivery using `Broadcaster::broadcast` |
+| `subscriptions` | One subscription and removal on a warmed broker, including one flush per batch |
 | `spawn` | One spawned and joined task |
+| `tasks` | One task in a burst, measured before the first poll |
+| `tasks_joined` | One task in the same burst, measured after checking every result |
 | `tokens_flat`, `tokens_deep` | One live cancellation token under a common root or in a chain |
 | `channel` | One integer delivered through a 64-slot mailbox |
 

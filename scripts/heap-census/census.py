@@ -12,7 +12,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 COUNTS = {
+    "systems": 64,
+    "subscribed": 64,
     "roots": 1024,
+    "roots_stopped": 1024,
     "wide": 1024,
     "hooked": 1024,
     "shared": 1024,
@@ -40,7 +43,10 @@ COUNTS = {
     "broadcast": 128,
     "broadcast_warm": 128,
     "publish": 128,
+    "subscriptions": 256,
     "spawn": 2048,
+    "tasks": 2048,
+    "tasks_joined": 2048,
     "tokens_flat": 2048,
     "tokens_deep": 2048,
     "channel": 2048,
