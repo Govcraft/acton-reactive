@@ -16,10 +16,11 @@
 
 use std::cmp::PartialEq;
 use std::fmt::Debug; // Import Debug
+use std::future::{ready, Future};
 use std::hash::{Hash, Hasher}; // Import Hash and Hasher
 use std::sync::Arc;
 
-use futures_util::FutureExt;
+use futures_util::{future::Either, FutureExt};
 use tracing::{error, instrument, trace};
 
 use crate::common::{ActorSender, Envelope, MessageError};
@@ -147,10 +148,15 @@ impl OutboundEnvelope {
         Ok(())
     }
 
-    pub(crate) async fn send_message_inner(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
-        if let Err(error) = self.try_send_dyn(message).await {
-            error!(sender = %self.return_address.id(), %error, "Message delivery failed");
-        }
+    pub(crate) fn send_message_inner(
+        &self,
+        message: Arc<dyn ActonMessage + Send + Sync>,
+    ) -> impl Future<Output = ()> + '_ {
+        self.try_send_dyn(message).map(|result| {
+            if let Err(error) = result {
+                error!(sender = %self.return_address.id(), %error, "Message delivery failed");
+            }
+        })
     }
 
     /// Sends a message asynchronously using this envelope.
@@ -222,10 +228,10 @@ impl OutboundEnvelope {
     /// # Errors
     ///
     /// As [`try_send`](Self::try_send).
-    pub(crate) async fn try_send_dyn(
+    pub(crate) fn try_send_dyn(
         &self,
         message: Arc<dyn ActonMessage + Send + Sync>,
-    ) -> Result<(), MessageError> {
+    ) -> impl Future<Output = Result<(), MessageError>> + '_ {
         // Determine the target address: recipient if Some, otherwise return_address.
         let target_address = self
             .recipient_address
@@ -233,29 +239,32 @@ impl OutboundEnvelope {
             .unwrap_or(&self.return_address);
 
         let envelope = Envelope::new(message, self.return_address.clone(), target_address.clone());
-        Self::deliver(target_address.channel(), &self.cancellation_token, envelope).await
+        Self::deliver(target_address.channel(), &self.cancellation_token, envelope)
     }
 
-    pub(crate) async fn deliver(
-        channel_sender: &ActorSender,
-        cancellation: &CancellationToken,
+    /// Public sends are lazy. Once polled, try admission immediately so
+    /// the caller's future need not reserve space for another envelope.
+    /// Only a full mailbox needs to hold the message across a suspension.
+    pub(crate) fn deliver<'a>(
+        channel_sender: &'a ActorSender,
+        cancellation: &'a CancellationToken,
         envelope: Envelope,
-    ) -> Result<(), MessageError> {
+    ) -> impl Future<Output = Result<(), MessageError>> + 'a {
         if cancellation.is_cancelled() {
-            return Err(MessageError::Cancelled);
+            return Either::Left(ready(Err(MessageError::Cancelled)));
         }
 
         // Only allocate a waiter when the inbox is full. The failed attempt
         // gives back the entire envelope, so the payload is never cloned.
         match channel_sender.try_send(envelope) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Closed(_)) => Err(MessageError::ChannelClosed),
-            Err(TrySendError::Full(pending)) => Box::pin(async move {
+            Ok(()) => Either::Left(ready(Ok(()))),
+            Err(TrySendError::Closed(_)) => Either::Left(ready(Err(MessageError::ChannelClosed))),
+            Err(TrySendError::Full(pending)) => Either::Right(Box::pin(async move {
                 futures_util::select_biased! {
                     () = cancellation.cancelled().fuse() => Err(MessageError::Cancelled),
                     result = channel_sender.send(pending).fuse() => result.map_err(|_| MessageError::ChannelClosed),
                 }
-            }).await,
+            })),
         }
     }
 
@@ -312,5 +321,33 @@ impl OutboundEnvelope {
                 Err(IpcError::IoError("Recipient channel is closed".into()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::mpsc;
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn only_polling_a_send_attempts_admission() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let route = OutboundEnvelope::new(
+            MessageAddress::new(tx, acton_ern::Ern::default()),
+            cancel.clone(),
+        );
+        drop(route.send(1_u32));
+        drop(route.try_send(2_u32));
+        assert!(rx.is_empty());
+
+        route.try_send(3_u32).await.unwrap();
+        let mut waiting = std::pin::pin!(route.try_send(4_u32));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        cancel.cancel();
+        // Both the cancellation and a free slot are observable at the next poll.
+        drop(rx.try_recv().unwrap());
+        assert!(matches!(waiting.await, Err(MessageError::Cancelled)));
+        assert!(rx.is_empty());
     }
 }

@@ -826,11 +826,23 @@ impl ActorHandleInterface for ActorHandle {
     /// A direct send uses the same mailbox for delivery and replies.
     #[instrument(skip(self, message), fields(message_type = std::any::type_name_of_val(&message)))]
     async fn send(&self, message: impl ActonMessage) {
+        use crate::runtime::mpsc::error::TrySendError;
+
         let address = self.reply_address();
         let envelope = Envelope::new(Arc::new(message), address.clone(), address);
-        if let Err(error) = OutboundEnvelope::deliver(self.outbox(), &NEVER, envelope).await {
-            error!(sender = %self.0.address.id(), %error, "Message delivery failed");
+        // A direct handle has no cancellation token to race against the
+        // mailbox. Keep the waiter out of the ordinary send future.
+        let channel = self.outbox();
+        match channel.try_send(envelope) {
+            Ok(()) => return,
+            Err(TrySendError::Closed(_)) => {}
+            Err(TrySendError::Full(pending)) => {
+                if Box::pin(channel.send(pending)).await.is_ok() {
+                    return;
+                }
+            }
         }
+        error!(sender = %self.0.address.id(), error = %crate::common::MessageError::ChannelClosed, "Message delivery failed");
     }
 
     /// Returns the [`MessageAddress`] for this actor, used for sending replies.
