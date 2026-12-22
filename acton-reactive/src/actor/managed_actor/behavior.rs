@@ -29,20 +29,29 @@ use std::sync::Arc;
 use super::{Idle, ManagedActor};
 use crate::common::{AsyncLifecycleHandler, ErrorHandler, LifecycleHandler, ReactorItem};
 
+mod reactors;
+use reactors::Reactors;
+
 /// The message type that failed and the error type it failed with.
 type ErrorKey = (TypeId, TypeId);
+
+/// Allocate hooks and recovery rules only for layers that register them.
+#[derive(Default)]
+pub(super) struct Extensions<Model: Default + Send + Debug + 'static> {
+    errors: HashMap<ErrorKey, Box<ErrorHandler<Model>>>,
+    pub(super) before_start: AsyncLifecycleHandler<Model>,
+    pub(super) after_start: AsyncLifecycleHandler<Model>,
+    pub(super) before_stop: AsyncLifecycleHandler<Model>,
+    pub(super) after_stop: AsyncLifecycleHandler<Model>,
+}
 
 /// The handlers and hooks an actor follows, in layers.
 ///
 /// An actor's own registrations form the top layer. A table that others may be
 /// following is never edited: the next registration starts a new layer over it.
 pub struct Handlers<Model: Default + Send + Debug + 'static> {
-    reactors: HashMap<TypeId, ReactorItem<Model>>,
-    errors: HashMap<ErrorKey, Box<ErrorHandler<Model>>>,
-    pub(super) before_start: AsyncLifecycleHandler<Model>,
-    pub(super) after_start: AsyncLifecycleHandler<Model>,
-    pub(super) before_stop: AsyncLifecycleHandler<Model>,
-    pub(super) after_stop: AsyncLifecycleHandler<Model>,
+    reactors: Reactors<ReactorItem<Model>>,
+    extensions: Option<Box<Extensions<Model>>>,
     /// Where to look for what this layer does not say.
     base: Option<Arc<Self>>,
     /// Set once this table belongs to a [`Behavior`].
@@ -52,12 +61,8 @@ pub struct Handlers<Model: Default + Send + Debug + 'static> {
 impl<Model: Default + Send + Debug + 'static> Default for Handlers<Model> {
     fn default() -> Self {
         Self {
-            reactors: HashMap::new(),
-            errors: HashMap::new(),
-            before_start: None,
-            after_start: None,
-            before_stop: None,
-            after_stop: None,
+            reactors: Reactors::default(),
+            extensions: None,
             base: None,
             sealed: false,
         }
@@ -70,12 +75,21 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
         successors(Some(self), |layer| layer.base.as_deref())
     }
 
+    fn extensions(&self) -> impl Iterator<Item = &Extensions<Model>> {
+        self.layers()
+            .filter_map(|layer| layer.extensions.as_deref())
+    }
+
+    pub(super) fn extensions_mut(&mut self) -> &mut Extensions<Model> {
+        self.extensions.get_or_insert_default()
+    }
+
     /// Registers a message handler. A mutable handler wins over a read-only
     /// one for the same message, whichever was registered first.
     pub(super) fn react(&mut self, message: TypeId, reactor: ReactorItem<Model>) {
         let writes = self
             .reactors
-            .get(&message)
+            .get(message)
             .is_some_and(ReactorItem::is_mutable);
         if reactor.is_mutable() || !writes {
             self.reactors.insert(message, reactor);
@@ -83,18 +97,18 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
     }
 
     pub(super) fn recover(&mut self, key: ErrorKey, handler: Box<ErrorHandler<Model>>) {
-        self.errors.insert(key, handler);
+        self.extensions_mut().errors.insert(key, handler);
     }
 
     pub(super) fn reactor(&self, message: TypeId) -> Option<&ReactorItem<Model>> {
-        self.layers().find_map(|layer| layer.reactors.get(&message))
+        self.layers().find_map(|layer| layer.reactors.get(message))
     }
 
     /// No read deadline is needed unless a handler can queue asynchronous
     /// work. An overridden base handler can only cause an extra clock read.
     pub(super) fn may_queue_reads(&self) -> bool {
         self.layers().any(|layer| {
-            layer.reactors.values().any(|reactor| {
+            layer.reactors.any(|reactor| {
                 matches!(
                     reactor,
                     ReactorItem::ReadOnly(_) | ReactorItem::ReadOnlyFallible(_)
@@ -104,38 +118,32 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
     }
 
     pub(super) fn recovery(&self, key: ErrorKey) -> Option<&ErrorHandler<Model>> {
-        self.layers()
+        self.extensions()
             .find_map(|layer| layer.errors.get(&key).map(AsRef::as_ref))
     }
 
     pub(super) fn before_start(&self) -> Option<&LifecycleHandler<Model>> {
-        self.layers()
+        self.extensions()
             .find_map(|layer| layer.before_start.as_deref())
     }
 
     pub(super) fn after_start(&self) -> Option<&LifecycleHandler<Model>> {
-        self.layers().find_map(|layer| layer.after_start.as_deref())
+        self.extensions()
+            .find_map(|layer| layer.after_start.as_deref())
     }
 
     pub(super) fn before_stop(&self) -> Option<&LifecycleHandler<Model>> {
-        self.layers().find_map(|layer| layer.before_stop.as_deref())
+        self.extensions()
+            .find_map(|layer| layer.before_stop.as_deref())
     }
 
     pub(super) fn after_stop(&self) -> Option<&LifecycleHandler<Model>> {
-        self.layers().find_map(|layer| layer.after_stop.as_deref())
+        self.extensions()
+            .find_map(|layer| layer.after_stop.as_deref())
     }
 
     fn is_empty(&self) -> bool {
-        let hooks = [
-            &self.before_start,
-            &self.after_start,
-            &self.before_stop,
-            &self.after_stop,
-        ];
-        self.base.is_none()
-            && self.reactors.is_empty()
-            && self.errors.is_empty()
-            && hooks.iter().all(|hook| hook.is_none())
+        self.base.is_none() && self.reactors.len() == 0 && self.extensions.is_none()
     }
 }
 

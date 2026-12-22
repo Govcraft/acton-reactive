@@ -584,7 +584,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.edit_handlers(|own| own.after_start = Some(Box::new(move |actor| Box::pin(f(actor)))))
+        self.edit_handlers(|own| {
+            own.extensions_mut().after_start = Some(Box::new(move |actor| Box::pin(f(actor))));
+        })
     }
 
     /// Registers an asynchronous hook to be executed *before* the actor starts its message loop.
@@ -605,7 +607,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.edit_handlers(|own| own.before_start = Some(Box::new(move |actor| Box::pin(f(actor)))))
+        self.edit_handlers(|own| {
+            own.extensions_mut().before_start = Some(Box::new(move |actor| Box::pin(f(actor))));
+        })
     }
 
     /// Registers an asynchronous hook to be executed *after* the actor stops processing messages.
@@ -626,7 +630,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.edit_handlers(|own| own.after_stop = Some(Box::new(move |actor| Box::pin(f(actor)))))
+        self.edit_handlers(|own| {
+            own.extensions_mut().after_stop = Some(Box::new(move |actor| Box::pin(f(actor))));
+        })
     }
 
     /// Registers an asynchronous hook to be executed *before* the actor stops processing messages.
@@ -647,7 +653,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.edit_handlers(|own| own.before_stop = Some(Box::new(move |actor| Box::pin(f(actor)))))
+        self.edit_handlers(|own| {
+            own.extensions_mut().before_stop = Some(Box::new(move |actor| Box::pin(f(actor))));
+        })
     }
 
     /// Marks this actor to be automatically exposed for IPC access when started.
