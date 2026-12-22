@@ -168,7 +168,8 @@ cargo run --release --example observatory -- 15 4800
   the star that is left flares up. Of 500,000 stars about 370,000 are
   left after five seconds and about 40,000 after a minute.
 - While all 500,000 are there, some of them look where they go later than
-  they meant to. On a desktop with 24 cores that is over within ten seconds.
+  they meant to. On a desktop with 24 cores that is over within fifteen
+  seconds.
 - 500,000 stars take about 4.2 GB in the workers, and the page itself some
   more. A browser never gets that back from a worker, however few stars are
   left.
