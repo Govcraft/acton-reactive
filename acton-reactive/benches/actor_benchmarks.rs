@@ -491,7 +491,7 @@ fn supervision_spawn_children(bencher: Bencher<'_, '_>, child_count: usize) {
 
                 let child = runtime.new_actor_with_config::<CounterActor>(child_config);
 
-                let child_handle = parent_handle.supervise(child).await.unwrap();
+                let child_handle = parent_handle.start_child(child).await.unwrap();
                 child_handles.push(child_handle);
             }
 

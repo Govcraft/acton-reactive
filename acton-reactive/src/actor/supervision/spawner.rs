@@ -30,7 +30,7 @@ use std::pin::Pin;
 use acton_ern::Ern;
 
 use super::SupervisionError;
-use crate::actor::{ActorConfig, Idle, ManagedActor, RestartPolicy};
+use crate::actor::{ActorConfig, ActorRole, Idle, ManagedActor, RestartPolicy};
 use crate::common::{ActorHandle, ActorRuntime};
 
 /// The future returned by [`ChildSpawner::spawn`].
@@ -69,13 +69,13 @@ pub trait ChildSpawner: Send + Sync + Debug {
 /// This is the part a supervisor cannot infer: which handlers and lifecycle
 /// hooks the child needs. It is re-run against a brand-new actor on every start,
 /// which is why it is a `Fn` rather than a `FnOnce`.
-pub trait Blueprint<S: Default + Send + Debug + 'static>:
-    Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static
+pub trait Blueprint<S: Default + Send + Debug + 'static, R: ActorRole>:
+    Fn(&mut ManagedActor<Idle, S, R>) + Send + Sync + 'static
 {
 }
 
-impl<S: Default + Send + Debug + 'static, B> Blueprint<S> for B where
-    B: Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static
+impl<S: Default + Send + Debug + 'static, R: ActorRole, B> Blueprint<S, R> for B where
+    B: Fn(&mut ManagedActor<Idle, S, R>) + Send + Sync + 'static
 {
 }
 
@@ -85,17 +85,17 @@ impl<S: Default + Send + Debug + 'static, B> Blueprint<S> for B where
 /// blueprint to a fresh actor on every start. Reusing the resolved config
 /// verbatim is what keeps the child's identity stable across restarts: the
 /// `Ern` is not recomputed, it is carried.
-pub struct TypedSpawner<S: Default + Send + Debug + 'static, B> {
+pub struct TypedSpawner<S: Default + Send + Debug + 'static, R: ActorRole, B> {
     child_id: Ern,
-    config: ActorConfig,
+    config: ActorConfig<R>,
     // Kept in place, so that a child costs its supervisor one allocation.
     blueprint: B,
     model: PhantomData<fn(S)>,
 }
 
-impl<S: Default + Send + Debug + 'static, B: Blueprint<S>> TypedSpawner<S, B> {
+impl<S: Default + Send + Debug + 'static, R: ActorRole, B: Blueprint<S, R>> TypedSpawner<S, R, B> {
     /// Creates a spawner from a resolved configuration and its blueprint.
-    pub fn new(config: ActorConfig, blueprint: B) -> Self {
+    pub fn new(config: ActorConfig<R>, blueprint: B) -> Self {
         Self {
             child_id: config.id(),
             config,
@@ -105,7 +105,7 @@ impl<S: Default + Send + Debug + 'static, B: Blueprint<S>> TypedSpawner<S, B> {
     }
 }
 
-impl<S: Default + Send + Debug + 'static, B> Debug for TypedSpawner<S, B> {
+impl<S: Default + Send + Debug + 'static, R: ActorRole, B> Debug for TypedSpawner<S, R, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The blueprint is a closure and has no useful representation.
         f.debug_struct("TypedSpawner")
@@ -115,7 +115,9 @@ impl<S: Default + Send + Debug + 'static, B> Debug for TypedSpawner<S, B> {
     }
 }
 
-impl<S: Default + Send + Debug + 'static, B: Blueprint<S>> ChildSpawner for TypedSpawner<S, B> {
+impl<S: Default + Send + Debug + 'static, R: ActorRole, B: Blueprint<S, R>> ChildSpawner
+    for TypedSpawner<S, R, B>
+{
     fn child_id(&self) -> &Ern {
         &self.child_id
     }
@@ -128,9 +130,9 @@ impl<S: Default + Send + Debug + 'static, B: Blueprint<S>> ChildSpawner for Type
         // The parent link already lives in the resolved config, so the handle
         // passed here is not needed to establish it.
         Box::pin(async move {
-            let mut actor = ManagedActor::<Idle, S>::new(Some(&runtime), Some(&self.config));
+            let mut actor = ManagedActor::<Idle, S, R>::new(&runtime, &self.config);
             (self.blueprint)(&mut actor);
-            Ok(actor.start().await)
+            Ok(actor.start().await.into())
         })
     }
 }

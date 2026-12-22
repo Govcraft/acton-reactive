@@ -89,8 +89,8 @@ fn supervising_parent(
     registered: runtime::mpsc::UnboundedSender<Result<SupervisedChild, SupervisionError>>,
     blueprint: impl Fn(&mut ManagedActor<Idle, Worker>) + Clone + Send + Sync + 'static,
     limiter: Option<RestartLimiterConfig>,
-) -> ManagedActor<Idle, Parent> {
-    let mut parent = runtime.new_actor::<Parent>();
+) -> ManagedActor<Idle, Parent, Supervising> {
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
         let mut config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
             .expect("a name plus a live parent is a valid child configuration")
@@ -321,7 +321,7 @@ async fn a_child_whose_policy_forbids_a_restart_is_recorded_down() -> anyhow::Re
     let builds = Arc::new(AtomicUsize::new(0));
     let blueprint = counting_blueprint(&builds);
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
         let config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
             .expect("a name plus a live parent is a valid child configuration")
@@ -365,7 +365,7 @@ async fn a_user_handler_for_child_terminated_still_runs() -> anyhow::Result<()> 
     let blueprint = counting_blueprint(&builds);
     let noticed = Arc::new(AtomicUsize::new(0));
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
         let config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
             .expect("a name plus a live parent is a valid child configuration")
@@ -516,7 +516,7 @@ async fn a_child_adopted_through_the_legacy_path_is_never_restarted() -> anyhow:
     }
     child.mutate_on::<Ping>(|_actor, _ctx| Reply::ready());
 
-    let child_handle = parent.supervise(child).await?;
+    let child_handle = parent.start_child(child).await?;
     assert_eq!(builds.load(Ordering::SeqCst), 1, "the child came up once");
     assert_eq!(child_handle.id(), child_id);
 

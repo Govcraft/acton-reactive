@@ -110,8 +110,9 @@ async fn escalating_chain(escalation: Escalation) -> anyhow::Result<Escalating> 
     // The supervisor under test, as a child of the grandparent so that it has
     // somebody to notify.
     let parent_config = ActorConfig::for_supervised_child("supervisor", grandparent.clone(), None)?
+        .with_supervision_strategy(SupervisionStrategy::OneForOne)
         .with_escalation(escalation);
-    let mut parent = runtime.new_actor_with_config::<Parent>(parent_config);
+    let mut parent = runtime.new_supervisor_with_config::<Parent>(parent_config);
 
     let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
@@ -144,7 +145,7 @@ async fn escalating_chain(escalation: Escalation) -> anyhow::Result<Escalating> 
 
     Ok(Escalating {
         runtime,
-        parent,
+        parent: parent.into(),
         child,
         escalations,
         pings,
@@ -293,8 +294,10 @@ async fn a_supervisor_with_no_parent_escalates_without_complaining() -> anyhow::
     // settles is the failure this guards against.
     let mut runtime = ActonApp::launch_async().await;
 
-    let config = ActorConfig::new_with_name("root")?.with_escalation(Escalation::NotifyParent);
-    let mut parent = runtime.new_actor_with_config::<Parent>(config);
+    let config = ActorConfig::new_with_name("root")?
+        .with_supervision_strategy(SupervisionStrategy::OneForOne)
+        .with_escalation(Escalation::NotifyParent);
+    let mut parent = runtime.new_supervisor_with_config::<Parent>(config);
 
     let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
@@ -347,21 +350,25 @@ async fn supervised_supervisor(
     policy: RestartPolicy,
     census: &Arc<Census>,
 ) -> anyhow::Result<(
-    SupervisedChild,
+    SupervisedChild<Supervising>,
     runtime::mpsc::UnboundedReceiver<SupervisedChild>,
 )> {
-    let grandparent = runtime.new_actor::<Grandparent>().start().await;
+    let grandparent = runtime
+        .new_supervisor::<Grandparent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let (hired, hires) = runtime::mpsc::unbounded_channel();
     let census = Arc::clone(census);
 
     let config = ActorConfig::for_supervised_child("supervisor", grandparent.clone(), None)?
         .with_restart_policy(policy)
+        .with_supervision_strategy(SupervisionStrategy::OneForOne)
         .with_escalation(Escalation::StopSupervisor);
     let supervisor = grandparent
         .supervise_with(
             runtime,
             config,
-            move |supervisor: &mut ManagedActor<Idle, Parent>| {
+            move |supervisor: &mut ManagedActor<Idle, Parent, Supervising>| {
                 supervisor.after_start(|actor| {
                     let me = actor.handle().clone();
                     async move { me.send(HireWorker).await }

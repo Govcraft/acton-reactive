@@ -22,7 +22,9 @@ use acton_ern::Ern;
 use futures_util::future::join_all;
 use tracing::{error, trace};
 
-use crate::actor::{ActorConfig, Idle, ManagedActor};
+use crate::actor::{
+    ActorConfig, ActorRole, Idle, ManagedActor, Supervising, SupervisionStrategy, SupervisorConfig,
+};
 use crate::common::acton_inner::ActonInner;
 use crate::common::{ActorHandle, BrokerRef};
 use crate::message::FlushBroadcasts;
@@ -88,6 +90,12 @@ impl std::error::Error for IpcNameInUse {}
 #[derive(Debug, Clone, Default)]
 pub struct ActorRuntime(pub(crate) std::sync::Arc<ActonInner>);
 
+/// The configuration of a top-level actor with this name.
+fn root_config(name: String) -> ActorConfig {
+    let id = Ern::with_root(name).expect("Failed to create root Ern for new actor");
+    ActorConfig::new(id, None)
+}
+
 impl ActorRuntime {
     /// Creates a new top-level actor builder (`ManagedActor<Idle, State>`) with a specified root name.
     ///
@@ -117,14 +125,7 @@ impl ActorRuntime {
     where
         State: Default + Send + Debug + 'static,
     {
-        let actor_config = ActorConfig::new(
-            Ern::with_root(name).expect("Failed to create root Ern for new actor"), // Use expect for clarity
-            Some(self.0.broker.clone()), // Use system broker
-        );
-
-        let new_actor = ManagedActor::new(Some(self), Some(&actor_config));
-        trace!("Registering new top-level actor: {}", new_actor.id());
-        self.register_root(new_actor)
+        self.new_root(root_config(name))
     }
 
     /// Creates a new top-level actor builder (`ManagedActor<Idle, State>`) with a default name ("actor").
@@ -185,10 +186,111 @@ impl ActorRuntime {
     /// # Returns
     ///
     /// A [`ManagedActor<Idle, State>`] instance, ready for configuration and starting.
-    pub fn new_actor_with_config<State>(
+    pub fn new_actor_with_config<State>(&mut self, config: ActorConfig) -> ManagedActor<Idle, State>
+    where
+        State: Default + Send + Debug + 'static,
+    {
+        self.new_root(config)
+    }
+
+    /// Creates a builder for a top-level actor that restarts its children by
+    /// this strategy.
+    ///
+    /// Starting it returns a [`SupervisorHandle`], whose
+    /// [`supervise_with`](SupervisorHandle::supervise_with) starts children and
+    /// remembers how to build them again. Its own handlers use
+    /// [`supervise_deferred`](ManagedActor::supervise_deferred).
+    ///
+    /// ```
+    /// use acton_reactive::prelude::*;
+    ///
+    /// #[acton_actor]
+    /// struct Pool;
+    /// #[acton_actor]
+    /// struct Worker;
+    ///
+    /// # #[acton_main]
+    /// # async fn main() -> anyhow::Result<()> {
+    /// let mut app = ActonApp::launch_async().await;
+    /// let pool = app
+    ///     .new_supervisor::<Pool>(SupervisionStrategy::OneForOne)
+    ///     .start()
+    ///     .await;
+    ///
+    /// let config = ActorConfig::for_supervised_child("worker", pool.clone(), None)?;
+    /// let mut worker = pool
+    ///     .supervise_with(&app, config, |_: &mut ManagedActor<Idle, Worker>| {})
+    ///     .await?;
+    /// worker.wait_running().await?;
+    /// # app.shutdown_all().await
+    /// # }
+    /// ```
+    ///
+    /// For an inbox size of its own, or another answer to a child that keeps
+    /// failing, see
+    /// [`new_supervisor_with_config`](Self::new_supervisor_with_config).
+    ///
+    /// [`SupervisorHandle`]: crate::actor::SupervisorHandle
+    /// [`SupervisorHandle::supervise_with`]: crate::actor::SupervisorHandle::supervise_with
+    pub fn new_supervisor<State>(
         &mut self,
-        mut config: ActorConfig,
-    ) -> ManagedActor<Idle, State>
+        strategy: SupervisionStrategy,
+    ) -> ManagedActor<Idle, State, Supervising>
+    where
+        State: Default + Send + Debug + 'static,
+    {
+        self.new_supervisor_with_name("supervisor".to_string(), strategy)
+    }
+
+    /// Creates a builder for a top-level supervisor with a root name.
+    ///
+    /// Otherwise the same as [`new_supervisor`](Self::new_supervisor).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `name` cannot be the root of an [`Ern`].
+    /// [`ActorConfig::new_with_name`] reports that as an error instead.
+    pub fn new_supervisor_with_name<State>(
+        &mut self,
+        name: String,
+        strategy: SupervisionStrategy,
+    ) -> ManagedActor<Idle, State, Supervising>
+    where
+        State: Default + Send + Debug + 'static,
+    {
+        self.new_root(root_config(name).with_supervision_strategy(strategy))
+    }
+
+    /// Creates a builder for a top-level supervisor from a configuration.
+    ///
+    /// ```
+    /// # use acton_reactive::prelude::*;
+    /// # #[acton_actor]
+    /// # struct Pool;
+    /// # fn pool(app: &mut ActorRuntime) -> anyhow::Result<()> {
+    /// let config = ActorConfig::new_with_name("pool")?
+    ///     .with_supervision_strategy(SupervisionStrategy::OneForAll)
+    ///     .with_escalation(Escalation::StopSupervisor);
+    /// let pool = app.new_supervisor_with_config::<Pool>(config);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn new_supervisor_with_config<State>(
+        &mut self,
+        config: SupervisorConfig,
+    ) -> ManagedActor<Idle, State, Supervising>
+    where
+        State: Default + Send + Debug + 'static,
+    {
+        self.new_root(config)
+    }
+
+    /// A top-level actor on the system broker unless its configuration names
+    /// another.
+    fn new_root<State, R: ActorRole>(
+        &mut self,
+        mut config: ActorConfig<R>,
+    ) -> ManagedActor<Idle, State, R>
     where
         State: Default + Send + Debug + 'static,
     {
@@ -196,7 +298,7 @@ impl ActorRuntime {
         if config.broker.is_none() {
             config.broker = Some(self.0.broker.clone());
         }
-        let new_actor = ManagedActor::new(Some(self), Some(&config));
+        let new_actor = ManagedActor::new(self, &config);
         trace!(
             "Created new actor builder with config, id: {}",
             new_actor.id()
@@ -598,7 +700,7 @@ impl ActorRuntime {
             config.broker = Some(self.0.broker.clone());
         }
 
-        let new_actor = ManagedActor::new(Some(self), Some(&config));
+        let new_actor = ManagedActor::new(self, &config);
         // Register before user setup. Setup may start and stop the actor
         // before returning its handle, or be cancelled partway through.
         let handle = setup_fn(self.register_root(new_actor)).await;

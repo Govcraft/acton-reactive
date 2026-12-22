@@ -30,7 +30,7 @@ pub(super) enum Operation {
 
 enum Destination {
     Fixed(ActorHandle),
-    Supervised(SupervisedChild),
+    Supervised(Box<dyn Fn() -> Option<ActorHandle> + Send + Sync>),
     Gateway,
 }
 
@@ -38,7 +38,7 @@ impl Destination {
     fn current(&self) -> Result<Option<ActorHandle>, DeliveryError> {
         let handle = match self {
             Self::Fixed(actor) => actor.clone(),
-            Self::Supervised(child) => child.current().ok_or(DeliveryError::Unavailable)?,
+            Self::Supervised(current) => current().ok_or(DeliveryError::Unavailable)?,
             Self::Gateway => return Ok(None),
         };
         if !handle.tracker().is_closed() || handle.outbox().is_closed() {
@@ -74,8 +74,9 @@ impl Export {
     }
 
     /// Follow a supervisor's current child, refusing calls while it is down.
-    pub fn supervised(address: &AgentUri, child: SupervisedChild) -> Self {
-        Self::new(address, Destination::Supervised(child))
+    pub fn supervised<R: ActorRole>(address: &AgentUri, child: SupervisedChild<R>) -> Self {
+        let current = move || child.current().map(Into::into);
+        Self::new(address, Destination::Supervised(Box::new(current)))
     }
 
     /// A typed endpoint that forwards requests to an application-owned

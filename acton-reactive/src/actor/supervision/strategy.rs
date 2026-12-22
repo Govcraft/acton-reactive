@@ -86,7 +86,7 @@ use crate::message::ChildTerminated;
 /// applies to it and it is left down.
 ///
 /// These strategies follow Erlang/OTP supervision patterns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SupervisionStrategy {
     /// Restart only the terminated child actor.
     ///
@@ -101,7 +101,6 @@ pub enum SupervisionStrategy {
     /// If you have workers A, B, C and B crashes:
     /// - Only B is restarted
     /// - A and C continue running unaffected
-    #[default]
     OneForOne,
 
     /// Restart all children when any child terminates.
@@ -337,13 +336,5 @@ mod tests {
         assert!(!SupervisionStrategy::OneForOne.requires_group_restart());
         assert!(SupervisionStrategy::OneForAll.requires_group_restart());
         assert!(SupervisionStrategy::RestForOne.requires_group_restart());
-    }
-
-    #[test]
-    fn default_strategy_is_one_for_one() {
-        assert_eq!(
-            SupervisionStrategy::default(),
-            SupervisionStrategy::OneForOne
-        );
     }
 }

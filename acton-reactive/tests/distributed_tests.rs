@@ -406,7 +406,10 @@ async fn a_supervised_export_follows_replacements_and_a_fixed_export_does_not() 
         host.local_addr(),
         name(),
     ))?;
-    let parent = app.new_actor::<Counter>().start().await;
+    let parent = app
+        .new_supervisor::<Counter>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let config = ActorConfig::for_supervised_child("worker", parent.clone(), None)?
         .with_restart_policy(RestartPolicy::Permanent);
     let mut child = parent

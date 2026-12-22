@@ -184,7 +184,7 @@ async fn weather_station() -> Result<Report, Failure> {
     let pager = pager.start().await;
 
     let station = app
-        .new_actor_with_name::<()>("station".into())
+        .new_supervisor_with_name::<()>("station".into(), SupervisionStrategy::OneForOne)
         .start()
         .await;
     let config = ActorConfig::for_supervised_child("sensor", station.clone(), None)?;

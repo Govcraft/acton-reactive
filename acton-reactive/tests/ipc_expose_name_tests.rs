@@ -176,13 +176,14 @@ async fn hiding_a_name_frees_it_for_another_actor() {
 async fn a_supervised_child_is_exposed_beneath_its_parent() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
-    let parent = runtime.new_actor_with_name::<Service>("prices".to_string());
+    let parent = runtime
+        .new_supervisor_with_name::<Service>("prices".to_string(), SupervisionStrategy::OneForOne);
     let parent_handle = parent.start().await;
 
     let config = ActorConfig::for_supervised_child("alpha", parent_handle.clone(), None)
         .expect("child config");
     let child = parent_handle
-        .supervise_with::<Service>(&runtime, config, |actor| {
+        .supervise_with::<Service, _>(&runtime, config, |actor| {
             actor.expose_for_ipc();
         })
         .await
@@ -203,14 +204,15 @@ async fn a_supervised_child_is_exposed_beneath_its_parent() {
 async fn two_supervised_siblings_do_not_collide() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
-    let parent = runtime.new_actor_with_name::<Service>("prices".to_string());
+    let parent = runtime
+        .new_supervisor_with_name::<Service>("prices".to_string(), SupervisionStrategy::OneForOne);
     let parent_handle = parent.start().await;
 
     for name in ["alpha", "beta"] {
         let config = ActorConfig::for_supervised_child(name, parent_handle.clone(), None)
             .expect("child config");
         parent_handle
-            .supervise_with::<Service>(&runtime, config, |actor| {
+            .supervise_with::<Service, _>(&runtime, config, |actor| {
                 actor.expose_for_ipc();
             })
             .await
@@ -237,14 +239,15 @@ async fn two_supervised_siblings_do_not_collide() {
 async fn a_supervised_child_does_not_displace_its_parent() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
 
-    let mut parent = runtime.new_actor_with_name::<Service>("prices".to_string());
+    let mut parent = runtime
+        .new_supervisor_with_name::<Service>("prices".to_string(), SupervisionStrategy::OneForOne);
     parent.expose_for_ipc();
     let parent_handle = parent.start().await;
 
     let config = ActorConfig::for_supervised_child("alpha", parent_handle.clone(), None)
         .expect("child config");
     parent_handle
-        .supervise_with::<Service>(&runtime, config, |actor| {
+        .supervise_with::<Service, _>(&runtime, config, |actor| {
             actor.expose_for_ipc();
         })
         .await

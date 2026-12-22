@@ -19,7 +19,10 @@ use std::sync::Arc;
 use acton_ern::Ern;
 use acton_executor::TurnBudget;
 
-use crate::actor::{Escalation, RestartLimiterConfig, RestartPolicy, SupervisionStrategy};
+use crate::actor::{
+    ActorRole, Escalation, Plain, RestartLimiterConfig, RestartPolicy, Supervising,
+    SupervisionStrategy,
+};
 use crate::common::config::CONFIG;
 use crate::common::{BrokerRef, ParentRef};
 use crate::traits::ActorHandleInterface;
@@ -63,8 +66,12 @@ fn child_id(parent: &Ern, name: String, deepest: usize) -> anyhow::Result<Ern> {
 /// [`new_with_name`](Self::new_with_name); a child is built with
 /// [`for_supervised_child`](Self::for_supervised_child), which appends the child's
 /// name to its parent's `Ern` as a part.
+///
+/// `R` is the actor's role. Every configuration starts out as one for a
+/// [`Plain`] actor. [`with_supervision_strategy`](Self::with_supervision_strategy)
+/// turns it into a [`SupervisorConfig`].
 #[derive(Default, Debug, Clone)]
-pub struct ActorConfig {
+pub struct ActorConfig<R: ActorRole = Plain> {
     /// The actor's resolved unique identifier (`Ern`).
     /// For a child, this is the full hierarchical ID, `<parent-ern>/<name>`.
     id: Ern,
@@ -80,16 +87,18 @@ pub struct ActorConfig {
     /// The restart policy for this actor when supervised.
     /// Defaults to `RestartPolicy::Permanent`.
     restart_policy: RestartPolicy,
-    /// How this actor responds when one of the children it supervises
-    /// terminates. Defaults to `SupervisionStrategy::OneForOne`.
-    supervision_strategy: SupervisionStrategy,
-    /// What this actor does when a child exhausts its restart allowance.
-    /// Defaults to `Escalation::NotifyParent`.
-    escalation: Escalation,
+    /// Whether the actor restarts its children, and if so how.
+    role: R,
     /// How many times a child may be restarted and how long to wait between
     /// attempts. `None` means inherit the supervisor's.
     restart_limiter_config: Option<Arc<RestartLimiterConfig>>,
 }
+
+/// The configuration of an actor that supervises.
+///
+/// It carries the strategy, so
+/// [`ActorConfig::with_supervision_strategy`] is the only way to get one.
+pub type SupervisorConfig = ActorConfig<Supervising>;
 
 impl ActorConfig {
     /// Creates a configuration for a top-level actor with the identifier you give it.
@@ -112,10 +121,107 @@ impl ActorConfig {
             inbox_capacity: None,
             turn_budget: TurnBudget::default(),
             restart_policy: RestartPolicy::default(),
-            supervision_strategy: SupervisionStrategy::default(),
-            escalation: Escalation::default(),
+            role: Plain,
             restart_limiter_config: None,
         }
+    }
+
+    /// Creates a new `ActorConfig` for a top-level actor with a root identifier.
+    ///
+    /// This is a convenience function for creating an `ActorConfig` for an actor
+    /// that has no parent (i.e., it's a root actor in the hierarchy). The provided
+    /// `name` is used to create a root [`Ern`](acton_ern::Ern).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - A string-like value that will be used as the root name for the actor's `Ern`.
+    ///
+    /// # Returns
+    ///
+    /// Returns a `Result` containing the new `ActorConfig` instance with no parent or broker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if creating the root `Ern` from the provided `name` fails
+    /// (e.g., if the name is invalid according to `Ern` rules).
+    pub fn new_with_name(name: impl Into<String>) -> anyhow::Result<Self> {
+        Ok(Self::new(Ern::with_root(name.into())?, None))
+    }
+
+    /// Creates a configuration for a child whose identity is derived from its
+    /// parent and its name.
+    ///
+    /// The child's `Ern` is `parent.add_part(name)`, which yields the same
+    /// identifier every time for a given parent and name. That is what lets a
+    /// supervisor recreate a child without its identity drifting, and what makes
+    /// two children of the same parent sharing a name a genuine collision.
+    ///
+    /// This is deliberately **not** how [`new`](Self::new) or
+    /// [`new_with_name`](Self::new_with_name) build identifiers. Those mint a
+    /// fresh root carrying a generated `UUIDv7` suffix, so repeated calls with
+    /// the same name produce different actors. Both keep that behavior
+    /// unchanged; only supervised children built from a blueprint use this.
+    ///
+    /// # Scope of the guarantee
+    ///
+    /// Deterministic **relative to a given parent within one process run**. The
+    /// parent's own root still carries a generated suffix, so the full
+    /// identifier is not reproducible across processes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `name` is not a valid identifier segment, or if the
+    /// parent already sits at the maximum supervision depth. That is
+    /// [`MAX_SUPERVISION_DEPTH`] unless `max_supervision_depth` is set in the
+    /// `[limits]` table of `config.toml`.
+    pub fn for_supervised_child(
+        name: impl Into<String>,
+        parent: impl Into<ParentRef>,
+        broker: Option<BrokerRef>,
+    ) -> anyhow::Result<Self> {
+        let parent = parent.into();
+        // The parent's `Ern` is used directly rather than round-tripped through
+        // its string form, which would not reproduce the same identifier.
+        let id = child_id(
+            &parent.id(),
+            name.into(),
+            CONFIG.limits.max_supervision_depth,
+        )?;
+        Ok(Self {
+            id,
+            broker,
+            parent: Some(parent),
+            inbox_capacity: None,
+            turn_budget: TurnBudget::default(),
+            restart_policy: RestartPolicy::default(),
+            role: Plain,
+            restart_limiter_config: None,
+        })
+    }
+}
+
+impl<R: ActorRole> ActorConfig<R> {
+    /// Returns a clone of the actor's resolved unique identifier (`Ern`).
+    ///
+    /// Resolved means final: for a child, this is the full hierarchical
+    /// identifier the actor will be created with, not the base name it was
+    /// built from.
+    #[inline]
+    #[must_use]
+    pub fn id(&self) -> Ern {
+        self.id.clone()
+    }
+
+    /// Returns a reference to the optional broker handle.
+    #[inline]
+    pub(crate) const fn get_broker(&self) -> Option<&BrokerRef> {
+        self.broker.as_ref()
+    }
+
+    /// Returns a reference to the optional parent handle.
+    #[inline]
+    pub(crate) const fn parent(&self) -> Option<&ParentRef> {
+        self.parent.as_ref()
     }
 
     /// Sets a custom inbox capacity for this actor.
@@ -180,102 +286,6 @@ impl ActorConfig {
         self
     }
 
-    /// Creates a new `ActorConfig` for a top-level actor with a root identifier.
-    ///
-    /// This is a convenience function for creating an `ActorConfig` for an actor
-    /// that has no parent (i.e., it's a root actor in the hierarchy). The provided
-    /// `name` is used to create a root [`Ern`](acton_ern::Ern).
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - A string-like value that will be used as the root name for the actor's `Ern`.
-    ///
-    /// # Returns
-    ///
-    /// Returns a `Result` containing the new `ActorConfig` instance with no parent or broker.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if creating the root `Ern` from the provided `name` fails
-    /// (e.g., if the name is invalid according to `Ern` rules).
-    pub fn new_with_name(name: impl Into<String>) -> anyhow::Result<Self> {
-        Ok(Self::new(Ern::with_root(name.into())?, None))
-    }
-
-    /// Creates a configuration for a child whose identity is derived from its
-    /// parent and its name.
-    ///
-    /// The child's `Ern` is `parent.add_part(name)`, which yields the same
-    /// identifier every time for a given parent and name. That is what lets a
-    /// supervisor recreate a child without its identity drifting, and what makes
-    /// two children of the same parent sharing a name a genuine collision.
-    ///
-    /// This is deliberately **not** how [`new`](Self::new) or
-    /// [`new_with_name`](Self::new_with_name) build identifiers. Those mint a
-    /// fresh root carrying a generated `UUIDv7` suffix, so repeated calls with
-    /// the same name produce different actors. Both keep that behavior
-    /// unchanged; only supervised children built from a blueprint use this.
-    ///
-    /// # Scope of the guarantee
-    ///
-    /// Deterministic **relative to a given parent within one process run**. The
-    /// parent's own root still carries a generated suffix, so the full
-    /// identifier is not reproducible across processes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `name` is not a valid identifier segment, or if the
-    /// parent already sits at the maximum supervision depth. That is
-    /// [`MAX_SUPERVISION_DEPTH`] unless `max_supervision_depth` is set in the
-    /// `[limits]` table of `config.toml`.
-    pub fn for_supervised_child(
-        name: impl Into<String>,
-        parent: ParentRef,
-        broker: Option<BrokerRef>,
-    ) -> anyhow::Result<Self> {
-        // The parent's `Ern` is used directly rather than round-tripped through
-        // its string form, which would not reproduce the same identifier.
-        let id = child_id(
-            &parent.id(),
-            name.into(),
-            CONFIG.limits.max_supervision_depth,
-        )?;
-        Ok(Self {
-            id,
-            broker,
-            parent: Some(parent),
-            inbox_capacity: None,
-            turn_budget: TurnBudget::default(),
-            restart_policy: RestartPolicy::default(),
-            supervision_strategy: SupervisionStrategy::default(),
-            escalation: Escalation::default(),
-            restart_limiter_config: None,
-        })
-    }
-
-    /// Returns a clone of the actor's resolved unique identifier (`Ern`).
-    ///
-    /// Resolved means final: for a child, this is the full hierarchical
-    /// identifier the actor will be created with, not the base name it was
-    /// built from.
-    #[inline]
-    #[must_use]
-    pub fn id(&self) -> Ern {
-        self.id.clone()
-    }
-
-    /// Returns a reference to the optional broker handle.
-    #[inline]
-    pub(crate) const fn get_broker(&self) -> Option<&BrokerRef> {
-        self.broker.as_ref()
-    }
-
-    /// Returns a reference to the optional parent handle.
-    #[inline]
-    pub(crate) const fn parent(&self) -> Option<&ParentRef> {
-        self.parent.as_ref()
-    }
-
     /// Returns the optional custom inbox capacity for this actor.
     ///
     /// If `None`, the actor should use the global default from configuration.
@@ -290,8 +300,11 @@ impl ActorConfig {
         self.restart_policy
     }
 
-    /// Sets how this actor responds when one of the children it supervises
-    /// terminates.
+    /// Makes this the configuration of a supervisor: an actor that restarts the
+    /// children it has when they terminate, by the strategy given here.
+    ///
+    /// There is no default strategy. An actor whose configuration never names
+    /// one cannot supervise restartable children, and the compiler says so.
     ///
     /// The strategy consulted for a failure is the **supervisor's**, not the
     /// child's. That is worth stating outright, because
@@ -305,8 +318,7 @@ impl ActorConfig {
     /// All three are carried out in full, and the supervisor keeps taking
     /// messages throughout.
     ///
-    /// [`SupervisionStrategy::OneForOne`] — the default, and therefore what
-    /// every unconfigured actor gets — restarts the failed child from its
+    /// [`SupervisionStrategy::OneForOne`] restarts the failed child from its
     /// blueprint after a backoff and leaves its siblings alone.
     ///
     /// [`OneForAll`] and [`RestForOne`] restart a group. The siblings the
@@ -334,9 +346,9 @@ impl ActorConfig {
     /// # Only children with a blueprint
     ///
     /// A strategy governs children registered through
-    /// [`supervise_with`](crate::common::ActorHandle::supervise_with) or
+    /// [`supervise_with`](crate::actor::SupervisorHandle::supervise_with) or
     /// [`supervise_deferred`](crate::actor::ManagedActor::supervise_deferred).
-    /// A child adopted through the legacy `supervise()` path is one the
+    /// A child adopted through the [`start_child`](crate::common::ActorHandle::start_child) path is one the
     /// supervisor has no recipe for rebuilding, so it is left down exactly as
     /// it is today and no strategy applies to it.
     ///
@@ -356,80 +368,28 @@ impl ActorConfig {
     ///
     /// * `strategy` - The supervision strategy this actor applies to its
     ///   children.
-    ///
-    /// # Returns
-    ///
-    /// Returns `self` for method chaining.
     #[must_use]
-    pub const fn with_supervision_strategy(mut self, strategy: SupervisionStrategy) -> Self {
-        self.supervision_strategy = strategy;
-        self
+    pub fn with_supervision_strategy(self, strategy: SupervisionStrategy) -> SupervisorConfig {
+        let escalation = self
+            .role
+            .supervision()
+            .map_or_else(Escalation::default, Supervising::escalation);
+        ActorConfig {
+            id: self.id,
+            broker: self.broker,
+            parent: self.parent,
+            inbox_capacity: self.inbox_capacity,
+            turn_budget: self.turn_budget,
+            restart_policy: self.restart_policy,
+            role: Supervising::by(strategy).escalating(escalation),
+            restart_limiter_config: self.restart_limiter_config,
+        }
     }
 
-    /// Returns the supervision strategy for this actor.
+    /// Whether the actor restarts its children, and if so how.
     #[inline]
-    pub(crate) const fn supervision_strategy(&self) -> SupervisionStrategy {
-        self.supervision_strategy
-    }
-
-    /// Sets what this actor does when a child exhausts its restart allowance.
-    ///
-    /// Restarting is only worth attempting a bounded number of times: a child
-    /// that fails immediately on every start will fail again however many times
-    /// it is recreated. When a child crosses `max_restarts` within the
-    /// limiter's window, its supervisor stops trying — it records the reason
-    /// and publishes [`SupervisionState::Escalated`], so anything waiting on
-    /// that child stops waiting. This decides what happens *next*.
-    ///
-    /// Like [`with_supervision_strategy`](Self::with_supervision_strategy),
-    /// this is the **supervisor's** setting, not the child's. Giving up on a
-    /// child is the supervising actor's decision and so is what follows from
-    /// it.
-    ///
-    /// # The two policies
-    ///
-    /// [`Escalation::NotifyParent`] is the default. The supervisor logs the
-    /// failure, sends a [`SupervisionEscalated`] to its own parent if it has
-    /// one, leaves the child stopped, and keeps running. It is the default
-    /// because in this framework a supervisor is usually also a working actor
-    /// with responsibilities beyond its children, and stopping it because one
-    /// child could not be kept alive would take down unrelated work.
-    ///
-    /// [`Escalation::StopSupervisor`] is the Erlang/OTP behaviour: the
-    /// supervisor stops itself, which cascades to its remaining children and
-    /// hands the problem to its own supervisor. Choose it when the children are
-    /// interdependent, so that one of them being permanently unavailable makes
-    /// the rest meaningless.
-    ///
-    /// # It applies to children the supervisor can rebuild
-    ///
-    /// A child adopted through the legacy `supervise()` path is never
-    /// restarted, so it never exhausts an allowance and never escalates. Only
-    /// children registered through
-    /// [`supervise_with`](crate::common::ActorHandle::supervise_with) or
-    /// [`supervise_deferred`](crate::actor::ManagedActor::supervise_deferred)
-    /// can reach this.
-    ///
-    /// [`SupervisionState::Escalated`]: crate::actor::SupervisionState::Escalated
-    /// [`SupervisionEscalated`]: crate::actor::SupervisionEscalated
-    ///
-    /// # Arguments
-    ///
-    /// * `escalation` - What to do once restarting has stopped working.
-    ///
-    /// # Returns
-    ///
-    /// Returns `self` for method chaining.
-    #[must_use]
-    pub const fn with_escalation(mut self, escalation: Escalation) -> Self {
-        self.escalation = escalation;
-        self
-    }
-
-    /// Returns the escalation policy for this actor.
-    #[inline]
-    pub(crate) const fn escalation(&self) -> Escalation {
-        self.escalation
+    pub(crate) const fn role(&self) -> &R {
+        &self.role
     }
 
     /// Sets how many times an actor may be restarted, and how long to wait
@@ -462,9 +422,9 @@ impl ActorConfig {
     /// # Only children with a blueprint
     ///
     /// Applies to children registered through
-    /// [`supervise_with`](crate::common::ActorHandle::supervise_with) or
+    /// [`supervise_with`](crate::actor::SupervisorHandle::supervise_with) or
     /// [`supervise_deferred`](crate::actor::ManagedActor::supervise_deferred).
-    /// A child adopted through the legacy `supervise()` path is never restarted
+    /// A child adopted through the [`start_child`](crate::common::ActorHandle::start_child) path is never restarted
     /// — the supervisor holds no recipe for rebuilding it — so no allowance is
     /// consulted or consumed for it.
     ///
@@ -500,6 +460,62 @@ impl ActorConfig {
     #[inline]
     pub(crate) const fn restart_limiter_config(&self) -> Option<&Arc<RestartLimiterConfig>> {
         self.restart_limiter_config.as_ref()
+    }
+}
+
+impl SupervisorConfig {
+    /// Sets what this actor does when a child exhausts its restart allowance.
+    ///
+    /// Restarting is only worth attempting a bounded number of times: a child
+    /// that fails immediately on every start will fail again however many times
+    /// it is recreated. When a child crosses `max_restarts` within the
+    /// limiter's window, its supervisor stops trying — it records the reason
+    /// and publishes [`SupervisionState::Escalated`], so anything waiting on
+    /// that child stops waiting. This decides what happens *next*.
+    ///
+    /// Like [`with_supervision_strategy`](Self::with_supervision_strategy),
+    /// this is the **supervisor's** setting, not the child's. Giving up on a
+    /// child is the supervising actor's decision and so is what follows from
+    /// it.
+    ///
+    /// # The two policies
+    ///
+    /// [`Escalation::NotifyParent`] is the default. The supervisor logs the
+    /// failure, sends a [`SupervisionEscalated`] to its own parent if it has
+    /// one, leaves the child stopped, and keeps running. It is the default
+    /// because in this framework a supervisor is usually also a working actor
+    /// with responsibilities beyond its children, and stopping it because one
+    /// child could not be kept alive would take down unrelated work.
+    ///
+    /// [`Escalation::StopSupervisor`] is the Erlang/OTP behaviour: the
+    /// supervisor stops itself, which cascades to its remaining children and
+    /// hands the problem to its own supervisor. Choose it when the children are
+    /// interdependent, so that one of them being permanently unavailable makes
+    /// the rest meaningless.
+    ///
+    /// # It applies to children the supervisor can rebuild
+    ///
+    /// A child adopted through the [`start_child`](crate::common::ActorHandle::start_child) path is never
+    /// restarted, so it never exhausts an allowance and never escalates. Only
+    /// children registered through
+    /// [`supervise_with`](crate::actor::SupervisorHandle::supervise_with) or
+    /// [`supervise_deferred`](crate::actor::ManagedActor::supervise_deferred)
+    /// can reach this.
+    ///
+    /// [`SupervisionState::Escalated`]: crate::actor::SupervisionState::Escalated
+    /// [`SupervisionEscalated`]: crate::actor::SupervisionEscalated
+    ///
+    /// # Arguments
+    ///
+    /// * `escalation` - What to do once restarting has stopped working.
+    ///
+    /// # Returns
+    ///
+    /// Returns `self` for method chaining.
+    #[must_use]
+    pub const fn with_escalation(mut self, escalation: Escalation) -> Self {
+        self.role = self.role.escalating(escalation);
+        self
     }
 }
 
@@ -644,5 +660,44 @@ mod supervised_child_identity_tests {
         let second = ActorConfig::new_with_name("worker").expect("valid name");
 
         assert_ne!(first.id(), second.id());
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    #[test]
+    fn naming_a_strategy_changes_nothing_else() {
+        let plain = ActorConfig::new_with_name("pool")
+            .expect("valid name")
+            .with_inbox_capacity(7)
+            .with_restart_policy(RestartPolicy::Temporary)
+            .with_restart_limiter(RestartLimiterConfig::default());
+        let supervisor = plain
+            .clone()
+            .with_supervision_strategy(SupervisionStrategy::RestForOne);
+
+        assert_eq!(
+            supervisor.role().strategy(),
+            SupervisionStrategy::RestForOne
+        );
+        assert_eq!(supervisor.role().escalation(), Escalation::NotifyParent);
+        assert_eq!(supervisor.id(), plain.id());
+        assert_eq!(supervisor.inbox_capacity(), Some(7));
+        assert_eq!(supervisor.restart_policy(), RestartPolicy::Temporary);
+        assert!(supervisor.restart_limiter_config().is_some());
+    }
+
+    #[test]
+    fn another_strategy_keeps_the_escalation() {
+        let config = ActorConfig::new_with_name("pool")
+            .expect("valid name")
+            .with_supervision_strategy(SupervisionStrategy::OneForOne)
+            .with_escalation(Escalation::StopSupervisor)
+            .with_supervision_strategy(SupervisionStrategy::OneForAll);
+
+        assert_eq!(config.role().strategy(), SupervisionStrategy::OneForAll);
+        assert_eq!(config.role().escalation(), Escalation::StopSupervisor);
     }
 }

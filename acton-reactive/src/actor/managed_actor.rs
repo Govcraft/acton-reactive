@@ -28,7 +28,7 @@ pub use behavior::Behavior;
 pub use idle::Idle;
 
 use crate::actor::supervision::Supervision;
-use crate::actor::{Escalation, RestartLimiterConfig, RestartPolicy, SupervisionStrategy};
+use crate::actor::{ActorRole, Plain, RestartLimiterConfig, RestartPolicy};
 use crate::common::{ActorHandle, BrokerRef, HaltSignal, ParentRef};
 use crate::message::Envelope;
 use crate::prelude::ActorRuntime;
@@ -58,7 +58,7 @@ pub mod started;
 /// *   `Model`: The user-defined type containing the actor's state and associated logic. It must
 ///     implement `Default`, `Send`, `Debug`, and be `'static`. Message handlers and lifecycle
 ///     hooks operate on an instance of this `Model`.
-pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
+pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static, R: ActorRole = Plain> {
     /// Handle for external interaction with this actor.
     pub(crate) handle: ActorHandle,
     pub(crate) registration: Option<crate::common::RootRegistration>,
@@ -106,24 +106,18 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
     pub(crate) turn_budget: TurnBudget,
     /// The message handlers, error handlers and lifecycle hooks this actor
     /// follows, possibly together with many others. See [`Behavior`].
-    pub(crate) handlers: Arc<behavior::Handlers<Model>>,
+    pub(crate) handlers: Arc<behavior::Handlers<Model, R>>,
     /// Acton cancellation token for managing shutdown/cancellation.
     /// This will be set to Some(token) when the actor is created, by cloning the root token.
     pub(crate) cancellation_token: Option<crate::runtime::sync::CancellationToken>,
     /// The restart policy for this actor when supervised.
     /// Determines whether and when the actor should be restarted after termination.
     pub(crate) restart_policy: RestartPolicy,
-    /// How this actor responds when a child it supervises terminates.
+    /// Whether this actor restarts its children, and if so how.
     ///
     /// The supervisor's own, not the child's: what to do about a failure is the
     /// supervising actor's policy.
-    pub(crate) supervision_strategy: SupervisionStrategy,
-    /// What this actor does when a child exhausts its restart allowance.
-    ///
-    /// The supervisor's own, on the same reasoning as `supervision_strategy`:
-    /// giving up on a child is the supervising actor's decision, and so is what
-    /// happens next.
-    pub(crate) escalation: Escalation,
+    pub(crate) role: R,
     /// The restart allowance this actor hands to children that set none.
     ///
     /// Carried on the actor rather than read off `ActorConfig` at each decision
@@ -145,7 +139,9 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static> {
 }
 
 // implement getter functions for ManagedActor
-impl<ActorState, Model: Default + Send + Debug + 'static> ManagedActor<ActorState, Model> {
+impl<ActorState, Model: Default + Send + Debug + 'static, R: ActorRole>
+    ManagedActor<ActorState, Model, R>
+{
     /// Returns this actor's cooperative execution budget.
     pub const fn turn_budget(&self) -> TurnBudget {
         self.turn_budget
@@ -193,8 +189,8 @@ impl<ActorState, Model: Default + Send + Debug + 'static> ManagedActor<ActorStat
     }
 }
 
-impl<ActorState, Model: Default + Send + Debug + 'static> Debug
-    for ManagedActor<ActorState, Model>
+impl<ActorState, Model: Default + Send + Debug + 'static, R: ActorRole> Debug
+    for ManagedActor<ActorState, Model, R>
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("ManagedActor")

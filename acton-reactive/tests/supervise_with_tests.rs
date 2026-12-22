@@ -138,7 +138,10 @@ fn counting_blueprint(
 #[acton_test]
 async fn supervising_from_a_blueprint_starts_the_child_and_records_it() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
 
     let applications = Arc::new(AtomicUsize::new(0));
     let config = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;
@@ -173,7 +176,10 @@ async fn supervising_from_a_blueprint_starts_the_child_and_records_it() -> anyho
 #[acton_test]
 async fn a_duplicate_is_rejected_and_the_second_child_is_stopped() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let applications = Arc::new(AtomicUsize::new(0));
 
     let first = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;
@@ -210,7 +216,10 @@ async fn a_duplicate_is_rejected_and_the_second_child_is_stopped() -> anyhow::Re
 #[acton_test]
 async fn supervising_through_a_stopped_parent_resolves_with_an_error() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let stale = parent.clone();
 
     parent.stop().await?;
@@ -243,7 +252,10 @@ async fn supervising_through_a_stopped_parent_resolves_with_an_error() -> anyhow
 #[acton_test]
 async fn a_parent_that_stops_before_recording_never_reports_success() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let applications = Arc::new(AtomicUsize::new(0));
 
     let config = ActorConfig::for_supervised_child("racer", parent.clone(), None)?;
@@ -274,7 +286,10 @@ async fn a_parent_that_stops_before_recording_never_reports_success() -> anyhow:
 #[acton_test]
 async fn releasing_an_unknown_child_is_rejected() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
 
     let stranger = ActorConfig::for_supervised_child("stranger", parent.clone(), None)?;
     let error = runtime::time::timeout(PATIENCE, parent.unsupervise(&stranger.id()))
@@ -305,7 +320,7 @@ async fn a_handler_can_put_a_child_under_its_own_actors_supervision() -> anyhow:
     let applications = Arc::new(AtomicUsize::new(0));
     let (registered, mut outcomes) = registration_channel();
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     let blueprint = counting_blueprint(&applications);
     parent.mutate_on::<HireWorker>(move |actor, context| {
         let config =
@@ -355,7 +370,7 @@ async fn a_duplicate_is_rejected_inside_the_handler_before_anything_is_built() -
     let applications = Arc::new(AtomicUsize::new(0));
     let (registered, mut outcomes) = registration_channel();
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     let blueprint = counting_blueprint(&applications);
     parent.mutate_on::<HireWorker>(move |actor, context| {
         let name = context.message().name;
@@ -414,7 +429,7 @@ async fn stopping_with_starts_still_queued_resolves_every_waiting_caller() -> an
     let applications = Arc::new(AtomicUsize::new(0));
     let (registered, mut outcomes) = registration_channel();
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     let blueprint = counting_blueprint(&applications);
     parent.mutate_on::<HireWorker>(move |actor, context| {
         let name = context.message().name;
@@ -475,7 +490,7 @@ async fn a_supervisor_keeps_taking_messages_while_a_child_starts() -> anyhow::Re
     let (registered, mut outcomes) = registration_channel();
     let (pinged, mut pongs) = runtime::mpsc::unbounded_channel::<Instant>();
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     let blueprint = slow_blueprint(&stopped);
     parent.mutate_on::<HireWorker>(move |actor, context| {
         let config =
@@ -537,7 +552,7 @@ async fn a_supervisor_that_stops_mid_start_stops_the_child_it_started() -> anyho
     let stopped = Arc::new(AtomicBool::new(false));
     let (registered, mut outcomes) = registration_channel();
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     let blueprint = slow_blueprint(&stopped);
     parent.mutate_on::<HireWorker>(move |actor, context| {
         let config =
@@ -597,7 +612,7 @@ async fn a_start_in_flight_when_the_supervisor_stops_is_settled_not_abandoned() 
     let stopped = Arc::new(AtomicBool::new(false));
     let (registered, mut outcomes) = registration_channel();
 
-    let mut parent = runtime.new_actor::<Parent>();
+    let mut parent = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     let blueprint = slow_blueprint(&stopped);
     parent.mutate_on::<HireWorker>(move |actor, context| {
         let config =
@@ -650,7 +665,10 @@ async fn a_start_in_flight_when_the_supervisor_stops_is_settled_not_abandoned() 
 #[acton_test]
 async fn children_are_recorded_in_the_order_they_were_supervised() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let applications = Arc::new(AtomicUsize::new(0));
 
     let mut ids = Vec::new();
@@ -680,7 +698,10 @@ async fn children_are_recorded_in_the_order_they_were_supervised() -> anyhow::Re
 #[acton_test]
 async fn unsupervising_a_child_stops_it_and_frees_its_name() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let applications = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(AtomicBool::new(false));
 
@@ -728,7 +749,10 @@ async fn unsupervising_a_child_stops_it_and_frees_its_name() -> anyhow::Result<(
 #[acton_test]
 async fn releasing_a_child_frees_its_name_and_leaves_it_running() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let applications = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(AtomicBool::new(false));
 
@@ -784,7 +808,10 @@ async fn releasing_a_child_frees_its_name_and_leaves_it_running() -> anyhow::Res
 #[acton_test]
 async fn releasing_through_a_stopped_supervisor_resolves_with_an_error() -> anyhow::Result<()> {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let applications = Arc::new(AtomicUsize::new(0));
 
     let config = ActorConfig::for_supervised_child("worker", parent.clone(), None)?;

@@ -19,7 +19,7 @@ use super::super::behavior::Handlers;
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
-use crate::actor::{ManagedActor, TerminationReason};
+use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::{Envelope, FutureBoxReadOnlyOutcome};
 use crate::message::{
@@ -29,9 +29,9 @@ use crate::message::{
 
 type Reads = FuturesUnordered<FutureBoxReadOnlyOutcome>;
 
-struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
-    actor: &'a mut ManagedActor<Started, Model>,
-    handlers: &'a Handlers<Model>,
+struct ManagedDriver<'a, Model: Default + Send + Debug + 'static, R: ActorRole> {
+    actor: &'a mut ManagedActor<Started, Model, R>,
+    handlers: &'a Handlers<Model, R>,
     /// Read-only work in flight. Most actors never have any, so the set is
     /// made by the first one that does.
     reads: Option<Reads>,
@@ -42,8 +42,8 @@ struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     cancelled: Pin<&'a mut WaitForCancellationFutureOwned>,
 }
 
-pub(super) async fn run<Model: Default + Send + Debug + 'static>(
-    actor: &mut ManagedActor<Started, Model>,
+pub(super) async fn run<Model: Default + Send + Debug + 'static, R: ActorRole>(
+    actor: &mut ManagedActor<Started, Model, R>,
 ) -> TerminationReason {
     let Some(token) = actor.cancellation_token.clone() else {
         panic!("ManagedActor in Started state must always have a cancellation_token");
@@ -62,7 +62,7 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static>(
     acton_executor::run(&mut driver, budget).await
 }
 
-impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDriver<'_, Model, R> {
     type Exit = TerminationReason;
 
     #[inline]
@@ -169,7 +169,7 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started, Model, R> {
     /// Why this actor's token was cancelled.
     ///
     /// A supervisor cancels its own token when it gives up on a child. Any
@@ -186,7 +186,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> ManagedDriver<'_, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Model, R> {
     /// Whether read-only work is still in flight.
     fn is_reading(&self) -> bool {
         self.reads.as_ref().is_some_and(|reads| !reads.is_empty())
@@ -249,7 +249,7 @@ mod tests {
             .unwrap()
             .with_turn_budget(budget);
         let runtime = ActorRuntime::default();
-        let mut idle = ManagedActor::<Idle, ()>::new(Some(&runtime), Some(&config));
+        let mut idle = ManagedActor::<Idle, ()>::new(&runtime, &config);
         let count = Arc::new(AtomicUsize::new(0));
         let handled = count.clone();
         idle.mutate_on::<u32>(move |_, _| {
@@ -285,7 +285,7 @@ mod tests {
             .unwrap()
             .with_turn_budget(TurnBudget::new(1).unwrap());
         let runtime = ActorRuntime::default();
-        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), Some(&config));
+        let mut idle = ManagedActor::<Idle, usize>::new(&runtime, &config);
         let reads_done = Arc::new(AtomicUsize::new(0));
         let finished = reads_done.clone();
         idle.act_on::<u8>(move |_, _| {
@@ -314,8 +314,11 @@ mod tests {
     async fn a_supervisor_that_gave_up_says_so_unless_the_whole_runtime_ends() {
         let runtime = ActorRuntime::default();
         let started = |gave_up: bool| {
-            let mut actor: ManagedActor<Started, ()> =
-                ManagedActor::<Idle, ()>::new(Some(&runtime), None).into();
+            let mut actor: ManagedActor<Started, ()> = ManagedActor::<Idle, ()>::new(
+                &runtime,
+                &ActorConfig::new(acton_ern::Ern::default(), None),
+            )
+            .into();
             if gave_up {
                 actor.supervision_mut().give_up();
             }

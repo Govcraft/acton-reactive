@@ -88,7 +88,7 @@ async fn a_child_supervised_through_a_handle_clone_is_stopped_with_its_parent() 
 
     let stopped = Arc::new(AtomicBool::new(false));
     let child = spawn_child(&mut runtime, &stopped);
-    let child_handle = external.supervise(child).await?;
+    let child_handle = external.start_child(child).await?;
 
     // Let the registration message reach the parent's task.
     runtime::time::sleep(Duration::from_millis(50)).await;
@@ -120,7 +120,7 @@ async fn supervising_through_one_clone_is_visible_to_another() -> anyhow::Result
 
     let stopped = Arc::new(AtomicBool::new(false));
     let child = spawn_child(&mut runtime, &stopped);
-    let through_clone = other_clone.supervise(child).await?;
+    let through_clone = other_clone.start_child(child).await?;
 
     assert_eq!(other_clone.children().len(), 1);
     assert_eq!(
@@ -137,7 +137,7 @@ async fn supervising_through_one_clone_is_visible_to_another() -> anyhow::Result
     // and one taken after, both read the same map.
     let stopped_second = Arc::new(AtomicBool::new(false));
     let second = spawn_child(&mut runtime, &stopped_second);
-    let through_original = parent.supervise(second).await?;
+    let through_original = parent.start_child(second).await?;
 
     assert_eq!(other_clone.children().len(), 2);
     assert!(
@@ -169,7 +169,7 @@ async fn handle_clone_cost_with_fifty_children() -> anyhow::Result<()> {
     let stopped = Arc::new(AtomicBool::new(false));
     for _ in 0..50 {
         parent
-            .supervise(spawn_child(&mut runtime, &stopped))
+            .start_child(spawn_child(&mut runtime, &stopped))
             .await?;
     }
     assert_eq!(parent.children().len(), 50);
@@ -219,7 +219,7 @@ async fn a_child_adopted_in_a_handler_is_stopped_with_its_parent() -> anyhow::Re
         Reply::pending(async move {
             let taken = pending.lock().expect("child lock poisoned").take();
             if let Some(child) = taken {
-                let _ = handle.supervise(child).await;
+                let _ = handle.start_child(child).await;
             }
         })
     });
@@ -263,7 +263,7 @@ async fn a_child_supervised_in_a_handler_is_stopped_with_its_parent() -> anyhow:
         }
     };
 
-    let mut parent_builder = runtime.new_actor::<Parent>();
+    let mut parent_builder = runtime.new_supervisor::<Parent>(SupervisionStrategy::OneForOne);
     parent_builder.mutate_on::<AdoptChild>(move |actor, _envelope| {
         let config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
             .expect("a name plus a live parent is a valid child configuration");
@@ -298,7 +298,7 @@ async fn supervising_still_populates_the_calling_handles_children_map() -> anyho
     let stopped = Arc::new(AtomicBool::new(false));
 
     let child = spawn_child(&mut runtime, &stopped);
-    let child_handle = parent.supervise(child).await?;
+    let child_handle = parent.start_child(child).await?;
 
     assert_eq!(parent.children().len(), 1);
     assert!(parent.find_child(&child_handle.id()).is_some());
@@ -334,7 +334,7 @@ async fn a_child_present_in_both_views_is_stopped_exactly_once() -> anyhow::Resu
     // Supervised through the actor's own handle, without cloning it, so the map
     // that moves into the actor's task is the one that gets the entry. The
     // registration message is queued too, so both views name this child.
-    parent_builder.handle().supervise(child).await?;
+    parent_builder.handle().start_child(child).await?;
     assert_eq!(parent_builder.handle().children().len(), 1);
 
     let parent = parent_builder.start().await;

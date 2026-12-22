@@ -261,8 +261,8 @@ pub fn plan_restart(
 ///    inspecting slot state behind this function's back.
 /// 2. A child with no blueprint is forgotten, before the limiter is touched.
 ///    This is what keeps existing programs behaving exactly as they did:
-///    children registered through the legacy `supervise()` path have no
-///    blueprint, so nothing about them changes.
+///    children started through `start_child` have no blueprint, so nothing about
+///    them changes.
 /// 3. Only then is the strategy consulted, and only then is a restart charged
 ///    against the limiter.
 ///
@@ -271,7 +271,7 @@ pub fn plan_restart(
 pub fn evaluate(
     notification: &ChildTerminated,
     slot: &SlotSnapshot,
-    strategy: SupervisionStrategy,
+    strategy: Option<SupervisionStrategy>,
     limiter: &mut RestartLimiter,
     slots: &[SlotView],
     now: Instant,
@@ -291,9 +291,11 @@ pub fn evaluate(
     // 2. No blueprint means the supervisor cannot bring this child back. Return
     //    before consulting the limiter so legacy children never consume an
     //    allowance they can never use.
-    if !slot.restartable {
+    //    An actor without a strategy is not a supervisor, and has no way to be
+    //    given a blueprint.
+    let (true, Some(strategy)) = (slot.restartable, strategy) else {
         return SupervisionOutcome::Forget;
-    }
+    };
 
     // 3. Reuse the existing policy table rather than reimplementing it. This is
     //    where ParentShutdown and the Temporary policy drop out for free.
@@ -644,7 +646,7 @@ mod tests {
         let outcome = evaluate(
             &notification(RestartPolicy::Permanent, TerminationReason::Normal),
             &slot,
-            SupervisionStrategy::OneForAll,
+            Some(SupervisionStrategy::OneForAll),
             &mut limiter,
             &four_healthy_slots(),
             Instant::now(),
@@ -739,7 +741,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &slot,
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &four_healthy_slots(),
             Instant::now(),
@@ -762,7 +764,7 @@ mod tests {
             let outcome = evaluate(
                 &notification(RestartPolicy::Temporary, reason.clone()),
                 &snapshot(0),
-                SupervisionStrategy::OneForOne,
+                Some(SupervisionStrategy::OneForOne),
                 &mut limiter,
                 &four_healthy_slots(),
                 Instant::now(),
@@ -778,7 +780,7 @@ mod tests {
         let after_normal = evaluate(
             &notification(RestartPolicy::Transient, TerminationReason::Normal),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut normal,
             &four_healthy_slots(),
             Instant::now(),
@@ -792,7 +794,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut panicked,
             &four_healthy_slots(),
             Instant::now(),
@@ -807,7 +809,7 @@ mod tests {
         let outcome = evaluate(
             &notification(RestartPolicy::Permanent, TerminationReason::ParentShutdown),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &four_healthy_slots(),
             Instant::now(),
@@ -830,7 +832,7 @@ mod tests {
                     TerminationReason::Panic("x".into()),
                 ),
                 &snapshot(0),
-                SupervisionStrategy::OneForOne,
+                Some(SupervisionStrategy::OneForOne),
                 &mut limiter,
                 &slots,
                 now,
@@ -866,7 +868,7 @@ mod tests {
                     TerminationReason::Panic("x".into()),
                 ),
                 &snapshot(0),
-                SupervisionStrategy::OneForOne,
+                Some(SupervisionStrategy::OneForOne),
                 &mut limiter,
                 &slots,
                 start,
@@ -885,7 +887,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &recovered,
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &slots,
             start + window + Duration::from_secs(1),
@@ -931,7 +933,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &slots,
             start,
@@ -947,7 +949,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &up_for_a_minute,
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &slots,
             start + Duration::from_secs(WINDOW_SECS + 1),
@@ -975,7 +977,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &slots,
             start,
@@ -991,7 +993,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &recently_restarted,
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &slots,
             start + Duration::from_secs(5),
@@ -1018,7 +1020,7 @@ mod tests {
                     TerminationReason::Panic("x".into()),
                 ),
                 &snapshot(0),
-                SupervisionStrategy::OneForOne,
+                Some(SupervisionStrategy::OneForOne),
                 &mut limiter,
                 &slots,
                 now,
@@ -1035,7 +1037,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &slots,
             now,
@@ -1064,7 +1066,7 @@ mod tests {
                     TerminationReason::Panic("x".into()),
                 ),
                 &snapshot(0),
-                SupervisionStrategy::OneForOne,
+                Some(SupervisionStrategy::OneForOne),
                 &mut limiter,
                 &slots,
                 now,
@@ -1092,7 +1094,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &snapshot(0),
-            SupervisionStrategy::OneForOne,
+            Some(SupervisionStrategy::OneForOne),
             &mut limiter,
             &[],
             Instant::now(),
@@ -1111,7 +1113,7 @@ mod tests {
                 TerminationReason::Panic("x".into()),
             ),
             &snapshot(1),
-            SupervisionStrategy::RestForOne,
+            Some(SupervisionStrategy::RestForOne),
             &mut limiter,
             &four_healthy_slots(),
             Instant::now(),

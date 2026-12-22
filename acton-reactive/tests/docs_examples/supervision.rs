@@ -63,7 +63,7 @@ async fn test_creating_child_actors() -> anyhow::Result<()> {
         });
 
     // Parent supervises the child
-    let child_handle = parent_handle.supervise(child).await?;
+    let child_handle = parent_handle.start_child(child).await?;
 
     // Verify parent has child
     assert_eq!(parent_handle.children().len(), 1);
@@ -99,7 +99,7 @@ async fn test_ern_hierarchy() -> anyhow::Result<()> {
     let child = runtime.new_actor_with_config::<WorkerState>(child_config);
 
     let service_handle = service.start().await;
-    let child_handle = service_handle.supervise(child).await?;
+    let child_handle = service_handle.start_child(child).await?;
 
     // Verify names - `Ern` transforms the name (removes hyphens, adds unique suffix)
     // so we check that the name starts with the expected prefix
@@ -139,7 +139,7 @@ async fn test_cascading_shutdown() -> anyhow::Result<()> {
     });
 
     // Parent supervises child
-    let _child_handle = parent_handle.supervise(child).await?;
+    let _child_handle = parent_handle.start_child(child).await?;
 
     // Verify hierarchy
     assert_eq!(parent_handle.children().len(), 1);
@@ -193,7 +193,7 @@ async fn test_worker_pool_pattern() -> anyhow::Result<()> {
                 Reply::ready()
             });
 
-        let handle = supervisor_handle.supervise(worker).await?;
+        let handle = supervisor_handle.start_child(worker).await?;
         worker_handles.push(handle);
     }
 
@@ -261,7 +261,7 @@ async fn test_child_lifecycle_hooks() -> anyhow::Result<()> {
             Reply::ready()
         });
 
-    let child_handle = parent_handle.supervise(child).await?;
+    let child_handle = parent_handle.start_child(child).await?;
 
     // This hook returns `Reply::ready()`, so it finishes before the child takes its
     // first message and a reply here proves it has already run. A hook that returned
@@ -299,7 +299,7 @@ async fn test_find_child() -> anyhow::Result<()> {
     let child = runtime.new_actor_with_config::<Child>(config);
     let child_id = child.id().clone();
 
-    let _child_handle = parent_handle.supervise(child).await?;
+    let _child_handle = parent_handle.start_child(child).await?;
 
     // Find child by ID
     let found = parent_handle.find_child(&child_id);
