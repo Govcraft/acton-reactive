@@ -82,14 +82,15 @@ pub struct RegisterSupervisedChild {
     /// blueprint-less child before the limiter is ever consulted.
     pub limiter: Option<Arc<RestartLimiterConfig>>,
 
-    /// The publishing end of the child's status channel.
+    /// The publishing end of the status channel, only for callers that
+    /// receive a `SupervisedChild`.
     ///
     /// Bare rather than wrapped in an [`Arc`], because [`watch::Sender`]'s
     /// `Clone` shares the real channel. The count of live senders is meaningful:
     /// once every sender is dropped, watchers learn the supervisor is gone. A
     /// lingering clone of this message would keep that channel artificially
     /// open, so the supervisor must not retain registration envelopes.
-    pub status: watch::Sender<SupervisionStatus>,
+    pub status: Option<watch::Sender<SupervisionStatus>>,
 
     /// Where to report whether the registration succeeded.
     ///

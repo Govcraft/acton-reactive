@@ -1823,7 +1823,7 @@ mod tests {
                 spawner: None,
                 restart_policy: RestartPolicy::Permanent,
                 limiter: None,
-                status,
+                status: Some(status),
             })
             .expect("the first registration of a name succeeds");
 

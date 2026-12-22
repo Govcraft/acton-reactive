@@ -32,9 +32,8 @@ use crate::runtime::{
 use tracing::{error, instrument, trace, warn, Instrument};
 
 use crate::actor::{
-    status_channel, ActorConfig, ActorRole, ChildSpawner, Idle, ManagedActor, RestartGeneration,
-    SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus, SupervisorHandle,
-    TypedSpawner,
+    status_channel, ActorConfig, ActorRole, ChildSpawner, Idle, ManagedActor, SupervisedChild,
+    SupervisionError, SupervisorHandle, TypedSpawner,
 };
 use crate::common::clock::{Clock, SystemClock};
 use crate::common::scheduled_send::{
@@ -470,22 +469,9 @@ impl ActorHandle {
         // actor's task can already see the child; the registry is what carries
         // the restart policy, reports termination, and survives this handle
         // being dropped.
-        //
-        // The receiving end is dropped: `start_child` returns a bare handle, so
-        // there is no caller to hand it to. Publishing into a channel with no
-        // watchers is harmless, and the alternative would change this method's
-        // long-standing signature.
-        let (status, _unwatched) = watch::channel(SupervisionStatus::new(
-            child_id.clone(),
-            Some(handle.clone()),
-            RestartGeneration::FIRST,
-            SupervisionState::Starting,
-            0,
-        ));
-
         self.send(RegisterSupervisedChild {
             child: child_id,
-            handle: handle.clone(),
+            handle,
             // No blueprint: a child adopted this way cannot be recreated, so it
             // is reported when it terminates but never restarted.
             spawner: None,
@@ -493,7 +479,8 @@ impl ActorHandle {
             // Moot rather than omitted: without a blueprint the decision layer
             // forgets this child before the limiter is ever consulted.
             limiter: None,
-            status,
+            // A bare handle has no receiver for status changes.
+            status: None,
             // Nothing to report back. Every child registered here carries a
             // freshly minted identifier, so registration cannot collide.
             outcome: None,
@@ -632,7 +619,7 @@ impl SupervisorHandle {
             spawner: Some(spawner),
             restart_policy,
             limiter,
-            status,
+            status: Some(status),
             outcome: Some(Arc::clone(&outcome)),
         })
         .await;

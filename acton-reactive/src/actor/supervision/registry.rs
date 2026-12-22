@@ -392,11 +392,11 @@ pub struct NewSlot {
     /// `None` stands for the framework's defaults.
     pub limiter: Option<Arc<RestartLimiterConfig>>,
 
-    /// The publishing end of this child's status channel.
+    /// The publishing end, when a caller has a reference that tracks restarts.
     ///
     /// The caller keeps the receiving end. The supervising actor's task is the
     /// only writer.
-    pub status: watch::Sender<SupervisionStatus>,
+    pub status: Option<watch::Sender<SupervisionStatus>>,
 }
 
 /// Everything needed to record a child the supervisor has not created yet.
@@ -792,7 +792,7 @@ impl SupervisionRegistry {
             allowance: new.limiter,
             generation: RestartGeneration::FIRST,
             state: SlotState::Running,
-            status: Some(new.status.into_observed()),
+            status: new.status.map(watch::Sender::into_observed),
             troubles: None,
         };
 
@@ -1479,7 +1479,7 @@ mod tests {
                 spawner,
                 restart_policy: RestartPolicy::Permanent,
                 limiter: None,
-                status,
+                status: Some(status),
             },
             receiver,
         )
@@ -1515,6 +1515,21 @@ mod tests {
         }
 
         (registry, erns, watchers)
+    }
+
+    #[test]
+    fn adopting_a_child_needs_no_status_channel() {
+        let mut registry = SupervisionRegistry::default();
+        let id = ern("child");
+        let (mut child, receiver) = new_slot(&id, false);
+        child.status = None;
+        drop(receiver);
+
+        registry.register(child).expect("adopt");
+        let slot = registry.slot_of_mut(&id).expect("supervised");
+        assert!(slot.handle.is_some());
+        assert!(slot.status.is_none());
+        assert!(!slot.publish());
     }
 
     #[test]
