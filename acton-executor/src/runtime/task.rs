@@ -1,5 +1,6 @@
 //! Independently scheduled work and its result.
 
+use core::cell::Cell;
 use core::future::{poll_fn, Future};
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
@@ -63,12 +64,32 @@ impl<T> Completion<T> {
     }
 }
 
+// Only this thread can observe this marker. The task holds its Completion
+// through the poll, so its address uniquely identifies the active job.
+// A cross-thread wake still goes through the pool.
+thread_local! {
+    static POLLING: Cell<(*const (), bool)> = const { Cell::new((core::ptr::null(), false)) };
+}
+
+struct PollScope((*const (), bool));
+
+impl Drop for PollScope {
+    fn drop(&mut self) {
+        POLLING.set(self.0);
+    }
+}
+
 impl<T: Send> Wake for Completion<T> {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
+        let id = Arc::as_ptr(self).cast();
+        if POLLING.get().0 == id {
+            POLLING.set((id, true));
+            return;
+        }
         self.ticket.notify(false);
     }
 }
@@ -141,7 +162,7 @@ impl<T> Future for JoinHandle<T> {
 }
 
 trait Runnable: Send {
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>, notified: &mut bool) -> Poll<()>;
     fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker>;
 }
 
@@ -161,10 +182,20 @@ where
     F: Future + Send,
     F::Output: Send,
 {
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>, notified: &mut bool) -> Poll<()> {
         let this = self.project();
-        *this.output = Some(core::task::ready!(this.future.poll(cx)));
-        Poll::Ready(())
+        let id = Arc::as_ptr(this.reply.as_ref().expect("a running task has join state")).cast();
+        let _scope = PollScope(POLLING.replace((id, false)));
+        match this.future.poll(cx) {
+            Poll::Pending => {
+                *notified = POLLING.get().1;
+                Poll::Pending
+            }
+            Poll::Ready(value) => {
+                *this.output = Some(value);
+                Poll::Ready(())
+            }
+        }
     }
 
     fn finish(mut self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker> {
@@ -193,10 +224,10 @@ pub(super) struct Job {
 }
 
 impl Job {
-    pub(super) fn poll(&mut self) -> Poll<()> {
+    pub(super) fn poll(&mut self, notified: &mut bool) -> Poll<()> {
         self.future
             .as_mut()
-            .poll(&mut Context::from_waker(&self.waker))
+            .poll(&mut Context::from_waker(&self.waker), notified)
     }
 
     pub(super) fn finish(self, result: Result<(), JoinError>) {

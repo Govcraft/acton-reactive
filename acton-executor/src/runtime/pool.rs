@@ -235,15 +235,19 @@ impl Pool {
     // A worker exclusively owns the job until it is released or requeued.
     // No user polling, waking or destruction is done under the queue lock.
     fn run(&self, mut turn: Turn) {
+        let mut notified = false;
         let result = if turn.cancelled {
             Err(JoinError::Cancelled)
         } else {
-            catch_unwind(AssertUnwindSafe(|| turn.job.poll())).map_err(|_| JoinError::Panicked)
+            catch_unwind(AssertUnwindSafe(|| turn.job.poll(&mut notified)))
+                .map_err(|_| JoinError::Panicked)
         };
         let mut queue = self.lock();
         if result == Ok(Poll::Pending) {
             if let Some(entry) = queue.lookup(turn.key) {
                 entry.job = Some(turn.job);
+                // Merge self-wakes with notifications from other threads.
+                entry.ready |= notified;
                 if entry.ready {
                     queue.ready.push_back(turn.key);
                     // This worker is returning to the queue. There is no

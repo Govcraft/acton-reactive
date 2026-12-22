@@ -282,6 +282,46 @@ fn ready_tasks_take_turns_and_duplicate_wakes_coalesce() {
 }
 
 #[test]
+fn waking_a_matching_task_in_another_pool_is_not_a_self_wake() {
+    let first = local();
+    let second = local();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut sent = false;
+    let target = first.spawn(poll_fn(move |cx| {
+        if sent {
+            return Poll::Ready(42);
+        }
+        tx.send(cx.waker().clone()).unwrap();
+        sent = true;
+        Poll::Pending
+    }));
+    first.turn();
+    let other = rx.try_recv().unwrap();
+    let source = second.spawn(async move { other.wake() });
+    second.block_on(source).unwrap();
+    first.turn();
+    assert!(target.is_finished());
+    assert_eq!(first.block_on(target), Ok(42));
+}
+
+#[test]
+fn self_wakes_do_not_override_an_abort_during_the_poll() {
+    let rt = local();
+    let (tx, rx) = std::sync::mpsc::channel::<Arc<task::JoinHandle<()>>>();
+    let job = Arc::new(rt.spawn(poll_fn(move |cx| {
+        cx.waker().wake_by_ref();
+        rx.try_recv().unwrap().abort();
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })));
+    tx.send(job.clone()).unwrap();
+    rt.turn();
+    let job = Arc::try_unwrap(job).unwrap();
+    assert!(job.is_finished());
+    assert_eq!(rt.block_on(job), Err(JoinError::Cancelled));
+}
+
+#[test]
 fn a_group_counts_its_task_through_destruction_even_before_the_first_poll() {
     struct CheckCount(TaskTracker);
     impl Drop for CheckCount {
