@@ -118,6 +118,34 @@ void main() {
   light = vec4(c, 1);
 }`];
 
+// Out of focus a segment is a soft round spot. Many in a row make a smooth
+// band without corners or ends.
+const SPOT = [`${COMMON}${VIEW}
+layout(location = 0) in vec2 corner;
+layout(location = 1) in vec4 of; // place, length, number
+layout(location = 2) in vec3 look; // radius, depth, dye
+uniform sampler2D states;
+uniform vec3 dyes[5];
+out vec2 inside;
+flat out vec3 shine;
+void main() {
+  int i = int(of.w);
+  vec4 state = texelFetch(states, ivec2(i % ${ACROSS}, i / ${ACROSS}), 0);
+  float wide = sqrt(look.x * look.x * 0.42 + pow(soften(look.y), 2.0));
+  float grown = clamp(state.x, 0.0, 1.0);
+  float left = state.y > 0.0 ? 1.0 - smoothstep(0.0, 0.8, state.y) : 0.0;
+  float much = smoothstep(0.0, 0.35, grown) * (0.62 + 0.5 * state.w) + 0.02 + grown * (1.0 - grown) * 3.0 + state.z * 2.0 + left * 0.6;
+  shine = dyes[int(look.z)] * much * 0.8 * look.x / wide * of.z / (2.5066 * wide);
+  inside = corner * 3.0;
+  gl_Position = seen(of.xy + inside * wide, look.y);
+}`, `${COMMON}
+in vec2 inside;
+flat in vec3 shine;
+out vec4 light;
+void main() { light = vec4(shine * exp(-0.5 * dot(inside, inside)), 1); }`];
+/** From this depth on it is used. */
+const BEHIND = 0.5;
+
 const BODY = [`${COMMON}${VIEW}
 layout(location = 0) in vec2 corner;
 layout(location = 1) in vec4 body; // place, radius, depth
@@ -201,7 +229,7 @@ void main() {
 const SHOW = `${COMMON}
 in vec2 at; uniform sampler2D from; uniform sampler2D haze; uniform float time; out vec4 colour;
 void main() {
-  vec3 c = texture(from, at).rgb + texture(haze, at).rgb * 0.62;
+  vec3 c = texture(from, at).rgb + texture(haze, at).rgb * 0.5;
   // The brightest light runs over into the other colours.
   float most = max(c.r, max(c.g, c.b));
   c += vec3(1) * max(0.0, most - 1.0) * 0.35;
@@ -241,6 +269,7 @@ const ribbons = ({ cells, bodies }) => {
   cells.forEach(({ before, stretch }, n) => {
     if (before >= 0 && cells[before].stretch === stretch) follows.set(before, n);
   });
+  const until = cells.map((_, n) => (cells[n + 1]?.before === n ? n + 1 : n));
   const way = (n) => {
     const { x, y, x0, y0 } = cells[n];
     return [x - x0, y - y0];
@@ -250,12 +279,15 @@ const ribbons = ({ cells, bodies }) => {
     return [x / long, y / long];
   };
   cells.forEach((cell, n) => {
+    if (cell.depth > BEHIND) return;
     const own = way(n);
     const last = cell.before >= 0 ? way(cell.before) : own;
     const next = follows.has(n) ? way(follows.get(n)) : own;
     // Hermite, with the ways of its neighbours at its ends.
     const [a, b] = [[(own[0] + last[0]) / 2, (own[1] + last[1]) / 2], [(own[0] + next[0]) / 2, (own[1] + next[1]) / 2]];
     const r0 = cell.before >= 0 ? cells[cell.before].radius : cell.radius * 1.5;
+    // A tip tapers off.
+    const r1 = until[n] === n ? cell.radius * 0.25 : cell.radius;
     const long = Math.hypot(...own);
     const first = points.length / 12;
     for (let k = 0; k <= FINE; k += 1) {
@@ -263,7 +295,7 @@ const ribbons = ({ cells, bodies }) => {
       const [t2, t3] = [t * t, t * t * t];
       const at = [0, 1].map((i) => (2 * t3 - 3 * t2 + 1) * [cell.x0, cell.y0][i] + (t3 - 2 * t2 + t) * a[i] + (3 * t2 - 2 * t3) * [cell.x, cell.y][i] + (t3 - t2) * b[i]);
       const along = unit([0, 1].map((i) => (6 * t2 - 6 * t) * [cell.x0, cell.y0][i] + (3 * t2 - 4 * t + 1) * a[i] + (6 * t - 6 * t2) * [cell.x, cell.y][i] + (3 * t2 - 2 * t) * b[i]));
-      for (const side of [-1, 1]) points.push(...at, -along[1], along[0], n, cell.before, t, side, cell.walked - long * (1 - t), r0 + (cell.radius - r0) * t, cell.depth, bodies[cell.body].hue);
+      for (const side of [-1, 1]) points.push(...at, -along[1], along[0], n, cell.before, t, side, cell.walked - long * (1 - t), r0 + (r1 - r0) * t, cell.depth, bodies[cell.body].hue);
       if (k < FINE) {
         const p = first + k * 2;
         order.push(p, p + 1, p + 2, p + 2, p + 1, p + 3);
@@ -283,7 +315,7 @@ export const scope = (canvas, tissue) => {
   const bright = gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float");
   gl.getExtension("OES_texture_float_linear");
   if ("drawingBufferColorSpace" in gl && matchMedia("(color-gamut: p3)").matches) gl.drawingBufferColorSpace = "display-p3";
-  const [fibre, body, flash] = [FIBRE, BODY, FLASH].map((it) => program(gl, it));
+  const [fibre, spot, body, flash] = [FIBRE, SPOT, BODY, FLASH].map((it) => program(gl, it));
   const [shrink, widen, show] = [SHRINK, WIDEN, SHOW].map((it) => program(gl, [SHEET, it]));
 
   const attribute = (nth, size, each, from, once) => {
@@ -305,6 +337,16 @@ export const scope = (canvas, tissue) => {
   fill(gl.ELEMENT_ARRAY_BUFFER, order);
 
   const square = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+  const behind = tissue.cells.flatMap(({ x, y, x0, y0, radius, depth, body: of }, n) =>
+    depth > BEHIND ? [(x + x0) / 2, (y + y0) / 2, Math.hypot(x - x0, y - y0), n, radius, depth, tissue.bodies[of].hue] : []);
+  const spots = gl.createVertexArray();
+  gl.bindVertexArray(spots);
+  fill(gl.ARRAY_BUFFER, square);
+  attribute(0, 2, 2, 0);
+  fill(gl.ARRAY_BUFFER, new Float32Array(behind));
+  attribute(1, 4, 7, 0, true);
+  attribute(2, 3, 7, 4, true);
+
   const bodies = gl.createVertexArray();
   gl.bindVertexArray(bodies);
   fill(gl.ARRAY_BUFFER, square);
@@ -392,6 +434,10 @@ export const scope = (canvas, tissue) => {
     gl.uniform1i(fibre.at("states"), 0);
     gl.bindVertexArray(fibres);
     gl.drawElements(gl.TRIANGLES, order.length, gl.UNSIGNED_INT, 0);
+    using(spot);
+    gl.uniform1i(spot.at("states"), 0);
+    gl.bindVertexArray(spots);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, behind.length / 7);
     using(body);
     gl.bindVertexArray(bodies);
     gl.bindBuffer(gl.ARRAY_BUFFER, lookBuffer);
@@ -416,7 +462,7 @@ export const scope = (canvas, tissue) => {
     for (let n = sheets.length - 1; n > 1; n -= 1) {
       onto(sheets[n - 1]);
       cover(widen, sheets[n], [0.5 / sheets[n].wide, 0.5 / sheets[n].high]);
-      gl.uniform1f(widen.at("much"), 0.72);
+      gl.uniform1f(widen.at("much"), 0.58);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     gl.disable(gl.BLEND);

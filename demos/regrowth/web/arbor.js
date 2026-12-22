@@ -110,15 +110,15 @@ export const arbor = (wide, high, free) => {
   const at = (u, v) => (tall ? [wide * (0.2 + 0.6 * v), high * (0.1 + u * 0.8)] : [wide * u, high * v]);
   const place = ([x, y], turn, depth, hue, radius) => ({ x, y, turn: tall ? PI / 2 - turn : turn, depth, hue, radius });
   const layers = [
-    { apart: 62, bodies: [place(at(0.3, 0.2), 0.5, 1, 3, 15), place(at(0.12, 0.5), -0.2, 0.86, 4, 14)] },
+    { apart: 62, bodies: [place(at(0.3, 0.2), 0.5, 1, 3, 15), place(at(0.08, 0.34), 0.3, 0.86, 4, 14)] },
     {
       apart: 43,
       bodies: [
         place(at(0.27, 0.33), -0.35, 0.05, 0, 17),
-        place(at(0.255, 0.44), 0.05, -0.08, 1, 18),
+        place(at(0.33, 0.46), 0.05, -0.08, 1, 18),
         place(at(0.275, 0.54), 0.45, 0.12, 2, 17),
-        place(at(0.15, 0.37), 3.3, -0.05, 2, 15),
-        place(at(0.165, 0.55), 1.9, 0.02, 1, 15),
+        place(at(0.17, 0.24), 3.7, -0.05, 2, 15),
+        place(at(0.14, 0.44), 2.9, 0.02, 1, 15),
       ],
     },
   ];

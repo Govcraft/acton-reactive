@@ -23,9 +23,9 @@ const start = async () => {
   const [across, down] = [innerWidth, innerHeight];
   const unit = Math.max(FINEST, Math.sqrt((across * down) / AREA));
   const [wide, high] = [across / unit, down / unit];
-  // No fibre grows where there is something to read.
+  // No fibre grows where there is something to read, or around it.
   const texts = [...document.querySelectorAll(".quiet")].map((it) => it.getBoundingClientRect());
-  const free = (x, y) => !texts.some((it) => x * unit > it.left - 26 && x * unit < it.right + 26 && y * unit > it.top - 22 && y * unit < it.bottom + 22);
+  const free = (x, y) => !texts.some((it) => x * unit < it.right + 30 && y * unit > it.top - 30);
   const tissue = arbor(wide, high, free);
   const { cells, bodies, fibres } = tissue;
   const total = cells.length;
