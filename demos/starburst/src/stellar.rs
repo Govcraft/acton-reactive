@@ -20,13 +20,21 @@ pub const SWELLING: f64 = 6.0;
 /// How many times as wide as before a red giant is at its end.
 const GIRTH: f64 = 40.0;
 
-/// A red giant that is hydrogen again to this share burns on as an
-/// ordinary star. A newborn is three quarters hydrogen.
-const REVIVED: f64 = 0.25;
+/// The share of its hydrogen that a star can burn: what is in its core. The
+/// rest lies in the layers around that, where it is never hot enough.
+const CORE: f64 = 0.4;
 
-/// The mass from which a red giant collapses and goes supernova in the
-/// end. A lighter one just goes dark.
-pub const MASSIVE: f64 = 1.0;
+/// A red giant whose fuel comes to this share of its mass again burns on as
+/// an ordinary star. In a newborn it is three times that.
+const REVIVED: f64 = 0.1;
+
+/// The mass from which a star that has burned its fuel ends in a
+/// supernova. A lighter one settles as a white dwarf.
+pub const MASSIVE: f64 = 1.5;
+
+/// The mass at which a white dwarf can no longer carry itself. One that
+/// gathers so much explodes after all.
+const BRIM: f64 = 1.0;
 
 /// The mass from which what a supernova leaves is a singularity. Below
 /// it, it is a neutron star.
@@ -44,14 +52,10 @@ pub const HAWKING: f64 = 0.04;
 pub const NURSERY: f64 = 1.2;
 
 /// The hydrogen a star of mass one burns into helium on each beat.
-pub const THIRST: f64 = 0.011;
+pub const THIRST: f64 = 0.0044;
 
 /// The heat no star reaches by burning alone, however heavy it is.
 const HOTTEST: f64 = 0.9;
-
-/// The share of a dying star's light elements its supernova forges into
-/// heavier ones.
-pub const FORGED: f64 = 0.12;
 
 /// The share of a dying star's matter that its supernova throws at the
 /// neighbours. The rest falls back into the cluster's cloud.
@@ -256,10 +260,28 @@ pub fn ending(mass: f64, swell: f64) -> Option<Kind> {
     }
 }
 
-/// Whether a red giant has taken in so much hydrogen that it burns on as
-/// an ordinary star.
-pub fn revived(mass: f64, hydrogen: f64) -> bool {
-    hydrogen >= REVIVED * mass
+/// The hydrogen a star can still burn, when it has this much and has made
+/// this much of it into ash since it formed.
+pub fn fuel(hydrogen: f64, ash: f64) -> f64 {
+    CORE.mul_add(hydrogen + ash, -ash).max(0.0)
+}
+
+/// Whether a red giant has taken in so much fuel that it burns on as an
+/// ordinary star.
+pub fn revived(mass: f64, fuel: f64) -> bool {
+    fuel >= REVIVED * mass
+}
+
+/// The share of a body of this kind and mass that its supernova makes into
+/// heavier elements.
+///
+/// The heavier a star, the more of it has been hot enough. A white dwarf
+/// burns nearly all of itself at once.
+pub fn forged(kind: Kind, mass: f64) -> f64 {
+    match kind {
+        Kind::Dwarf => 0.9,
+        _ => 0.06f64.mul_add(mass - MASSIVE, 0.06).clamp(0.06, 0.3),
+    }
 }
 
 /// How many times as wide as before a red giant is that has gone this
@@ -297,7 +319,7 @@ pub fn spilt(into: Kind, taken: Kind) -> f64 {
 /// changes: a white dwarf explodes, a neutron star collapses further.
 pub fn overgrown(kind: Kind, mass: f64) -> bool {
     match kind {
-        Kind::Dwarf => mass >= MASSIVE,
+        Kind::Dwarf => mass >= BRIM,
         Kind::Neutron => mass >= HEAVIEST,
         Kind::Star | Kind::Giant | Kind::Hole => false,
     }
@@ -431,9 +453,9 @@ pub fn level(share: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ending, faded, girth, level, overgrown, overloaded, remnant, rest, revived, spilt, steps,
-        thirst, Dice, Duration, Kind, Laws, Light, GIRTH, HEAVIEST, HEAVY, LIMIT, MASSIVE, RED,
-        SUNNY, THIRST,
+        ending, faded, forged, fuel, girth, level, overgrown, overloaded, remnant, rest, revived,
+        spilt, steps, thirst, Dice, Duration, Kind, Laws, Light, BRIM, GIRTH, HEAVIEST, HEAVY,
+        LIMIT, MASSIVE, RED, SUNNY, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -468,7 +490,7 @@ mod tests {
     #[test]
     fn a_star_out_of_hydrogen_ends_by_its_mass() {
         // A light one settles as a white dwarf.
-        assert_eq!(ending(0.99, 1.0), Some(Kind::Dwarf));
+        assert_eq!(ending(1.49, 1.0), Some(Kind::Dwarf));
         assert_eq!(ending(0.2, 1.0), Some(Kind::Dwarf));
         // A massive one explodes. What is left of a heavy one is a neutron
         // star, and of the heaviest a singularity.
@@ -487,11 +509,15 @@ mod tests {
         assert_eq!(remnant(Kind::Star, HEAVY), Some((Kind::Neutron, 0.45)));
         assert_eq!(remnant(Kind::Star, HEAVIEST), Some((Kind::Hole, 0.6)));
         assert_eq!(remnant(Kind::Giant, HEAVY), remnant(Kind::Star, HEAVY));
+        // A heavy star forges more of itself than a light one.
+        assert!(close(forged(Kind::Giant, MASSIVE), 0.06) && close(forged(Kind::Star, 3.0), 0.15));
+        assert!(close(forged(Kind::Giant, 50.0), 0.3) && close(forged(Kind::Star, 0.2), 0.06));
+        assert!(forged(Kind::Dwarf, 1.0) > 0.8);
         // A white dwarf that explodes is gone, however heavy.
         assert_eq!(remnant(Kind::Dwarf, 1.2), None);
         assert_eq!(remnant(Kind::Neutron, 9.0), None);
         // What does not burn changes once it has gathered too much.
-        assert!(overgrown(Kind::Dwarf, MASSIVE) && !overgrown(Kind::Dwarf, 0.99));
+        assert!(overgrown(Kind::Dwarf, BRIM) && !overgrown(Kind::Dwarf, 0.99));
         assert!(overgrown(Kind::Neutron, HEAVIEST) && !overgrown(Kind::Neutron, 1.5));
         assert!(!overgrown(Kind::Star, 9.0) && !overgrown(Kind::Hole, 9.0));
         assert_eq!(
@@ -563,9 +589,14 @@ mod tests {
     fn a_heavy_star_burns_through_its_hydrogen_first() {
         assert!(close(thirst(1.0), THIRST) && close(thirst(0.0), 0.0) && close(thirst(-1.0), 0.0));
         // A little hydrogen that falls on a red giant changes nothing.
-        assert!(!revived(2.0, 0.49) && revived(2.0, 0.51));
+        assert!(!revived(2.0, 0.19) && revived(2.0, 0.21));
+        // Only the core burns, and what it has burned does not come back.
+        assert!(close(fuel(0.75, 0.0), 0.3) && close(fuel(0.6, 0.15), 0.15));
+        assert!(close(fuel(0.45, 0.3), 0.0) && close(fuel(0.1, 0.5), 0.0));
+        // More hydrogen that falls on it does.
+        assert!(close(fuel(0.95, 0.3), 0.2));
         // The beats a newborn of three quarters hydrogen lasts.
-        let beats = |mass: f64| 0.75 * mass / thirst(mass);
+        let beats = |mass: f64| fuel(0.75 * mass, 0.0) / thirst(mass);
         assert!((25.0..45.0).contains(&beats(1.3)), "{}", beats(1.3));
         assert!((60.0..80.0).contains(&beats(1.0)));
         assert!(beats(0.35) > 800.0);

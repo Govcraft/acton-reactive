@@ -19,10 +19,12 @@ const FLASH_MS = 2600;
 const GAS_MS = 30000;
 const COAST_MS = 3000;
 const FADE_MS = 260;
-// How long until a third is left of the glow of what a singularity has
-// swallowed, and how many stars at a time make it half as bright as it gets.
+// How long until a third is left of the glow of a disc that stars have
+// left, how many in it at a time make it half as bright as it gets, and how
+// far out it reaches, as a share of the square it is drawn on.
 const FEAST_MS = 650;
 const FEAST = 7;
+const DISC = 0.8;
 // Supernovae that can be drawn at once, after the stars. A busy sky has
 // some 700 clouds of gas at a time.
 const NOVAE = 1024;
@@ -57,9 +59,8 @@ void main() {
   gl_PointSize = min(widest, size * ratio);
 }`;
 
-const STAR_FRAGMENT = `
-precision mediump float;
-varying vec4 seen;
+// The colour of a body that glows by its heat, from 1,000 to 50,000 kelvin.
+const TINT = `
 vec3 tint(float t) {
   // The colours of glowing bodies, a little stronger than they are, from
   // 2,000 kelvin over 3,700, 5,700, 8,000 and 11,000 to 25,000.
@@ -69,7 +70,12 @@ vec3 tint(float t) {
   c = mix(c, vec3(0.72, 0.84, 1.0), smoothstep(0.53, 0.62, t));
   return mix(c, vec3(0.42, 0.6, 1.0), smoothstep(0.62, 0.82, t));
 }
-void main() {
+`;
+
+const STAR_FRAGMENT = `
+precision mediump float;
+varying vec4 seen;
+${TINT}void main() {
   float d = length(gl_PointCoord - 0.5) * 2.0;
   float edge = 1.0 - smoothstep(0.82, 1.0, d);
   vec3 colour;
@@ -106,7 +112,7 @@ void main() {
 }`;
 
 // A singularity is a tilted disc of gas around nothing, the brighter the
-// more stars it is swallowing. A graphics card draws points only up to a
+// more stars are in that disc. A graphics card draws points only up to a
 // size, and a singularity grows with its mass without end, so it is a
 // square of its own. A tenth of its side is the width of the dark core.
 const HOLE_VERTEX = `
@@ -183,11 +189,7 @@ float haze(vec2 p) {
 float ridge(vec2 p) {
   return 1.0 - abs(2.0 * haze(p) - 1.0);
 }
-// What an element glows like while it is hot, then warm, then cold.
-vec3 glow(vec3 hot, vec3 warm, vec3 cold, float cool) {
-  return mix(mix(hot, warm, smoothstep(0.04, 0.36, cool)), cold, smoothstep(0.46, 0.95, cool));
-}
-void main() {
+${TINT}void main() {
   float age = gas.y;
   float r = length(place);
   if (r > 1.2) discard;
@@ -206,19 +208,37 @@ void main() {
   float torn = pow(thread, 3.0) * 0.7 + pow(fine, 4.0) * (0.2 + 0.4 * thread) + pow(finest, 4.0) * thread * 0.45 * smoothstep(0.1, 0.45, age);
   float veil = 0.2 * haze(bent * 0.8 + 3.0) * haze(bent * 1.9 + 9.0);
   float dense = body * mix(0.7, torn + veil, smoothstep(0.0, 0.03, age));
-  // It begins in the colour of its star. Then each element glows in its
-  // own, over as much of the gas as there is of it, until that has cooled.
-  // The outermost gas is the first to cool.
-  float cool = clamp(1.2 * pow(age, 0.6) + 0.35 * (r / reach - 0.5) + 0.35 * (warp.x - 0.5), 0.0, 1.0);
-  float where = 0.08 + 0.84 * smoothstep(0.22, 0.78, haze(place * 1.6 + own + 53.0));
-  vec3 star = mix(vec3(1.0, 0.8, 0.58), vec3(0.64, 0.8, 1.0), of.w);
-  vec3 hydrogen = glow(star, mix(vec3(1.0, 0.3, 0.42), vec3(0.9, 0.34, 0.85), of.w), vec3(0.52, 0.08, 0.24), cool);
-  vec3 helium = glow(star, mix(vec3(1.0, 0.66, 0.34), vec3(0.5, 0.48, 1.0), of.w), mix(vec3(0.55, 0.18, 0.3), vec3(0.3, 0.14, 0.6), of.w), cool);
-  vec3 heavy = glow(vec3(0.8, 1.0, 0.96), vec3(0.22, 0.88, 0.68), vec3(0.06, 0.3, 0.62), cool);
-  vec3 dead = glow(vec3(1.0, 0.95, 0.86), mix(vec3(1.0, 0.5, 0.26), vec3(0.7, 0.5, 1.0), smoothstep(0.4, 0.6, where)), vec3(0.34, 0.12, 0.42), cool);
-  vec3 colour = mix(hydrogen, helium, smoothstep(of.x - 0.08, of.x + 0.08, where));
-  colour = mix(colour, heavy, smoothstep(of.x + of.y - 0.08, of.x + of.y + 0.08, where));
-  colour = mix(colour, dead, of.z);
+  // The outer layers of a light star drift off as a round shell.
+  float shed = step(1.5, of.z);
+  float rim = r / reach;
+  dense = mix(dense, body * (0.12 + 0.88 * smoothstep(0.1, 0.62, rim)) * (0.5 + 0.6 * thread), shed);
+  // How hot it is here. All of it cools, the dense threads first, for they
+  // shine their heat away. The rim runs into what lies around and is
+  // heated by that. A shell is lit by the bare core in its middle instead.
+  float heat = 1.2 - 1.3 * age - 0.24 * thread + 0.24 * (rim - 0.5) + 0.55 * (warp.x - 0.5) + 0.12 * of.w;
+  heat = mix(heat, 1.15 - 0.8 * age - 0.75 * rim * rim + 0.25 * (warp.x - 0.5), shed);
+  // Once it is thin, every element shines in lines of its own: helium
+  // blue where it is hottest, oxygen teal, hydrogen red, and sulphur a
+  // deep red that is the last to go out. What is left is rust.
+  float knots = smoothstep(0.3, 0.7, haze(place * 1.6 + own + 53.0));
+  float metals = clamp(1.0 - of.x - of.y, 0.0, 1.0);
+  float white = step(0.5, of.z) * (1.0 - shed);
+  float helium = 0.6 * of.y * smoothstep(0.86, 1.1, heat) * (1.0 - smoothstep(0.2, 0.7, rim));
+  float oxygen = min(1.3, 0.45 + 2.6 * metals) * smoothstep(0.42, 0.7, heat) * (0.35 + 0.9 * knots) * (1.0 - 0.7 * white);
+  float hydrogen = mix(0.35 + 1.3 * of.x, 1.2, white) * smoothstep(0.08, 0.34, heat) * (1.0 - 0.55 * smoothstep(0.6, 0.95, heat)) * (1.2 - 0.6 * knots);
+  float sulphur = 0.75 * (1.0 - smoothstep(0.18, 0.5, heat));
+  vec4 lines = vec4(helium, oxygen, hydrogen, sulphur);
+  lines *= lines;
+  // A white dwarf has no hydrogen. Its iron and silicon glow like gold.
+  vec3 red = mix(vec3(1.0, 0.17, 0.24), vec3(1.0, 0.62, 0.22), white);
+  vec3 last = mix(vec3(0.34, 0.1, 0.05), mix(vec3(0.74, 0.07, 0.07), vec3(0.8, 0.27, 0.07), white), smoothstep(-0.05, 0.25, heat));
+  vec3 thin = (vec3(0.4, 0.52, 1.0) * lines.x + vec3(0.1, 0.84, 0.7) * lines.y + red * lines.z + last * lines.w) / max(0.001, lines.x + lines.y + lines.z + lines.w);
+  // Before that it is so dense that it glows by its heat alone, as a star
+  // does: from blue over white and gold to orange.
+  vec3 fire = tint(mix(0.88, 0.24, smoothstep(0.0, 0.15, age + 0.03 * (rim - 0.5))));
+  float clear = max(shed, smoothstep(0.08, 0.2, age + 0.06 * (rim - 0.5) + 0.12 * (warp.y - 0.5)));
+  // Thin gas shines the less the cooler it is.
+  vec3 colour = mix(fire, thin * mix(0.16, 1.0, smoothstep(0.0, 0.62, heat)), clear);
   // An ease-out: it dims fast at first and then ever more slowly.
   colour *= dense * pow(1.0 - age, 1.8) * gas.w;
   colour = max(vec3(0.0), colour + (texture2D(noise, gl_FragCoord.xy / 256.0).g - 0.5) / 255.0);
@@ -337,15 +357,20 @@ function blank() {
     turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
     fadedAt: new Float64Array(MOST).fill(-1e9),
-    // How many stars it has just taken in, less those long gone.
+    // How many stars are within its disc now, if it is a singularity, and
+    // the same number as its glow follows it.
+    inside: floats(),
     feast: floats(),
     // The star it has become part of.
     into: new Int32Array(MOST).fill(-1),
     told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     drawn: { light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     // Where and when stars exploded, the newest over the oldest.
-    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, hydrogen: 0, helium: 0 })),
+    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, hydrogen: 0, helium: 0 })),
     clusters: [],
+    // How many clouds of gas stars have left, and how many of them in a
+    // supernova.
+    blown: 0,
     novae: 0,
     reformed: 0,
     met: 0,
@@ -569,9 +594,11 @@ async function open() {
           s.drawn.light[who] = 0;
           s.drawn.swell[who] = 0;
         }
-      } else if (kind === 3) {
-        s.alive[who] = 0;
-        s.blasts[s.novae % NOVAE] = {
+      } else if (kind === 3 || kind === 15) {
+        // It exploded, or it only let its outer layers drift off.
+        const shed = kind === 15;
+        if (!shed) s.alive[who] = 0;
+        s.blasts[s.blown % NOVAE] = {
           x: places[who * 2],
           y: places[who * 2 + 1],
           vx: s.told.vx[who],
@@ -580,9 +607,11 @@ async function open() {
           hydrogen: (b & 255) / 255,
           helium: ((b >>> 8) & 255) / 255,
           mass: (((b >>> 16) & 255) / 255) ** 2 * 100,
-          kind: b >>> 24,
+          kind: shed ? GIANT : b >>> 24,
+          shed,
         };
-        s.novae += 1;
+        s.blown += 1;
+        s.novae += shed ? 0 : 1;
       } else if (kind === 4) {
         s.alive[who] = 0;
         s.into[who] = -1;
@@ -590,7 +619,6 @@ async function open() {
       } else if (kind === 14) {
         s.alive[who] = 0;
         s.into[who] = b;
-        s.feast[b] += 1;
         s.fadedAt[who] = now;
         s.cluster[who] = -1;
         s.met += 1;
@@ -694,8 +722,8 @@ async function open() {
     $("label-life").textContent = `${what}${keeper} and starts it again when it explodes.${again}`;
     const pulls = portrait.ghost > 0.005 ? ` It has radiated ${portrait.ghost.toFixed(2)} more away and still pulls with them.` : "";
     $("label-matter").textContent = `${portrait.mass.toFixed(2)} suns: ${percent(portrait.hydrogen / mass)} hydrogen, ${percent(portrait.helium / mass)} helium, ${percent(portrait.metals / mass)} heavier.${pulls}`;
-    const heavy = portrait.mass >= massive ? "Heavy enough to explode when its hydrogen is gone." : "Too light to explode by itself: it will end as a white dwarf.";
-    const swollen = `Its hydrogen is gone and it has swollen up. ${portrait.mass >= massive ? "It is about to explode." : "It is about to shrink to a white dwarf."}`;
+    const heavy = portrait.mass >= massive ? "Heavy enough to explode when its core has burned out." : "Too light to explode by itself: it will end as a white dwarf.";
+    const swollen = `Its core has burned out and it has swollen up. ${portrait.mass >= massive ? "It is about to explode." : "It is about to shed its outer layers and leave a white dwarf."}`;
     const fate = [heavy, "It has burned out and only cools.", "What is left of a star that exploded.", "Nothing that gets close gets away.", swollen][portrait.kind];
     const surface = portrait.luminosity > 0
       ? `It is ${about(portrait.radius)} times as wide as the Sun, gives off ${about(portrait.luminosity)} times the light and is ${about(portrait.temperature)} K at the surface.`
@@ -757,6 +785,8 @@ async function open() {
     }
   }
 
+  // The discs of the singularities as they were just drawn.
+  const discs = [];
   let before = performance.now();
   function frame(now) {
     const passed = Math.min(0.1, (now - before) / 1000);
@@ -768,9 +798,10 @@ async function open() {
     const ease = 1 - Math.exp(-passed * 7);
     const glide = 1 - Math.exp(-passed * 8);
     const swell = 1 - Math.exp(-passed * 1.2);
-    const drained = Math.exp((-passed * 1000) / FEAST_MS);
+    const [fed, drained] = [70, FEAST_MS].map((ms) => 1 - Math.exp((-passed * 1000) / ms));
     const across = width / wide;
     let deep = 0;
+    discs.length = 0;
     for (let star = 0; star < MOST; star += 1) {
       const look = star * 4;
       const [px, py] = [star * 2, star * 2 + 1];
@@ -809,15 +840,19 @@ async function open() {
         const pace = part === "mass" && s.kind[star] === HOLE ? swell : ease;
         s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * pace;
       }
-      s.feast[star] *= drained;
       const size = Math.sqrt(s.drawn.mass[star]);
       const kind = s.kind[star];
       if (kind === HOLE) {
-        // It gives off no light. Only what falls into it does.
+        // It gives off no light. Only what is in its disc does.
+        const more = s.inside[star] - s.feast[star];
+        s.feast[star] += more * (more > 0 ? fed : drained);
         const light = (fade * 1.8 * s.feast[star]) / (s.feast[star] + FEAST);
         // Its dark core is as wide as its Schwarzschild radius says.
         const core = Field.horizon(s.drawn.mass[star]) * height;
-        if (deep < PITS) lay(pits, deep, PIT_WIDTH, [places[px], places[py], light, Math.max(4.5 / ratio, core * 5)]);
+        const side = Math.max(4.5 / ratio, core * 5);
+        if (deep < PITS) lay(pits, deep, PIT_WIDTH, [places[px], places[py], light, side]);
+        discs.push([star, places[px], places[py], (side * DISC) ** 2]);
+        s.inside[star] = 0;
         deep += 1;
         looks[look] = -1;
       } else if (kind === NEUTRON) {
@@ -837,6 +872,15 @@ async function open() {
       }
       looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
+    // Every star that is within a disc now feeds it, and so does one that
+    // is falling into its middle.
+    for (let star = 0; discs.length > 0 && star < MOST; star += 1) {
+      if ((!s.alive[star] && s.into[star] < 0) || looks[star * 4] < 0) continue;
+      const [x, y] = [places[star * 2], places[star * 2 + 1]];
+      for (const [hole, left, top, reach] of discs) {
+        if ((x - left) ** 2 + (y - top) ** 2 < reach) s.inside[hole] += 1;
+      }
+    }
     let puffs = 0;
     const unit = grain * height;
     // The more gas there is in the sky, the less each cloud of it shines.
@@ -848,7 +892,7 @@ async function open() {
       const flash = since / FLASH_MS;
       // The heavier the star was, the brighter and larger its end.
       const force = Math.min(2.2, Math.sqrt(blast.mass));
-      looks.set([flash < 1 ? 0.55 + 0.35 * force : -1, 0, 13 + 12 * force, Math.min(1, flash)], at * 4);
+      looks.set([flash < 1 && !blast.shed ? 0.55 + 0.35 * force : -1, 0, 13 + 12 * force, Math.min(1, flash)], at * 4);
       const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
       places[at * 2] = blast.x + blast.vx * across * gone;
       places[at * 2 + 1] = blast.y + blast.vy * height * gone;
@@ -856,18 +900,17 @@ async function open() {
       if (age >= 0.94) return;
       // When there are more than can be drawn, the oldest quarter fades
       // before a new one takes its place.
-      const newer = (((s.novae - 1 - index) % NOVAE) + NOVAE) % NOVAE;
+      const newer = (((s.blown - 1 - index) % NOVAE) + NOVAE) % NOVAE;
       const room = Math.min(1, (4 * (NOVAE - 1 - newer)) / NOVAE);
       // It bursts out, and from then on grows ever faster: an ease-in.
       const burst = (2.5 + 3.5 * force) * (1 - Math.exp(-since / 350));
-      const radius = unit * (burst + (14 + 52 * force) * age ** 2);
-      // What there is little of shows more than its share, as it does in
-      // the light of real gas.
-      const heavier = Math.max(0, 1 - blast.hydrogen - blast.helium);
-      const [hydrogen, helium, metals] = [blast.hydrogen, blast.helium, 2.5 * heavier].map(Math.sqrt);
-      const all = Math.max(0.01, hydrogen + helium + metals);
-      const hot = Math.min(1, Math.max(0, (force - 0.45) / 0.8));
-      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), hydrogen / all, helium / all, blast.kind === DWARF ? 1 : 0, hot];
+      // What a light star sheds drifts off slowly and stays small.
+      const shell = 5 * force * (1 - Math.exp(-since / 2500)) + 13 * age;
+      const radius = unit * (blast.shed ? shell : burst + (14 + 52 * force) * age ** 2);
+      // The gas of a heavy star is hotter and takes longer to cool.
+      const hot = Math.min(1, Math.max(0, (force - 0.9) / 1.3));
+      const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
+      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), blast.hydrogen, blast.helium, sort, hot];
       lay(clouds, puffs, CLOUD_WIDTH, cloud);
       puffs += 1;
     });

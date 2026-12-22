@@ -95,14 +95,29 @@ impl Matter {
         burnt
     }
 
-    /// Turns a share of the hydrogen and of the helium into heavier
-    /// elements, as a supernova does.
+    /// Turns this share of all of it into heavier elements, as a supernova
+    /// does: the helium of the core first, and hydrogen only after that.
     pub fn forge(&mut self, share: f64) {
-        let share = share.clamp(0.0, 1.0);
-        let (hydrogen, helium) = (self.hydrogen * share, self.helium * share);
+        let wanted = share.clamp(0.0, 1.0) * self.mass();
+        let helium = wanted.min(self.helium);
+        let hydrogen = (wanted - helium).min(self.hydrogen);
         self.hydrogen -= hydrogen;
         self.helium -= helium;
         self.metals += hydrogen + helium;
+    }
+
+    /// Takes off the outer layers, which hold all the hydrogen that is
+    /// left and a third as much helium, and returns them.
+    #[must_use]
+    pub fn peel(&mut self) -> Self {
+        let hydrogen = core::mem::take(&mut self.hydrogen);
+        let helium = (hydrogen / 3.0).min(self.helium);
+        self.helium -= helium;
+        Self {
+            hydrogen,
+            helium,
+            metals: 0.0,
+        }
     }
 
     /// Divides all of this matter in proportion to `weights`, or evenly
@@ -177,10 +192,23 @@ mod tests {
         assert!(close(star.burn(0.3), 0.3));
         assert!(close(star.hydrogen, 0.3) && close(star.helium, 0.6) && close(star.mass(), 1.0));
         star.forge(0.1);
-        assert!(close(star.hydrogen, 0.27) && close(star.helium, 0.54));
-        assert!(close(star.metals, 0.19) && close(star.mass(), 1.0));
+        // It is the core that is forged, and that is helium.
+        assert!(close(star.hydrogen, 0.3) && close(star.helium, 0.5));
+        assert!(close(star.metals, 0.2) && close(star.mass(), 1.0));
+        star.forge(0.6);
+        assert!(close(star.helium, 0.0) && close(star.hydrogen, 0.2));
         star.forge(7.0);
         assert!(close(star.metals, 1.0));
+    }
+
+    #[test]
+    fn the_outer_layers_hold_the_hydrogen() {
+        let mut star = sample();
+        let layers = star.peel();
+        assert!(close(layers.hydrogen, 0.6) && close(layers.helium, 0.2));
+        assert!(close(star.hydrogen, 0.0) && close(star.helium, 0.1));
+        assert!(close(star.metals, 0.1) && close(star.mass() + layers.mass(), 1.0));
+        assert_eq!(star.peel(), Matter::default());
     }
 
     #[test]

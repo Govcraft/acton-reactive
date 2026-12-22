@@ -833,6 +833,8 @@ pub struct Bulk {
     pub ghost: f64,
     /// How far a red giant is on its way to its end, from 0 to 1.
     pub swell: f64,
+    /// The hydrogen it has burned since it formed.
+    pub ash: f64,
 }
 
 impl Bulk {
@@ -876,6 +878,7 @@ impl Add for Bulk {
             speed: between(self.speed, other.speed, share),
             ghost: self.ghost + other.ghost,
             swell: between((self.swell, 0.0), (other.swell, 0.0), mixed).0,
+            ash: self.ash + other.ash,
         }
     }
 }
@@ -1450,6 +1453,7 @@ mod tests {
             speed: (0.04, 0.0),
             ghost: 0.0,
             swell: 0.0,
+            ash: 0.1,
         };
         let heavy = Bulk {
             matter: Matter::pristine(1.5),
@@ -1458,6 +1462,7 @@ mod tests {
             speed: (0.0, 0.0),
             ghost: 0.0,
             swell: 0.8,
+            ash: 0.2,
         };
         let one = heavy + light;
         // Twice a star is a star of twice the mass.
@@ -1469,7 +1474,7 @@ mod tests {
         // The two mix: three parts at 0.6 and one part at 0.2.
         assert!(close(one.heat, 0.5));
         // So does how far they are: what is fresh sets a giant back.
-        assert!(close(one.swell, 0.6));
+        assert!(close(one.swell, 0.6) && close(one.ash, 0.3));
         // It does not matter which of the two takes the other in.
         let other = light + heavy;
         assert!(close(other.at.0, one.at.0) && close(other.speed.0, one.speed.0));

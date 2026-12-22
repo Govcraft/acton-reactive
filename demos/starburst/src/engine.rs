@@ -41,8 +41,8 @@ use crate::space::{
     GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
-    ending, level, overgrown, overloaded, remnant, revived, spilt, steps, sweep, thirst, Kind,
-    Laws, Light, EJECTED, FORGED, HAWKING, HEAVY, NURSERY, RAIN, SEED, SWELLING,
+    ending, forged, fuel, level, overgrown, overloaded, remnant, revived, spilt, steps, sweep,
+    thirst, Kind, Laws, Light, EJECTED, HAWKING, HEAVY, NURSERY, RAIN, SEED, SWELLING,
 };
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -93,6 +93,13 @@ pub enum Sighting {
         matter: Matter,
         /// What it was.
         kind: Kind,
+    },
+    /// A light star at its end let its outer layers drift off.
+    Shed {
+        /// The star, which is a white dwarf from now on.
+        star: u32,
+        /// What it let go.
+        matter: Matter,
     },
     /// A star stopped.
     Faded(u32),
@@ -177,6 +184,12 @@ impl Sighting {
         };
         // From minus `most` to `most` in 65536 steps.
         let signed = |part: f64, most: f64| steps(f64::midpoint(part / most, 1.0) * 65535.0, 16);
+        // What it is made of, and the root of how much there is.
+        let gas = |matter: Matter| {
+            let mass = matter.mass();
+            let share = |part: f64| level(part / mass.max(1e-9));
+            share(matter.hydrogen) | share(matter.helium) << 8 | level((mass / MOST).sqrt()) << 16
+        };
         let [first, second, third, fourth] = match self {
             Self::Seen {
                 star,
@@ -203,18 +216,9 @@ impl Sighting {
                     | steps(swell * 31.0, 5) << 27,
             ],
             Self::Burst { star, matter, kind } => {
-                let mass = matter.mass();
-                let share = |part: f64| level(part / mass.max(1e-9));
-                [
-                    3 << 28 | star & WHO,
-                    share(matter.hydrogen)
-                        | share(matter.helium) << 8
-                        | level((mass / MOST).sqrt()) << 16
-                        | kind.code() << 24,
-                    0,
-                    0,
-                ]
+                [3 << 28 | star & WHO, gas(matter) | kind.code() << 24, 0, 0]
             }
+            Self::Shed { star, matter } => [15 << 28 | star & WHO, gas(matter), 0, 0],
             Self::Faded(star) => [4 << 28 | star & WHO, 0, 0, 0],
             Self::Founded { cluster, at } => [5 << 28 | cluster & WHO, place(at), 0, 0],
             Self::Enrolled {
@@ -440,6 +444,8 @@ struct Star {
     ghost: f64,
     // How far it is on its way to its end as a red giant, from 0 to 1.
     swell: f64,
+    // The hydrogen it has burned since it formed.
+    ash: f64,
     // Its two vectors: where it is and how fast it moves. Only the second
     // changes the first, and only messages change the second.
     at: Point,
@@ -498,6 +504,7 @@ impl Star {
             speed: self.speed,
             ghost: self.ghost,
             swell: self.swell,
+            ash: self.ash,
         }
     }
 
@@ -547,9 +554,9 @@ impl Star {
     }
 
     /// Lives through `share` of a beat by what it is. A star burns
-    /// hydrogen and swells up as a red giant when it has none left. At
-    /// the end of that a massive one collapses and a light one settles
-    /// as a white dwarf. What does not burn cools. A singularity
+    /// the hydrogen of its core and swells up as a red giant when that is
+    /// gone. At the end a massive one collapses, and a light one sheds
+    /// its outer layers and settles as a white dwarf. What does not burn cools. A singularity
     /// radiates matter away and keeps its pull. Says whether it
     /// collapses now and hands back the gas it gave off.
     fn age(&mut self, share: f64, now: Instant) -> (bool, Matter) {
@@ -558,8 +565,10 @@ impl Star {
         let collapses = match self.kind {
             Kind::Star => {
                 let wanted = thirst(mass) * share;
-                let burnt = self.matter.burn(wanted);
-                // A star short of hydrogen gives that much less heat.
+                let fuel = fuel(self.matter.hydrogen, self.ash);
+                let burnt = self.matter.burn(wanted.min(fuel));
+                self.ash += burnt;
+                // A star short of fuel gives that much less heat.
                 let fed = if wanted > 0.0 { burnt / wanted } else { 0.0 };
                 self.warm(self.laws.burn(mass) * share * fed, now);
                 self.swell = 0.0;
@@ -569,16 +578,16 @@ impl Star {
                 false
             }
             Kind::Giant => {
-                let revived = revived(mass, self.matter.hydrogen);
-                // It burns heavier fuel, and what hydrogen falls on it.
-                self.matter.burn(thirst(mass) * share);
+                // What it burns now is heavier than hydrogen.
                 self.warm(self.laws.burn(mass) * share, now);
                 self.swell = (self.swell + share / SWELLING).min(1.0);
                 let end = ending(mass, self.swell);
-                if revived {
+                if revived(mass, fuel(self.matter.hydrogen, self.ash)) {
                     self.kind = Kind::Star;
                 } else if end == Some(Kind::Dwarf) {
+                    // Its outer layers drift off and bare the core.
                     self.kind = Kind::Dwarf;
+                    gas = self.matter.peel();
                 }
                 if self.kind != Kind::Giant {
                     self.swell = 0.0;
@@ -660,6 +669,7 @@ impl AddAssign<Bulk> for Star {
         self.speed = both.speed;
         self.ghost = both.ghost;
         self.swell = both.swell;
+        self.ash = both.ash;
         self.relight();
     }
 }
@@ -1114,7 +1124,14 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let seconds = since.as_secs_f64().min(2.0);
         model.coast(now);
         let share = (seconds / usual.as_secs_f64().max(1e-6)).min(1.5);
+        let was = model.kind;
         let (collapses, gas) = model.age(share, now);
+        if (was, model.kind) == (Kind::Giant, Kind::Dwarf) && gas.mass() > 0.0 {
+            watch.report(Sighting::Shed {
+                star: model.id,
+                matter: gas,
+            });
+        }
         model.beats = model.beats.saturating_add(1);
         watch.report(model.looks());
         // A fast star says where it is more often,
@@ -1268,12 +1285,12 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         model.stage = Stage::Ended;
         let mass = model.matter.mass();
         let left = remnant(model.kind, mass);
+        model.matter.forge(forged(model.kind, mass));
         watch.report(Sighting::Burst {
             star: model.id,
             matter: model.matter,
             kind: model.kind,
         });
-        model.matter.forge(FORGED);
         let core = left.map_or_else(Matter::default, |(_, share)| {
             model.matter.take(share * mass)
         });
@@ -1508,6 +1525,7 @@ impl Place {
                 model.heat = bulk.heat;
                 model.ghost = bulk.ghost;
                 model.swell = bulk.swell;
+                model.ash = bulk.ash;
                 model.at = bulk.at;
                 model.speed = bulk.speed;
             }
@@ -2615,6 +2633,7 @@ impl Making {
                 speed,
                 ghost: 0.0,
                 swell: 0.0,
+                ash: 0.0,
             },
         };
         self.enrol(actor, enrol)
@@ -3071,6 +3090,7 @@ async fn begin(
                 speed: currents.at(*at),
                 ghost: 0.0,
                 swell: 0.0,
+                ash: 0.0,
             },
         };
         tell(&sky, enrol).await;
@@ -3195,10 +3215,11 @@ mod tests {
     fn a_star_without_hydrogen_swells_up_before_it_ends() {
         let burnt_out = |mass: f64| Star {
             matter: Matter {
-                hydrogen: 0.0,
-                helium: mass,
+                hydrogen: 0.45 * mass,
+                helium: 0.55 * mass,
                 metals: 0.0,
             },
+            ash: 0.3 * mass,
             heat: 0.8,
             ..Star::default()
         };
@@ -3227,6 +3248,8 @@ mod tests {
         assert!(!collapses && was.len() == 7, "{was:?}");
         assert_eq!((light.kind, was[5]), (Kind::Dwarf, Kind::Giant));
         assert!(light.light.temperature > 10_000.0 && light.light.radius < 0.02);
+        // The hydrogen around its core is gone.
+        assert!(light.matter.hydrogen <= 0.0 && (light.matter.mass() - 0.24).abs() < 1e-9);
         // One that takes in a star full of hydrogen burns on, and shrinks.
         let mut fed = burnt_out(1.2);
         for _ in 0..4 {

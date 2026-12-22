@@ -39,15 +39,25 @@ them out anew when its mass or its heat changes. Its light grows with the
 power of 3.5 of its mass, so a light star is a dim red one and a heavy
 star a bright blue one that burns out first. Point at a star to read them.
 
-A star whose hydrogen is gone swells up as a red giant. Its surface cools
-to a deep red, and yet it gives off far more light than before, because
-it is so large. How it ends depends on its mass. A light one shrinks to a
-white dwarf. A heavy one explodes and may leave a neutron star or a
-singularity. A singularity is as wide on the page as the Schwarzschild
+A star burns only the hydrogen in its core, some two fifths of it. When
+that is gone it swells up as a red giant. Its surface cools to a deep red,
+and yet it gives off far more light than before, because it is so large.
+How it ends depends on its mass. A light one lets its outer layers drift
+off as a small round nebula and leaves a white dwarf. A heavy one explodes
+and may leave a neutron star or a singularity. A singularity is as wide on the page as the Schwarzschild
 radius of its mass, so one of twice the mass is twice as wide. It gives
-off no light. Its disc shines only while it swallows stars, and the more
-at a time the brighter. It tears a star apart first, and half of the gas
+off no light. Its disc shines only while there are stars in it, and the
+more at a time the brighter. It tears a star apart first, and half of the gas
 gets away to form new ones.
+
+The gas of a supernova has the colours that real gas has at its
+temperature. For the first seconds it is so dense that it glows the way a
+star does: blue-white, then white, gold and orange. Once it is thin, each
+element shines in a colour of its own while the heat for it lasts. Oxygen
+is teal, hydrogen red, and sulphur a deep red that goes out last. Dense
+threads cool before the rest, so one cloud shows several colours at once.
+Heavy stars forge more oxygen than light ones and leave more teal. A white
+dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 
 ## Things to try
 
