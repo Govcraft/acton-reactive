@@ -1,5 +1,5 @@
 .PHONY: prepare-release package-release check-scheduler check-distributed check-edge check-esp32c6 emulate-esp32c6
-.PHONY: check-wasi check-web starburst
+.PHONY: check-wasi check-web starburst regrowth
 .PHONY: publish-all publish-test publish-macro publish-reactive publish-force
 
 # The default target only builds and verifies local release artifacts.
@@ -61,6 +61,11 @@ check-web:
 	cargo clippy --locked --manifest-path demos/starburst/Cargo.toml --lib \
 		--target wasm32-unknown-unknown -- -D warnings
 	cargo nextest run --locked --manifest-path demos/starburst/Cargo.toml
+	cargo fmt --manifest-path demos/regrowth/Cargo.toml -- --check
+	cargo clippy --locked --manifest-path demos/regrowth/Cargo.toml --all-targets -- -D warnings
+	cargo clippy --locked --manifest-path demos/regrowth/Cargo.toml --lib \
+		--target wasm32-unknown-unknown -- -D warnings
+	cargo nextest run --locked --manifest-path demos/regrowth/Cargo.toml
 
 # Builds the sky of stars and serves it to this machine only. Requires
 # the wasm32-unknown-unknown target, wasm-pack and Python 3.
@@ -68,6 +73,13 @@ starburst:
 	wasm-pack build demos/starburst --target web --release --no-pack --out-dir web/pkg -- --locked
 	@echo "The sky is at http://localhost:8787. Ctrl-C stops the server."
 	python3 -m http.server 8787 --bind 127.0.0.1 --directory demos/starburst/web
+
+# Builds the three tissues and serves them to this machine only. Requires
+# the same tools as the sky.
+regrowth:
+	wasm-pack build demos/regrowth --target web --release --no-pack --out-dir web/pkg -- --locked
+	@echo "The tissues are at http://localhost:8789. Ctrl-C stops the server."
+	python3 -m http.server 8789 --bind 127.0.0.1 --directory demos/regrowth/web
 
 # Host-only checks never access a serial port or Wi-Fi credentials.
 check-edge:

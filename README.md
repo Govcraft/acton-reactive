@@ -136,7 +136,8 @@ adapter when you need its specific integration.
   JavaScript event loop in a browser or Node. Enable the `web` feature
   of `acton-reactive` with it. To watch thousands of supervised actors
   run in one tab, start the [sky of stars](demos/starburst/README.md)
-  with `make starburst`.
+  with `make starburst`. To see what each supervision strategy restarts,
+  start the [three tissues](demos/regrowth/README.md) with `make regrowth`.
 
 No adapter is a dependency of the three crates above, even with all
 features enabled. See the [execution architecture](acton-executor/ARCHITECTURE.md)

@@ -123,6 +123,14 @@ supernova.
 make starburst
 ```
 
+[Regrowth](../demos/regrowth/README.md) shows the three supervision
+strategies as living tissue. Hurt a cell and see whether it alone, the
+whole group, or everything beyond it is started again.
+
+```shell
+make regrowth
+```
+
 ## Test in Node
 
 The tests run the actors on Node's event loop. `wasm-pack` installs the

@@ -118,7 +118,7 @@ const lining = {
 // The germ cells: each division left the two halves joined, so eight cells
 // hang together by seven bridges.
 const CYST = [
-  [23, 3], [-20, -3], [26, -43], [-47, -42], [8, 49], [-41, 41], [65, 14], [-7, -50],
+  [24, 4], [-20, -2], [37, -42], [-54, -31], [9, 51], [-40, 42], [66, 15], [-13, -53],
 ];
 const BRIDGES = [[0, 1], [0, 2], [1, 3], [0, 4], [1, 5], [2, 6], [3, 7]];
 
@@ -127,7 +127,7 @@ const cyst = {
     return grown.map((g, i) => {
       if (g === null) return null;
       const [x, y] = CYST[i];
-      const r = 26 * (0.42 + 0.58 * g);
+      const r = 25 * (0.42 + 0.58 * g);
       const points = Array.from({ length: 14 }, (_, n) => {
         const a = (n / 14) * 2 * PI;
         const uneven = 1 + 0.045 * sin(a * 3 + i * 2.1) + 0.03 * sin(a * 2 + i);
@@ -146,7 +146,7 @@ const cyst = {
     // The envelope around the group.
     if (!parts.some(Boolean)) return;
     c.beginPath();
-    c.ellipse(4, 0, 91, 82, 0.1, 0, 2 * PI);
+    c.ellipse(4, 0, 92, 84, 0.1, 0, 2 * PI);
     c.fillStyle = "#f4e6f3";
     c.fill();
     c.lineWidth = 1.4;
@@ -180,17 +180,17 @@ const cyst = {
 // before it ends, however far that one has grown.
 const ARM = [
   // long, turn, width at its end, bones
-  [23, -0.42, 21, 1],
-  [21, -0.42, 17, 1],
-  [15, -0.1, 18, 0],
-  [20, 0.34, 15, 2],
-  [18, 0.34, 12, 2],
-  [10, 0.3, 13, 0],
-  [17, 0.26, 21, 4],
-  [30, 0.24, 0, 4],
+  [24, -0.6, 31, 1],
+  [22, -0.6, 25, 1],
+  [17, -0.12, 27, 0],
+  [21, 0.42, 22, 2],
+  [19, 0.42, 18, 2],
+  [12, 0.36, 20, 0],
+  [18, 0.3, 30, 4],
+  [40, 0.26, 0, 4],
 ];
-const SHOULDER = [-84, 30];
-const BROAD = 25;
+const SHOULDER = [-78, 34];
+const BROAD = 36;
 const FINGERS = [-0.62, -0.2, 0.2, 0.6];
 
 const arm = {
@@ -210,41 +210,41 @@ const arm = {
       if (i === PARTS - 1) {
         // Four fingers, as a salamander has.
         FINGERS.forEach((spread, n) => {
-          const root = on(-1.5, (n - 1.5) * 5);
+          const root = on(-1.5, (n - 1.5) * 7.2);
           const size = reach * [0.72, 1, 0.94, 0.66][n];
           const [fx, fy] = [cos(turn + spread * g), sin(turn + spread * g)];
           const tip = [root[0] + fx * size, root[1] + fy * size];
           const nail = (r) => [-fy * r, fx * r];
-          const [[a, b], [p, q]] = [nail(3.4), nail(2.3)];
+          const [[a, b], [p, q]] = [nail(4.6), nail(3.2)];
           const finger = [
             [root[0] - a, root[1] - b], [(root[0] + tip[0]) / 2 - a, (root[1] + tip[1]) / 2 - b], [tip[0] - p, tip[1] - q],
             [tip[0] + fx * 3, tip[1] + fy * 3],
             [tip[0] + p, tip[1] + q], [(root[0] + tip[0]) / 2 + a, (root[1] + tip[1]) / 2 + b], [root[0] + a, root[1] + b],
           ];
           path.addPath(smooth(finger));
-          rods.push([[root[0] + fx * 3, root[1] + fy * 3], [tip[0] - fx, tip[1] - fy], 1.7]);
+          rods.push([[root[0] + fx * 3, root[1] + fy * 3], [tip[0] - fx, tip[1] - fy], 2.4]);
         });
       } else {
         const swell = i === 0 ? 0 : 1;
         path = smooth(sides([on(-0.8, -from), on(reach / 2, -(from + to) / 2 - swell), on(reach + 0.8, -to), on(reach + 0.8, to), on(reach / 2, (from + to) / 2 + swell), on(-0.8, from)], 4));
-        const spread = bones === 4 ? 4.6 : 4.2;
+        const spread = bones === 4 ? 6.4 : 6.2;
         for (let n = 0; n < bones; n += 1) {
           const across = (n - (bones - 1) / 2) * spread;
-          rods.push([on(1.5, across * (from / 10.5)), on(reach - 1.5, across * (bones === 4 ? 1.05 : to / 8)), bones === 1 ? 5 : bones === 2 ? 3 : 2]);
+          rods.push([on(1.5, across * (from / 13)), on(reach - 1.5, across * (bones === 4 ? 1.08 : to / 11)), bones === 1 ? 7 : bones === 2 ? 4.4 : 2.8]);
         }
       }
-      if (bones === 0) rods.push([on(reach * 0.35, -to * 0.35), on(reach * 0.35, to * 0.35), 4.6], [on(reach * 0.7, 0), on(reach * 0.71, 0), 4.6]);
+      if (bones === 0) rods.push([on(reach * 0.35, -to * 0.35), on(reach * 0.35, to * 0.35), 6], [on(reach * 0.72, 0), on(reach * 0.73, 0), 5.4]);
       const at = on(reach / 2, 0);
-      const label = on(i === PARTS - 1 ? reach * 0.85 : reach / 2, -(i === PARTS - 1 ? 27 : max(from, to) + 7));
+      const label = i === PARTS - 1 ? on(reach * 0.5, -31) : on(reach / 2, -(max(from, to) + 7));
       [x, y] = on(reach, 0);
       wide = last;
-      return { path, at, label, rods, faint: g };
+      return { path, at, label, rods, faint: g, clear: max(0, 2 * g - 1) };
     });
   },
   under(c) {
     // The side of the body, which is not hurt here.
     c.beginPath();
-    c.ellipse(-112, 40, 34, 62, 0.12, 0, 2 * PI);
+    c.ellipse(-110, 46, 46, 70, 0.1, 0, 2 * PI);
     c.fillStyle = "#efc3ca";
     c.fill();
     c.lineWidth = 1.4;

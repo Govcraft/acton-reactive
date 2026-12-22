@@ -13,7 +13,13 @@
   <main>
     <header>
       <h1>Hurt a cell and see what grows back</h1>
-      <p>Each tissue is an Acton supervisor running in this tab, and its eight parts are actors that it started in order, 1 to 8. Click a part to make it fail. The supervisor's strategy decides which parts are started again.</p>
+      <div class="start">
+        <p>Each tissue is an Acton supervisor running in this tab, and its eight parts are actors that it started in order, 1 to 8. Click a part to make it fail. The supervisor's strategy decides which parts are started again.</p>
+        <div class="same">
+          <p id="same">Hurt the same part in all three</p>
+          <div class="all" role="group" aria-labelledby="same"></div>
+        </div>
+      </div>
     </header>
 
     <div class="tissues">
@@ -41,11 +47,7 @@
     </div>
 
     <footer>
-      <div class="same">
-        <p id="same">Hurt the same part in all three</p>
-        <div class="all" role="group" aria-labelledby="same"></div>
-      </div>
-      <p class="limit">Under each number is how many seconds that part has lived. One that was started again begins at zero and has forgotten everything. <span id="limit"></span></p>
+      <p>Under each number is how many seconds that part has lived. One that was started again begins at zero and has forgotten everything. <span id="limit"></span></p>
     </footer>
   </main>
   <script type="module" src="main.js"></script>

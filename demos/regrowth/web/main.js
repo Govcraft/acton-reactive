@@ -56,6 +56,7 @@ const tissues = [...document.querySelectorAll(".tissue")].map((section, nth) => 
     parts: Array(PARTS).fill(null),
     ghosts: [],
     over: null,
+    struck: new Set(),
     // The parts that were hurt and those that stopped or came back since the
     // tissue was last whole.
     wound: { hurt: new Set(), lost: new Set(), used: 0, renewed: false },
@@ -133,8 +134,9 @@ const hear = (now) => {
       if (tissue.whole) tissue.wound = { hurt: new Set(), lost: new Set(), used: 0, renewed: false };
       tissue.whole = false;
       tissue.wound.hurt.add(cell);
+      tissue.struck.add(cell);
     } else if (what === STOPPED) {
-      const hurt = wound.hurt.has(cell) && !wound.lost.has(cell);
+      const hurt = tissue.struck.delete(cell);
       wound.lost.add(cell);
       if (tissue.parts[cell]) {
         tissue.ghosts.push({ part: tissue.parts[cell], i: cell, hurt, from: now + order[nth] * APART });
@@ -177,7 +179,13 @@ const draw = (tissue, now, passed) => {
   c.textAlign = "center";
   c.textBaseline = "middle";
   c.fillStyle = look.ink;
-  tissue.parts.forEach((part, i) => part && c.fillText(`${i + 1}`, ...part.label));
+  tissue.parts.forEach((part, i) => {
+    if (!part) return;
+    // On a stump the numbers would lie on top of each other.
+    c.globalAlpha = part.clear ?? 1;
+    c.fillText(`${i + 1}`, ...part.label);
+  });
+  c.globalAlpha = 1;
   tissue.keys.forEach((key, i) => {
     const age = stage[i] === null ? "gone" : `${Math.floor(now - tissue.born[i])}`;
     const seconds = key.lastChild;

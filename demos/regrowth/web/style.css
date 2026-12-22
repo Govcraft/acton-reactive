@@ -46,11 +46,11 @@ a {
 
 main {
   display: grid;
-  gap: clamp(1rem, 2.6vh, 2rem);
+  gap: clamp(0.75rem, 2.2vh, 2rem);
   max-width: 100rem;
   min-height: 100vh;
   margin: 0 auto;
-  padding: clamp(1rem, 3vh, 2rem) var(--gutter);
+  padding: clamp(0.9rem, 2.4vh, 2rem) var(--gutter);
   align-content: space-between;
 }
 
@@ -70,8 +70,20 @@ h1 {
   text-wrap: balance;
 }
 
-header p {
-  max-width: 38em;
+.start {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.same {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  align-items: center;
+}
+
+.same p {
+  font-weight: 600;
 }
 
 .tissues {
@@ -85,13 +97,13 @@ header p {
   display: grid;
   grid-row: span 5;
   grid-template-rows: subgrid;
-  gap: 0.6rem;
+  gap: 0.5rem;
 }
 
 canvas {
   display: block;
   justify-self: center;
-  width: min(100%, 46vh);
+  width: min(100%, 39vh);
   min-width: min(100%, 17rem);
   aspect-ratio: 1;
   border-radius: 50%;
@@ -105,7 +117,7 @@ canvas.over {
 h2 {
   font-size: 1.75rem;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1;
 }
 
 .about b {
@@ -162,33 +174,17 @@ button.young {
 }
 
 .says {
-  min-height: 4.35em;
+  min-height: 4.4em;
 }
 
-footer {
-  display: grid;
-  grid-template-columns: 1fr 2fr;
-  gap: 0.75rem var(--gutter);
-  align-items: center;
-}
-
-.same {
-  display: grid;
-  gap: 0.35rem;
-}
-
-.same p {
-  font-weight: 600;
-}
-
-.limit {
-  max-width: 44em;
+footer p {
+  max-width: 70em;
 }
 
 @media (max-width: 60rem) {
   header,
-  .tissues,
-  footer {
+  .same,
+  .tissues {
     grid-template-columns: minmax(0, 1fr);
   }
 
