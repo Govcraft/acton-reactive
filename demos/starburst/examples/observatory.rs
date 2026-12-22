@@ -190,12 +190,14 @@ async fn main() -> Result<(), Trouble> {
         stars: scatter(stars, extent, &mut Dice::new(7)),
         care,
         seed: 7,
+        ..Dawn::default()
     };
 
     let (watch, mut sightings) = Watch::new();
     let (orders, desk) = unbounded_channel();
     let (reporter, mut reports) = unbounded_channel();
-    let tending = runtime::spawn(tend(dawn, laws, watch.clone(), desk, reporter));
+    let (post, _letters) = unbounded_channel();
+    let tending = runtime::spawn(tend(dawn, laws, watch.clone(), desk, reporter, post));
 
     println!("{stars} stars, clusters restart {care:?}, {laws:?}");
     println!("  time  messages/s   free  bound  clusters  founded  ended  joined  thrown  met  burst  super  shed  largest  radius  middle       giants  dwarfs  neutron  holes  heaviest  fastest  matter: free  bound  clouds  between  all");

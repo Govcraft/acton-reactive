@@ -14,6 +14,7 @@ pub mod engine;
 pub mod flight;
 pub mod marks;
 pub mod matter;
+pub mod patch;
 pub mod space;
 pub mod stellar;
 

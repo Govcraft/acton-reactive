@@ -240,6 +240,18 @@ impl Kind {
         }
     }
 
+    /// The kind of this number.
+    pub const fn of(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Star),
+            1 => Some(Self::Dwarf),
+            2 => Some(Self::Neutron),
+            3 => Some(Self::Hole),
+            4 => Some(Self::Giant),
+            _ => None,
+        }
+    }
+
     /// Whether it still burns, and so shines on others.
     pub const fn burns(self) -> bool {
         matches!(self, Self::Star | Self::Giant)

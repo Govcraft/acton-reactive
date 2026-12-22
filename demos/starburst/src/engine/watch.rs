@@ -1,7 +1,9 @@
 //! What the actors tell whoever is looking, and what they are asked.
 
+use super::abroad::Letter;
 use crate::flight::Feeler;
 use crate::matter::Matter;
+use crate::patch::Patch;
 use crate::space::{Care, Extent, Point};
 use crate::stellar::{level, steps, Kind, Laws, Light};
 use acton_reactive::prelude::*;
@@ -316,6 +318,8 @@ pub struct Dawn {
     pub care: Care,
     /// What makes one sky differ from the next.
     pub seed: u32,
+    /// The part of it that is looked after here.
+    pub patch: Patch,
 }
 
 /// Something the onlooker asks of the sky.
@@ -329,6 +333,8 @@ pub enum Order {
     Inspect(u32),
     /// Ask the sky and every cluster for their books and add them up.
     Audit,
+    /// Hand over what another host wrote.
+    Deliver(Letter),
 }
 
 /// An answer to an [`Order`].

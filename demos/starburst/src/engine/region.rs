@@ -5,19 +5,21 @@
 //! those feelers against each other, tells the few stars whose ways cross,
 //! and adds all of them up to the field that every star feels.
 
+use super::abroad::{crowd, News, CROWD};
 use super::fabric::{between, seconds, Fabric, Site, View};
 use super::messages::{
-    Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Enrol, Fallback, Find, FirstLight,
-    Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger, Left, Lights, Move, Opened,
-    Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome, Where, Wind,
+    Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Enrol, Fallback, Find,
+    FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger, Left, Lights, Move,
+    Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome, Where, Wind,
 };
 use super::star::{newborn, Place};
 use super::watch::{Sighting, Watch};
 use super::{carry, recover, tell, Work};
 use crate::dice::Dice;
 use crate::flight::Feeler;
-use crate::marks::{crossings, meets, reach, swerves, Mark, Meeting};
+use crate::marks::{crossings, meets, reach, swerves, Mark, Masses, Meeting};
 use crate::matter::Matter;
+use crate::patch::{off, Patch};
 use crate::space::{
     force, gathered, huddle, length, plus, scaled, shove, span, Body, Bulk, Care, Currents, Extent,
     Gathering, Numbered, Point, Well, BLAST, CLEARANCE, COMMON, HUDDLE, QUORUM,
@@ -231,6 +233,25 @@ async fn run(errands: Errands) {
     }
 }
 
+/// Whether a star laid out its feeler without knowing that of another.
+fn surprised(mark: &Mark, other: &Mark) -> bool {
+    let tick = TICK.as_secs_f64();
+    other.gone < mark.gone + tick && mark.gone > tick
+}
+
+/// Has stars feel an explosion outside their region. Its matter stays where
+/// it was.
+async fn rumble(hit: Vec<(Arc<ActorHandle>, f64, Point)>, blast: Blast) {
+    for (star, force, kick) in &hit {
+        let shock = Shock {
+            heat: blast.heat * force,
+            matter: Matter::default(),
+            kick: *kick,
+        };
+        tell(star, shock).await;
+    }
+}
+
 /// A cluster, as the region around it knows it.
 #[derive(Clone, Debug, Default)]
 struct Inner {
@@ -268,6 +289,11 @@ pub struct Region {
     pub currents: Currents,
     // The region around it. The sky has none.
     around: Option<Arc<ActorHandle>>,
+    // Which part of the sky is looked after here, who stands for each of
+    // the others, and what those last looked like.
+    pub patch: Patch,
+    pub ferries: BTreeMap<u32, Arc<ActorHandle>>,
+    abroad: BTreeMap<u32, (Instant, News)>,
     gas: Matter,
     stars: Numbered<Member>,
     // The marks of its stars, added up. The stars feel this, and nobody but
@@ -278,7 +304,7 @@ pub struct Region {
     // here is supervised by that cluster and not by this region.
     clusters: BTreeMap<u32, Inner>,
     homes: Numbered<u32>,
-    founded: u32,
+    pub founded: u32,
     // The numbers no star has, and how often each has been given out.
     spare: BTreeSet<u32>,
     lives: Numbered<u32>,
@@ -447,11 +473,15 @@ impl Region {
         for crossing in crossings(marks, ahead, reach) {
             let (one, other) = (&marks[crossing.one], &marks[crossing.other]);
             if let Some(meeting) = meets(one, other, &crossing) {
-                errands.extend(self.join(meeting, &mut busy, now));
+                errands.extend(if self.stars.contains_key(&meeting.stays) {
+                    self.join(meeting, &mut busy, now)
+                } else {
+                    self.follow(meeting, now)
+                });
                 continue;
             }
             for (mark, other) in [(one, other), (other, one)] {
-                if swerves(mark, other, &crossing) && self.surprised(mark.who, other.who, now) {
+                if swerves(mark, other, &crossing) && surprised(mark, other) {
                     let handle = self.stars.get(&mark.who).and_then(|it| it.handle.clone());
                     errands.extend(handle.map(|star| (star, Errand::Look)));
                 }
@@ -460,12 +490,89 @@ impl Region {
         errands
     }
 
-    /// Whether a star laid out its feeler without knowing that of another.
-    fn surprised(&self, star: u32, other: u32, now: Instant) -> bool {
-        let laid = |star: u32| Some(self.stars.get(&star)?.trail?.laid_at);
-        laid(star).zip(laid(other)).is_some_and(|(mine, its)| {
-            its + TICK > mine && now.saturating_duration_since(mine) > TICK
-        })
+    /// Sends a star that is to become part of one in another patch there.
+    /// They meet as soon as both are looked after by the same region.
+    fn follow(&mut self, meeting: Meeting, now: Instant) -> Option<(Arc<ActorHandle>, Errand)> {
+        let there = |(_, news): &&(Instant, News)| {
+            let mut marks = news.marks.iter();
+            marks.any(|mark| mark.who == meeting.stays)
+        };
+        let to = self.abroad.values().find(there)?.1.from;
+        self.hand(meeting.goes, to, now)
+    }
+
+    /// Hands a star over to another patch, unless it is on its way
+    /// somewhere already.
+    fn hand(&mut self, star: u32, to: u32, now: Instant) -> Option<(Arc<ActorHandle>, Errand)> {
+        let to = Arc::clone(self.ferries.get(&to)?);
+        let member = self.stars.get_mut(&star).filter(|it| it.stays(now))?;
+        member.sent = Some(now);
+        let out = Errand::Go(Move { to, cluster: None });
+        Some((member.handle.clone()?, out))
+    }
+
+    /// Hands over the stars that have left this patch.
+    fn part_with(&mut self, marks: &[Mark], now: Instant) -> Errands {
+        let (patch, sky) = (self.patch, self.extent);
+        let strays = marks.iter().filter_map(|mark| {
+            let to = patch.strays(mark.well.body.at, sky)?;
+            Some((mark.who, to))
+        });
+        strays
+            .filter_map(|(star, to)| self.hand(star, to, now))
+            .collect()
+    }
+
+    /// What there is in the other patches, as it is now: the stars that are
+    /// close to here, everything else as crowds, and the clusters.
+    fn beyond(&self, now: Instant) -> (Vec<Mark>, Vec<Mark>, Vec<Site>) {
+        let (mut near, mut far, mut sites) = (Vec::new(), Vec::new(), Vec::new());
+        for (heard, news) in self.abroad.values() {
+            let ago = between(*heard, now);
+            for mark in &news.marks {
+                let mark = mark.later(ago);
+                if mark.who == CROWD {
+                    far.push(mark);
+                } else if !self.stars.contains_key(&mark.who) && !self.homes.contains_key(&mark.who)
+                {
+                    near.push(mark);
+                }
+            }
+            sites.extend(news.sites.iter().map(|site| Site {
+                hub: site.hub.later(ago),
+                ..*site
+            }));
+        }
+        (near, far, sites)
+    }
+
+    /// Tells the other patches what this one looks like from there.
+    fn news(&self, marks: &[Mark], sites: &[Site]) -> Vec<(Arc<ActorHandle>, News)> {
+        if self.ferries.is_empty() {
+            return Vec::new();
+        }
+        let own = Masses::new(marks);
+        let steady = 2.0 * TICK.as_secs_f64();
+        let ferries = self.ferries.iter().map(|(to, ferry)| {
+            let corners = self.patch.corners(*to, self.extent);
+            let news = News {
+                from: self.patch.nth,
+                marks: own.seen(corners, |well| crowd(well, steady)),
+                sites: sites.to_vec(),
+            };
+            (Arc::clone(ferry), news)
+        });
+        ferries.collect()
+    }
+
+    /// The patches in which an explosion here is felt.
+    fn shaken(&self, blast: &Blast) -> Vec<Arc<ActorHandle>> {
+        let far = BLAST * blast.might;
+        let ferries = self
+            .ferries
+            .iter()
+            .filter(|(to, _)| off(self.patch.corners(**to, self.extent), blast.at) < far);
+        ferries.map(|(_, ferry)| Arc::clone(ferry)).collect()
     }
 
     /// Has one star become part of another, unless either is to meet
@@ -543,6 +650,10 @@ impl Region {
     /// Tells a star to move into a cluster, or has it wait until that
     /// has started.
     fn send(&mut self, star: u32, cluster: u32) -> Option<(Arc<ActorHandle>, Errand)> {
+        if !self.clusters.contains_key(&cluster) {
+            // It is in another patch, and so is to be the star.
+            return self.hand(star, Patch::home(cluster), Instant::now());
+        }
         let inner = self.clusters.get_mut(&cluster)?;
         let member = self.stars.get_mut(&star)?;
         member.sent = Some(Instant::now());
@@ -723,9 +834,11 @@ impl Making {
         };
         let well = sum(&crowd).well();
         crowd.retain(|star| well.holds(star.well.body.at, star.well.speed));
-        let clear = model.clusters.values().all(|inner| {
-            let far = span(inner.hub.body.at, well.body.at);
-            far - room > inner.hub.radius * reach
+        let abroad = model.abroad.values().flat_map(|(_, news)| &news.sites);
+        let hubs = model.clusters.values().map(|inner| &inner.hub);
+        let clear = hubs.chain(abroad.map(|site| &site.hub)).all(|hub| {
+            let far = span(hub.body.at, well.body.at);
+            far - room > hub.radius * reach
         });
         if crowd.len() < QUORUM || !clear {
             return;
@@ -847,6 +960,12 @@ impl Making {
                 member.at = burst.at;
             }
             let hit = model.struck(burst.at, burst.might);
+            let blast = Blast {
+                at: burst.at,
+                heat: burst.heat,
+                might: burst.might,
+            };
+            let shaken = model.shaken(&blast);
             let mut matter = burst.matter;
             let weights: Vec<f64> = hit.iter().map(|(_, force, _)| *force).collect();
             let parts = if hit.is_empty() {
@@ -866,13 +985,8 @@ impl Making {
                     carry(star, shock, matter, &mut lost).await;
                 }
                 recover(Some(&me), lost).await;
-                if let Some(around) = around {
-                    let blast = Blast {
-                        at: burst.at,
-                        heat: burst.heat,
-                        might: burst.might,
-                    };
-                    tell(&around, blast).await;
+                for other in around.iter().chain(&shaken) {
+                    tell(other, blast).await;
                 }
             })
         });
@@ -881,18 +995,20 @@ impl Making {
             count.count();
             let blast = *ctx.message();
             let hit = actor.model.struck(blast.at, blast.might);
+            let shaken = actor.model.shaken(&blast);
             Reply::pending(async move {
-                for (star, force, kick) in &hit {
-                    // Its matter stays in the cluster. Out here it is
-                    // only felt.
-                    let shock = Shock {
-                        heat: blast.heat * force,
-                        matter: Matter::default(),
-                        kick: *kick,
-                    };
-                    tell(star, shock).await;
+                rumble(hit, blast).await;
+                for other in &shaken {
+                    tell(other, blast).await;
                 }
             })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Aftershock>(move |actor, ctx| {
+            count.count();
+            let Aftershock(blast) = *ctx.message();
+            let hit = actor.model.struck(blast.at, blast.might);
+            Reply::pending(async move { rumble(hit, blast).await })
         });
     }
 
@@ -961,6 +1077,11 @@ impl Making {
             making.watch.count();
             let enrol = *ctx.message();
             actor.model.spare.remove(&enrol.star);
+            if actor.model.around.is_none() {
+                // It may come from another patch, where it has lived.
+                let lives = actor.model.lives.entry(enrol.star).or_default();
+                *lives = enrol.life.max(*lives);
+            }
             if let Some(cluster) = actor.model.homes.remove(&enrol.star) {
                 making.watch.report(Sighting::Thrown {
                     star: enrol.star,
@@ -1008,7 +1129,7 @@ impl Making {
             member.mass += matter.mass();
             if model.around.is_none() && remains.is_none() {
                 // The gas between the stars gathers anywhere.
-                member.at = model.extent.anywhere(&mut model.dice);
+                member.at = model.patch.anywhere(model.extent, &mut model.dice);
                 member.speed = model.currents.at(member.at);
             }
             let welcome = Welcome {
@@ -1047,7 +1168,7 @@ impl Making {
             let at = plus(model.hub.body.at, scaled((cos, sin), far));
             (at, model.hub.swirl(at, &model.within(Instant::now())))
         } else {
-            let at = model.extent.anywhere(&mut model.dice);
+            let at = model.patch.anywhere(model.extent, &mut model.dice);
             (at, model.currents.at(at))
         };
         let enrol = Enrol {
@@ -1151,6 +1272,13 @@ impl Making {
                 tell(&handle, Decree(laws)).await;
                 run(moving).await;
             })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<News>(move |actor, ctx| {
+            count.count();
+            let news = ctx.message().clone();
+            actor.model.abroad.insert(news.from, (Instant::now(), news));
+            Reply::ready()
         });
         let count = self.watch.clone();
         region.mutate_on::<Roamed>(move |actor, ctx| {
@@ -1342,27 +1470,41 @@ impl Making {
             };
             self.form(actor, grant);
         }
-        let errands = self.sort(actor);
+        let (errands, news) = self.sort(actor);
         Box::pin(async move {
             run(errands).await;
             endowed(served, &me).await;
+            for (ferry, news) in news {
+                tell(&ferry, news).await;
+            }
         })
     }
 
     /// Adds up the marks of the sky, and finds out what comes of them.
-    fn sort(&self, actor: &mut ManagedActor<Started, Region>) -> Errands {
+    fn sort(
+        &self,
+        actor: &mut ManagedActor<Started, Region>,
+    ) -> (Errands, Vec<(Arc<ActorHandle>, News)>) {
         let model = &mut actor.model;
         if model.first.is_some() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let now = Instant::now();
-        let marks = model.marks(now);
-        let fabric = Fabric::sky(marks.clone(), model.sites(now), now);
+        let (own, mut sites) = (model.marks(now), model.sites(now));
+        let news = model.news(&own, &sites);
+        let (near, far, others) = model.beyond(now);
+        let marks = [own.as_slice(), &near].concat();
+        // They are looked up by their number.
+        sites.extend(others);
+        sites.sort_unstable_by_key(|site| site.cluster);
+        let all = [marks.as_slice(), &far].concat();
+        let fabric = Fabric::sky(all, sites, now);
         let mut errands = model.capture(&fabric, now);
         errands.extend(model.cross(&marks, now));
+        errands.extend(model.part_with(&own, now));
         self.gather(actor, &fabric, now);
         actor.model.publish(fabric);
-        errands
+        (errands, news)
     }
 
     /// Answers the onlooker: passes heat on, says where a star is, takes

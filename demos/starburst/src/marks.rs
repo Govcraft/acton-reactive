@@ -7,6 +7,7 @@
 //! feelers cross, the region knows which two stars will meet, and when.
 
 use crate::flight::{Course, Feeler, Pulls};
+use crate::patch;
 use crate::space::{
     approach, captures, dot, horizon, length, plus, scaled, spiral, spirals, tears, width, Body,
     Point, Well, GRAVITY, HIT, SOFT, TOUCH,
@@ -27,6 +28,22 @@ pub struct Mark {
     /// The way it takes, and how many seconds of that were over.
     pub path: Feeler,
     pub gone: f64,
+}
+
+impl Mark {
+    /// The same mark some `seconds` later: whose it is has gone on.
+    #[must_use]
+    pub fn later(&self, seconds: f64) -> Self {
+        let gone = self.gone + seconds;
+        let (at, speed) = self.path.by(gone);
+        let mut well = self.well;
+        (well.body.at, well.speed) = (at, speed);
+        Self {
+            well,
+            gone,
+            ..*self
+        }
+    }
 }
 
 /// How many times its own width a part of the sky has to be away before
@@ -170,6 +187,29 @@ impl Masses {
     /// Each of them.
     pub fn each(&self) -> &[Mark] {
         &self.marks
+    }
+
+    /// What of them there is to feel between two corners: each mark that
+    /// is close to there, and every part further off as one mass, which is
+    /// made a mark by `crowd`.
+    pub fn seen(&self, corners: (Point, Point), crowd: impl Fn(Well) -> Mark) -> Vec<Mark> {
+        let mut seen = Vec::new();
+        let mut next = 0;
+        while let Some(part) = self.parts.get(next) {
+            let across = plus(part.high, scaled(part.low, -1.0));
+            let middle = scaled(plus(part.low, part.high), 0.5);
+            let half = across.0.max(across.1) / 2.0;
+            let (first, last) = part.marks;
+            if patch::off(corners, middle) - half > (2.0 * OPEN).mul_add(half, DOUBT) {
+                seen.push(crowd(part.whole));
+                next = part.past;
+            } else {
+                let near = self.marks.get(first..last).unwrap_or_default();
+                seen.extend_from_slice(near);
+                next += 1;
+            }
+        }
+        seen
     }
 
     /// Lets a star feel all of them, `ago` seconds after they were sorted.
@@ -840,5 +880,39 @@ mod tests {
         .venture((0.0, 0.02), SHORTEST, 3.6, SKY);
         let course = Course::along(&path, 0.1);
         assert!(length(plus(course.by(0.2).0, scaled(path.by(0.3).0, -1.0))) < 1e-12);
+    }
+
+    #[test]
+    fn from_another_patch_the_near_is_seen_star_by_star_and_the_rest_as_crowds() {
+        let marks: Vec<Mark> = crate::space::scatter(3000, SKY, &mut Dice::new(9))
+            .into_iter()
+            .zip(0..)
+            .map(|(at, who)| mark(who, at, (0.0, 0.0), 0.5))
+            .collect();
+        let sorted = Masses::new(&marks);
+        let corners = ((SKY.wide, 0.0), (2.0 * SKY.wide, SKY.tall));
+        let crowd = |well: Well| Mark {
+            who: u32::MAX,
+            well,
+            ..Mark::default()
+        };
+        let seen = sorted.seen(corners, crowd);
+        // Nothing is missing and nothing counts twice.
+        let all: f64 = seen.iter().map(|mark| mark.well.body.mass).sum();
+        assert!((all - 1500.0).abs() < 1e-6, "{all}");
+        assert!(seen.len() < 900, "{}", seen.len());
+        let near = |mark: &&Mark| SKY.wide - mark.well.body.at.0 < 0.03;
+        let each = seen.iter().filter(|mark| mark.who != u32::MAX);
+        assert_eq!(each.filter(near).count(), marks.iter().filter(near).count());
+        // It pulls as it would if every star was there.
+        for at in [(SKY.wide + 0.02, 0.5), (SKY.wide + 0.5, 0.1)] {
+            let pull = |marks: &[Mark]| {
+                let pulls = marks.iter().map(|mark| mark.well.field(at));
+                pulls.fold((0.0, 0.0), plus)
+            };
+            let (truly, felt) = (pull(&marks), pull(&seen));
+            let off = length(plus(felt, scaled(truly, -1.0))) / length(truly);
+            assert!(off < 0.02, "{off} at {at:?}");
+        }
     }
 }

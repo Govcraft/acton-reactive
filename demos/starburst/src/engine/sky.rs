@@ -1,7 +1,10 @@
 //! The sky as a whole: starting it, and answering whoever looks at it.
 
+use super::abroad::{ferry, Letter};
 use super::fabric::Fabric;
-use super::messages::{Audit, Decree, Describe, Enrol, Find, FirstLight, Found, Pour, Survey};
+use super::messages::{
+    Aftershock, Audit, Decree, Describe, Enrol, Find, FirstLight, Found, Pour, Survey,
+};
 use super::region::{regional, First, Making, Region, TICK};
 use super::star::newborn;
 use super::watch::{Books, Dawn, Order, Report, Sighting, Watch};
@@ -15,6 +18,10 @@ use acton_reactive::runtime::mpsc::{UnboundedReceiver, UnboundedSender};
 use acton_reactive::runtime::sync::watch::Sender;
 use std::time::Duration;
 
+/// Where what is meant for other hosts goes: which patch it is for, and
+/// what it says.
+pub type Post = UnboundedSender<(u32, Letter)>;
+
 /// Starts the sky, then every star it begins with, for as long as
 /// someone is there to give it orders.
 async fn begin(
@@ -23,6 +30,7 @@ async fn begin(
     laws: Laws,
     watch: &Watch,
     orders: &UnboundedReceiver<Order>,
+    post: &Post,
 ) -> Result<ActorHandle, Trouble> {
     let making = Making {
         care: dawn.care,
@@ -36,7 +44,14 @@ async fn begin(
     sky.model.extent = dawn.extent;
     sky.model.seed = dawn.seed;
     sky.model.laws = laws;
-    sky.model.dice = Dice::new(u64::from(dawn.seed) ^ 0x5350_4143_4500_0000);
+    let own = u64::from(dawn.patch.nth) << 40;
+    sky.model.dice = Dice::new(u64::from(dawn.seed) ^ 0x5350_4143_4500_0000 ^ own);
+    sky.model.patch = dawn.patch;
+    sky.model.founded = dawn.patch.first();
+    for other in dawn.patch.others() {
+        let ferry = ferry(app, other, post.clone(), watch).await?;
+        sky.model.ferries.insert(other, ferry);
+    }
     let mut dice = Dice::new(u64::from(dawn.seed) ^ 0x4441_574e_0000_0000);
     let currents = Currents::new(dawn.extent, &mut dice);
     sky.model.currents = currents.clone();
@@ -47,12 +62,17 @@ async fn begin(
     });
     let sky = sky.start().await;
 
+    let mut stars = 0;
     for (index, at) in dawn.stars.iter().enumerate() {
         if orders.is_closed() {
             return Ok(sky);
         }
         let star = u32::try_from(index)?;
         let matter = Matter::pristine(laws.appetite(dice.roll()));
+        if dawn.patch.of(*at, dawn.extent) != dawn.patch.nth {
+            // Another host starts it.
+            continue;
+        }
         let enrol = Enrol {
             star,
             life: 0,
@@ -68,8 +88,8 @@ async fn begin(
             },
         };
         tell(&sky, enrol).await;
+        stars += 1;
     }
-    let stars = u32::try_from(dawn.stars.len())?;
     sky.ask_with_timeout(FirstLight(stars), Duration::from_secs(60))
         .await?;
     watch.report(Sighting::Ready(stars));
@@ -127,11 +147,15 @@ pub async fn tend(
     watch: Watch,
     mut orders: UnboundedReceiver<Order>,
     reports: UnboundedSender<Report>,
+    post: Post,
 ) -> Result<(), Trouble> {
     let mut app = ActonApp::launch_async().await;
-    let sky = begin(&mut app, &dawn, laws, &watch, &orders).await?;
+    let sky = begin(&mut app, &dawn, laws, &watch, &orders, &post).await?;
     while let Some(order) = orders.recv().await {
         match order {
+            Order::Deliver(Letter::News(news)) => tell(&sky, news).await,
+            Order::Deliver(Letter::Star(star)) => tell(&sky, star).await,
+            Order::Deliver(Letter::Blast(blast)) => tell(&sky, Aftershock(blast)).await,
             Order::Heat(stars, heat) => tell(&sky, Pour { stars, heat }).await,
             Order::Decree(laws) => {
                 // Every region passes them on before it does anything else,
@@ -178,8 +202,10 @@ mod tests {
             stars: vec![(0.2, 0.2), (0.8, 0.8)],
             care: Care::OneForOne,
             seed: 7,
+            ..Dawn::default()
         };
-        let sky = begin(&mut app, &dawn, Laws::default(), &watch, &desk)
+        let (post, _) = unbounded_channel();
+        let sky = begin(&mut app, &dawn, Laws::default(), &watch, &desk, &post)
             .await
             .expect("the sky starts");
         let formed = Sighting::Formed { star: 0, life: 0 };

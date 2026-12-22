@@ -3,7 +3,8 @@
 //! actors.
 
 use crate::dice::Dice;
-use crate::engine::{tend, Dawn, Order, Portrait, Punctuality, Report, Sighting, Watch};
+use crate::engine::{tend, Dawn, Letter, Order, Portrait, Punctuality, Report, Sighting, Watch};
+use crate::patch::Patch;
 use crate::space::{horizon, scatter, Care, Extent, GRAIN};
 use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -22,16 +23,28 @@ pub struct Field {
     orders: UnboundedSender<Order>,
     reports: UnboundedReceiver<Report>,
     troubles: UnboundedReceiver<String>,
+    letters: UnboundedReceiver<(u32, Letter)>,
 }
 
 #[wasm_bindgen]
 impl Field {
     /// Starts a sky of `stars` stars, `shape` times as wide as it is
-    /// high and as large as so many stars need. `care` says how every cluster will restart its stars: 0 one
-    /// for one, 1 one for all, 2 rest for one. The same `seed` scatters
-    /// the stars the same way.
+    /// high and as large as so many stars need. `care` says how every
+    /// cluster will restart its stars: 0 one for one, 1 one for all, 2 rest
+    /// for one. The same `seed` scatters the stars the same way.
+    ///
+    /// Several of these can share the sky. Then each looks after patch
+    /// `nth`, counted by rows, of so many `across` and `down`.
     #[wasm_bindgen(constructor)]
-    pub fn open(stars: u32, shape: f64, care: u32, seed: u32) -> Self {
+    pub fn open(
+        stars: u32,
+        shape: f64,
+        care: u32,
+        seed: u32,
+        nth: u32,
+        across: u32,
+        down: u32,
+    ) -> Self {
         let extent = Extent::of(stars, shape.clamp(1.0 / WIDEST, WIDEST));
         let dawn = Dawn {
             extent,
@@ -42,12 +55,18 @@ impl Field {
                 _ => Care::RestForOne,
             },
             seed,
+            patch: Patch {
+                nth,
+                across: across.max(1),
+                down: down.max(1),
+            },
         };
         let (watch, sightings) = Watch::new();
         let (orders, desk) = unbounded_channel();
         let (reporter, reports) = unbounded_channel();
         let (complaints, troubles) = unbounded_channel();
-        let tending = tend(dawn, Laws::default(), watch.clone(), desk, reporter);
+        let (post, letters) = unbounded_channel();
+        let tending = tend(dawn, Laws::default(), watch.clone(), desk, reporter, post);
         drop(acton_web::spawn(async move {
             if let Err(trouble) = tending.await {
                 complaints.send(trouble.to_string()).ok();
@@ -60,6 +79,7 @@ impl Field {
             orders,
             reports,
             troubles,
+            letters,
         }
     }
 
@@ -133,6 +153,23 @@ impl Field {
     /// Why the sky stopped, if it did.
     pub fn trouble(&mut self) -> Option<String> {
         self.troubles.try_recv().ok()
+    }
+
+    /// The next letter for another host of this sky, after the number of
+    /// the patch that one looks after. Whoever takes it has to deliver it:
+    /// there may be a star in it.
+    pub fn letter(&mut self) -> Option<Vec<f64>> {
+        let (to, letter) = self.letters.try_recv().ok()?;
+        let mut words = letter.written();
+        words.insert(0, f64::from(to));
+        Some(words)
+    }
+
+    /// Hands over a letter from another host, without the number in front.
+    pub fn deliver(&self, words: &[f64]) {
+        if let Some(letter) = Letter::read(words) {
+            self.order(Order::Deliver(letter));
+        }
     }
 
     fn order(&self, order: Order) {

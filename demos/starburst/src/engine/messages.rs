@@ -61,7 +61,7 @@ pub struct Left {
 
 /// A star hands itself over to the region it moves to.
 #[acton_message]
-#[derive(Copy)]
+#[derive(Copy, PartialEq)]
 pub struct Enrol {
     pub star: u32,
     pub life: u32,
@@ -100,12 +100,18 @@ pub struct Burst {
 /// A cluster tells the region around it of an explosion inside, for the
 /// stars out there that are near.
 #[acton_message]
-#[derive(Copy)]
+#[derive(Copy, PartialEq)]
 pub struct Blast {
     pub at: Point,
     pub heat: f64,
     pub might: f64,
 }
+
+/// An explosion in another patch of the sky, for the stars here that are
+/// near.
+#[acton_message]
+#[derive(Copy)]
+pub struct Aftershock(pub Blast);
 
 /// The region two stars are in tells one that it met the other and is
 /// to become part of it.

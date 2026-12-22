@@ -31,7 +31,7 @@ pub fn between(before: Instant, after: Instant) -> f64 {
 }
 
 /// A cluster, as the sky knows it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Site {
     pub cluster: u32,
     pub hub: Gathering,

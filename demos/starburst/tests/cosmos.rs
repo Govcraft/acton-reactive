@@ -60,14 +60,16 @@ impl Night {
             stars,
             care,
             seed: 7,
+            ..Dawn::default()
         };
+        let (post, _) = unbounded_channel();
         Self {
             stars: count,
             first: BTreeMap::new(),
             orders,
             seen,
             reports,
-            tending: runtime::spawn(tend(dawn, laws, watch, desk, reporter)),
+            tending: runtime::spawn(tend(dawn, laws, watch, desk, reporter, post)),
         }
     }
 
