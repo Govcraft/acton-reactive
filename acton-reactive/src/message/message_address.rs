@@ -20,37 +20,74 @@ use std::sync::{Arc, OnceLock};
 use acton_ern::Ern;
 
 use crate::common::ActorSender;
+use crate::message::{Envelope, Payload};
+use crate::runtime::mpsc::error::TrySendError;
+use crate::runtime::sync::oneshot;
 
 /// An actor's inbox and identity, shared by all messages on the same route.
 ///
-/// A private reply address keeps its own inbox. Its diagnostic identifier
+/// A private reply address holds one answer. Its diagnostic identifier
 /// is assigned on first use and shared by every clone.
 #[derive(Clone)]
 pub struct MessageAddress(Arc<Endpoint>);
 
 struct Endpoint {
-    channel: ActorSender,
+    route: Route,
     id: OnceLock<Ern>,
+}
+
+#[derive(Debug)]
+enum Route {
+    Inbox(ActorSender),
+    Reply(oneshot::Sender<Payload>),
+}
+
+pub(super) enum Delivery<'a> {
+    Accepted,
+    Closed,
+    Full(&'a ActorSender, Envelope),
 }
 
 impl MessageAddress {
     /// Pairs an actor's inbox sender with its identifier.
     pub fn new(address: ActorSender, sender: Ern) -> Self {
         Self(Arc::new(Endpoint {
-            channel: address,
+            route: Route::Inbox(address),
             id: OnceLock::from(sender),
         }))
     }
 
-    pub(crate) fn for_reply(channel: ActorSender) -> Self {
-        Self(Arc::new(Endpoint {
-            channel,
+    pub(crate) fn for_reply() -> (Self, oneshot::Receiver<Payload>) {
+        let (sender, receiver) = oneshot::channel();
+        let address = Self(Arc::new(Endpoint {
+            route: Route::Reply(sender),
             id: OnceLock::new(),
-        }))
+        }));
+        (address, receiver)
     }
 
+    /// Only an actor handle owns a regular inbox. A caller-supplied
+    /// address can also be a private reply and must use `admit`.
     pub(crate) fn channel(&self) -> &ActorSender {
-        &self.0.channel
+        match &self.0.route {
+            Route::Inbox(channel) => channel,
+            Route::Reply(_) => unreachable!("an actor handle always owns an inbox"),
+        }
+    }
+
+    /// Replies end at the caller. Only an actor can use a return route.
+    pub(super) fn admit(&self, message: Payload, reply_to: impl FnOnce() -> Self) -> Delivery<'_> {
+        match &self.0.route {
+            Route::Inbox(channel) => match channel.try_send(Envelope::new(message, reply_to())) {
+                Ok(()) => Delivery::Accepted,
+                Err(TrySendError::Closed(_)) => Delivery::Closed,
+                Err(TrySendError::Full(pending)) => Delivery::Full(channel, pending),
+            },
+            Route::Reply(slot) => match slot.send(message) {
+                Ok(()) => Delivery::Accepted,
+                Err(_) => Delivery::Closed,
+            },
+        }
     }
 
     pub(crate) fn id(&self) -> &Ern {
@@ -75,7 +112,7 @@ impl PartialEq for MessageAddress {
 impl fmt::Debug for MessageAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageAddress")
-            .field("address", self.channel())
+            .field("address", &self.0.route)
             .field("sender", self.id())
             .finish()
     }
@@ -96,7 +133,7 @@ mod tests {
 
     #[test]
     fn reply_addresses_are_unique_and_clones_share_the_first_observation() {
-        let reply = MessageAddress::for_reply(mpsc::channel(1).0);
+        let (reply, _receiver) = MessageAddress::for_reply();
         let copy = reply.clone();
         assert!(reply.0.id.get().is_none());
         let name = std::thread::scope(|scope| {
@@ -108,7 +145,7 @@ mod tests {
         assert_eq!(name, copy.name());
         assert_eq!(reply, copy);
 
-        let other = MessageAddress::for_reply(mpsc::channel(1).0);
+        let (other, _other_receiver) = MessageAddress::for_reply();
         assert_ne!(reply, other);
         assert_ne!(name, other.name());
     }

@@ -18,7 +18,7 @@
 //!
 //! # How a reply finds its way home
 //!
-//! Each call owns a private one-slot inbox. The request carries its
+//! Each call owns a single-use reply channel. The request carries its
 //! sending half as `reply_to`. A handler swaps the recipient and return
 //! addresses when it calls `ctx.reply_envelope()`. The reply therefore
 //! reaches the right caller even when several requests run concurrently.
@@ -51,15 +51,11 @@ use std::any::type_name;
 use std::fmt;
 use std::time::Duration;
 
-use crate::runtime::mpsc;
 use crate::runtime::sync::CancellationToken;
 use tracing::{instrument, trace};
 
-use crate::message::{Envelope, MessageAddress, MessageError, OutboundEnvelope, Payload};
+use crate::message::{MessageAddress, MessageError, OutboundEnvelope, Payload};
 use crate::traits::{ActonMessage, Request};
-
-/// The reply channel holds one slot, because `ask` awaits exactly one answer.
-const REPLY_CHANNEL_CAPACITY: usize = 1;
 
 /// How long [`ask`](crate::traits::ActorHandleInterface::ask) waits before giving up.
 ///
@@ -294,15 +290,18 @@ async fn exchange<R>(
 where
     R: Request,
 {
-    let (reply_sender, mut reply_receiver) = mpsc::channel::<Envelope>(REPLY_CHANNEL_CAPACITY);
-
     // Move the only reply sender into the request. Keeping a copy
     // through the receive would hide a handler that never replies.
-    let reply_address = MessageAddress::for_reply(reply_sender);
-    let envelope = Envelope::new(Payload::local(request), reply_address);
-    OutboundEnvelope::deliver(recipient.channel(), &cancellation_token, envelope).await?;
+    let (reply_address, reply_receiver) = MessageAddress::for_reply();
+    OutboundEnvelope::deliver(
+        &recipient,
+        &cancellation_token,
+        Payload::local(request),
+        move || reply_address,
+    )
+    .await?;
 
-    let reply = reply_receiver.recv().await.map(|envelope| envelope.message);
+    let reply = reply_receiver.await;
     trace!(replied = reply.is_some(), "ask completed");
 
     classify_reply::<R::Response>(reply)
