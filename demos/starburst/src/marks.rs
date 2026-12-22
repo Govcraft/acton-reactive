@@ -54,7 +54,7 @@ const OPEN: f64 = 2.0;
 /// than that, as a change of speed in a second. A star in a calm sky drifts
 /// a small share of the way to its neighbour in all the time it looks
 /// ahead, if it is off by this much.
-const SLIGHT: f64 = 2.0e-4;
+const SLIGHT: f64 = 1.0e-4;
 
 /// A part of the sky with no more marks than this is not divided.
 const FEW: usize = 4;
@@ -585,7 +585,7 @@ fn closest(one: &Swept, other: &Swept, ahead: f64) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Meeting, SLIGHT};
+    use super::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Meeting};
     use crate::dice::Dice;
     use crate::flight::{Course, Feeler, Pulls};
     use crate::space::{
@@ -661,17 +661,21 @@ mod tests {
         let mut each: Vec<u32> = sorted.each().iter().map(|mark| mark.who).collect();
         each.sort_unstable();
         assert!(each.into_iter().eq(0..800));
-        let (mut worst, mut squares) = (0.0f64, 0.0);
+        let (mut pulls, mut worst, mut squares) = (0.0, 0.0f64, 0.0);
         for who in 0..200 {
             let (felt, exact) = felt(&marks, who);
-            // A light part may be a slight amount off, and a heavy one a
-            // small share of how hard it pulls.
+            // Pulls that all but cancel out are small and the errors in
+            // them are not, so this is about how far off they are, and not
+            // about how large a share of the pull that is.
             let off = length(plus(felt, scaled(exact, -1.0)));
-            let off = off / 0.25f64.mul_add(length(exact), SLIGHT);
+            pulls += length(exact) / 200.0;
             worst = worst.max(off);
             squares += off * off / 200.0;
         }
-        assert!(squares.sqrt() < 0.5 && worst < 2.0, "{worst} {squares}");
+        // They pull more than thirty times as hard as that is off.
+        let usual = squares.sqrt();
+        assert!(pulls > 0.003, "{pulls}");
+        assert!(usual < 1.0e-4 && worst < 8.0e-4, "{usual} {worst}");
         assert_eq!(Masses::new(&[]).whole(), Well::default());
     }
 
