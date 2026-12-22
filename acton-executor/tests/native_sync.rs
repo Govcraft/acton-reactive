@@ -345,6 +345,38 @@ fn every_waiter_wakes_once_and_a_dropped_one_never() {
 }
 
 #[test]
+fn replacing_a_waiter_can_drop_a_waker_that_cancels_its_own_token() {
+    struct CancelOnDrop(CancellationToken);
+    impl Wake for CancelOnDrop {
+        fn wake(self: Arc<Self>) {
+            panic!("a replaced waker must never be called")
+        }
+    }
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+
+    let token = CancellationToken::new();
+    let mut wait = pin!(token.cancelled());
+    {
+        let first = Waker::from(Arc::new(CancelOnDrop(token.clone())));
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&first))
+            .is_pending());
+    }
+    let counter = Arc::<WakeCount>::default();
+    let replacement = Waker::from(counter.clone());
+    let mut cx = Context::from_waker(&replacement);
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    assert!(token.is_cancelled());
+    assert_eq!(counter.count(), 1);
+    assert!(wait.as_mut().poll(&mut cx).is_ready());
+}
+
+#[test]
 fn a_token_that_nothing_cancels_stays_pending() {
     let never = CancellationToken::never();
     let mut waiting = pin!(never.cancelled());

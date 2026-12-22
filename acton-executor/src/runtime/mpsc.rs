@@ -15,18 +15,16 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-mod admission;
 /// Delivery errors preserve ownership of an unsent message.
 pub mod error;
 
-use admission::Admission;
+use super::waiters::{Ticket, Waiters};
 use error::{SendError, TryRecvError, TrySendError};
 
 struct State<T> {
     messages: VecDeque<T>,
     reader: Option<Waker>,
-    admission: Admission,
-    next_writer: u64,
+    admission: Waiters,
 }
 
 struct Mailbox<T> {
@@ -81,7 +79,7 @@ impl<T> Mailbox<T> {
     #[inline]
     fn pop(mut queue: MutexGuard<'_, State<T>>) -> Result<T, TryRecvError> {
         if let Some(message) = queue.messages.pop_front() {
-            if matches!(queue.admission, Admission::Open(None) | Admission::Closed) {
+            if queue.admission.is_empty() {
                 return Ok(message);
             }
             let writer = queue.admission.pop();
@@ -103,7 +101,7 @@ impl<T> Mailbox<T> {
             return false;
         }
         let reader = queue.reader.take();
-        let writers = core::mem::replace(&mut queue.admission, Admission::Closed);
+        let writers = queue.admission.close();
         drop(queue);
         if self.closed.total_listeners() > 0 {
             self.closed.notify(usize::MAX);
@@ -120,7 +118,7 @@ impl<T> Mailbox<T> {
 // still retry admission because a concurrent try_send may fill that slot.
 struct Space<'a, T> {
     mailbox: &'a Mailbox<T>,
-    ticket: Option<u64>,
+    ticket: Option<Ticket>,
 }
 
 impl<T> Future for Space<'_, T> {
@@ -139,12 +137,7 @@ impl<T> Future for Space<'_, T> {
             drop(old);
             return Poll::Ready(());
         }
-        let key = *self.ticket.get_or_insert_with(|| {
-            let key = queue.next_writer;
-            queue.next_writer = key.checked_add(1).expect("mailbox ticket overflow");
-            key
-        });
-        let old = queue.admission.register(key, wake);
+        let old = queue.admission.register(&mut self.ticket, wake);
         drop(queue);
         drop(old);
         Poll::Pending
@@ -203,8 +196,7 @@ fn pair<T>(capacity: usize) -> (Producer<T>, Receiver<T>) {
         queue: AssertUnwindSafe(Mutex::new(State {
             messages: VecDeque::new(),
             reader: None,
-            admission: Admission::Open(None),
-            next_writer: 0,
+            admission: Waiters::new(),
         })),
         closed: Event::new(),
     });

@@ -7,59 +7,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, Weak,
     },
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
 };
+
+use super::super::waiters::{Ticket, Waiters};
 
 // Registration keys are private to a parent. The weak reference keeps its
 // allocation's address unique until the entry is removed.
 type Children = BTreeMap<usize, Weak<Node>>;
-
-/// Whoever waits for one signal. Nearly every token has a single waiter, the
-/// loop of its actor, so the first one needs no allocation.
-struct Waiters {
-    first: Option<(u64, Waker)>,
-    others: BTreeMap<u64, Waker>,
-    next: u64,
-}
-
-impl Waiters {
-    const fn new() -> Self {
-        Self {
-            first: None,
-            others: BTreeMap::new(),
-            next: 0,
-        }
-    }
-
-    /// Leaves a waker under `key`, or under a new one, and hands back the
-    /// waker it replaces, to be dropped once the lock is released.
-    fn wait(&mut self, key: &mut Option<u64>, waker: &Waker) -> Option<Waker> {
-        let key = *key.get_or_insert_with(|| {
-            self.next = self.next.wrapping_add(1);
-            self.next
-        });
-        if self.first.is_none() && !self.others.contains_key(&key) {
-            self.first = Some((key, waker.clone()));
-            return None;
-        }
-        let place = match &mut self.first {
-            Some((first, place)) if *first == key => Some(place),
-            _ => self.others.get_mut(&key),
-        };
-        match place {
-            Some(place) if place.will_wake(waker) => None,
-            Some(place) => Some(std::mem::replace(place, waker.clone())),
-            None => self.others.insert(key, waker.clone()),
-        }
-    }
-
-    fn leave(&mut self, key: u64) -> Option<Waker> {
-        if self.first.as_ref().is_some_and(|(first, _)| *first == key) {
-            return self.first.take().map(|(_, waker)| waker);
-        }
-        self.others.remove(&key)
-    }
-}
 
 struct Node {
     cancelled: AtomicBool,
@@ -93,23 +48,8 @@ impl Node {
     /// Wakes everybody who waits. The signal is already set, and a waiter
     /// checks it under the same lock before it registers, so none is missed.
     fn announce(&self) {
-        let Waiters { first, others, .. } = {
-            let mut waiters = self.waiters();
-            let next = waiters.next;
-            std::mem::replace(
-                &mut *waiters,
-                Waiters {
-                    next,
-                    ..Waiters::new()
-                },
-            )
-        };
-        if let Some((_, waker)) = first {
-            waker.wake();
-        }
-        for waker in others.into_values() {
-            waker.wake();
-        }
+        let waiters = self.waiters().close();
+        waiters.wake_all();
     }
 
     fn mark(&self) -> Children {
@@ -262,7 +202,7 @@ impl fmt::Debug for CancellationToken {
 pub struct WaitForCancellationFutureOwned {
     token: CancellationToken,
     // Where its waker is registered, from the first poll that has to wait.
-    key: Option<u64>,
+    key: Option<Ticket>,
 }
 
 impl Future for WaitForCancellationFutureOwned {
@@ -273,12 +213,26 @@ impl Future for WaitForCancellationFutureOwned {
         let Some(node) = &token.0 else {
             return Poll::Pending;
         };
+        if let Some(id) = *key {
+            let waiters = node.waiters();
+            if token.is_cancelled() {
+                return Poll::Ready(());
+            }
+            if waiters.will_wake(id, cx.waker()) {
+                return Poll::Pending;
+            }
+        } else if token.is_cancelled() {
+            return Poll::Ready(());
+        }
+        // A foreign waker's clone or drop may reenter this token. Neither
+        // runs under its lock, including on the early return below.
+        let wake = cx.waker().clone();
         let mut waiters = node.waiters();
         // Checked under the lock that announce takes after setting the signal.
         if token.is_cancelled() {
             return Poll::Ready(());
         }
-        let old = waiters.wait(key, cx.waker());
+        let old = waiters.register(key, wake);
         drop(waiters);
         drop(old);
         Poll::Pending
@@ -288,7 +242,7 @@ impl Future for WaitForCancellationFutureOwned {
 impl Drop for WaitForCancellationFutureOwned {
     fn drop(&mut self) {
         if let (Some(node), Some(key)) = (&self.token.0, self.key) {
-            let old = node.waiters().leave(key);
+            let old = node.waiters().remove(key);
             drop(old);
         }
     }

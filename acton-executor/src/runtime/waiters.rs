@@ -1,0 +1,147 @@
+//! Waker storage for bounded senders and cancellation. Each caller owns a
+//! ticket for as long as it waits. Keep one registration in the enclosing
+//! object and allocate an ordered index only while callers contend.
+
+use core::{num::NonZeroU64, task::Waker};
+use std::collections::BTreeMap;
+
+pub(super) type Ticket = NonZeroU64;
+
+enum Entries {
+    Open(Option<(Ticket, Waker)>),
+    Contended(BTreeMap<Ticket, Waker>),
+    Closed,
+}
+
+pub(super) struct Waiters {
+    entries: Entries,
+    last: u64,
+}
+
+impl Waiters {
+    pub(super) const fn new() -> Self {
+        Self {
+            entries: Entries::Open(None),
+            last: 0,
+        }
+    }
+
+    pub(super) const fn is_closed(&self) -> bool {
+        matches!(self.entries, Entries::Closed)
+    }
+
+    pub(super) const fn is_empty(&self) -> bool {
+        matches!(self.entries, Entries::Open(None) | Entries::Closed)
+    }
+
+    pub(super) fn will_wake(&self, key: Ticket, wake: &Waker) -> bool {
+        match &self.entries {
+            Entries::Open(Some((id, old))) => *id == key && old.will_wake(wake),
+            Entries::Contended(map) => map.get(&key).is_some_and(|old| old.will_wake(wake)),
+            _ => false,
+        }
+    }
+
+    /// Return the previous waker for destruction outside the lock. A selected
+    /// writer that lost its slot to a `try_send` keeps its original ticket.
+    pub(super) fn register(&mut self, ticket: &mut Option<Ticket>, wake: Waker) -> Option<Waker> {
+        let key = *ticket.get_or_insert_with(|| {
+            let next = Ticket::new(self.last.wrapping_add(1)).expect("waiter tickets exhausted");
+            self.last = next.get();
+            next
+        });
+        match &mut self.entries {
+            Entries::Open(slot) => {
+                if let Some((id, previous)) = slot.take() {
+                    if id != key {
+                        self.entries =
+                            Entries::Contended(BTreeMap::from([(id, previous), (key, wake)]));
+                        return None;
+                    }
+                    *slot = Some((key, wake));
+                    return Some(previous);
+                }
+                *slot = Some((key, wake));
+                None
+            }
+            Entries::Contended(map) => map.insert(key, wake),
+            Entries::Closed => unreachable!("a closed queue rejects new registrations"),
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: Ticket) -> Option<Waker> {
+        match &mut self.entries {
+            Entries::Open(slot) => slot.take_if(|(id, _)| *id == key).map(|(_, w)| w),
+            Entries::Contended(map) => {
+                let old = map.remove(&key);
+                if map.is_empty() {
+                    self.entries = Entries::Open(None);
+                }
+                old
+            }
+            Entries::Closed => None,
+        }
+    }
+
+    pub(super) fn pop(&mut self) -> Option<Waker> {
+        match &mut self.entries {
+            Entries::Open(slot) => slot.take().map(|(_, w)| w),
+            Entries::Contended(map) => {
+                let next = map.pop_first().map(|(_, w)| w);
+                if map.is_empty() {
+                    self.entries = Entries::Open(None);
+                }
+                next
+            }
+            Entries::Closed => None,
+        }
+    }
+
+    /// Detach wakers under the caller's lock. Wake them after unlocking.
+    pub(super) const fn close(&mut self) -> Self {
+        Self {
+            entries: core::mem::replace(&mut self.entries, Entries::Closed),
+            last: self.last,
+        }
+    }
+
+    pub(super) fn wake_all(self) {
+        match self.entries {
+            Entries::Open(Some((_, wake))) => wake.wake(),
+            Entries::Contended(map) => {
+                for wake in map.into_values() {
+                    wake.wake();
+                }
+            }
+            Entries::Closed | Entries::Open(None) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queue_that_drains_releases_the_index_and_keeps_the_ticket_order() {
+        let mut slots = Waiters::new();
+        let (mut a, mut b, mut c) = (None, None, None);
+        let register = |slots: &mut Waiters, ticket: &mut Option<Ticket>| {
+            assert!(slots.register(ticket, Waker::noop().clone()).is_none());
+        };
+        register(&mut slots, &mut a);
+        register(&mut slots, &mut b);
+        assert!(slots.pop().is_some());
+        assert!(slots.remove(a.unwrap()).is_none());
+        assert!(slots.remove(b.unwrap()).is_some());
+        assert!(slots.is_empty());
+        register(&mut slots, &mut c);
+        assert!(matches!(slots.entries, Entries::Open(Some(_))));
+        // An earlier nomination lost the race for the last mailbox slot.
+        register(&mut slots, &mut a);
+        assert!(slots.pop().is_some());
+        assert!(slots.will_wake(c.unwrap(), Waker::noop()));
+        assert!(slots.pop().is_some());
+        assert!(slots.is_empty());
+    }
+}

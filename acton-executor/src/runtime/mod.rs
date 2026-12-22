@@ -24,6 +24,7 @@ pub mod sync;
 pub mod task;
 pub mod time;
 mod tracker;
+mod waiters;
 
 use pool::Pool;
 use task::JoinHandle;
