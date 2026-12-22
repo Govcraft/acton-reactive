@@ -99,7 +99,9 @@ crosses the edge moves to the ferry the way it would move to a cluster,
 and the ferry sends it across as a letter. The other side starts it again
 with all that it was. Every 0.4 seconds the patches also tell each other
 what they look like: near stars one by one, distant ones as crowds. So
-stars feel, meet and orbit each other across the edges.
+stars feel, meet and orbit each other across the edges. The edges move
+once a second towards the busier side, so that no worker has much more to
+do than another.
 
 The page starts with fewer stars on a computer with fewer cores.
 
@@ -155,15 +157,17 @@ cargo run --release --example observatory -- 15 4800
 
 - The laws are real and the numbers are not. Light is slow and stars are
   few, so that a galaxy forms in a minute.
-- The sky is much larger than the screen, which shows the middle of it. It has edges, and what reaches them bounces off out of
-  sight. Space expands just enough to keep an evenly filled sky from
+- The sky is much larger than the screen, which shows the middle of it. It
+  has edges, and what reaches them bounces off out of sight. Space expands just enough to keep an evenly filled sky from
   falling into its middle, and a wide halo of dark matter gently pulls back
   what flies off.
-- Real stars hardly ever run into each other. In a flat sky
-  their ways cross all the time, so common stars pass each other unless
-  they really touch. Heavy ones draw others in, and in a crowded middle one
-  of them can grow until it collapses.
-- 100,000 stars take about a gigabyte of memory.
+- Real stars hardly ever run into each other. In a flat sky their ways
+  cross all the time, so far more of them become one here, and every time
+  the star that is left flares up. Of 100,000 stars about 64,000 are left
+  after five seconds and about 8,000 after a minute.
+- 100,000 stars take about 0.9 GB in the workers, and the page itself some
+  more. A browser never gets that back from a worker, however few stars are
+  left.
 - A panic aborts a WebAssembly module, so a supernova stops the star's
   actor instead of making it panic. Its supervisor restarts it either way.
 - The page draws with WebGL and needs a browser that has it switched on.
