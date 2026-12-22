@@ -22,12 +22,11 @@ const STARS_A_GIGABYTE = 125000;
 const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3], [4, 4]];
 // How many words the actors say one thing in.
 const WORDS = 7;
-// How many stars fill a window. A sky of more is drawn no smaller: it goes
-// on further beyond the edges, and the window never shows more than half of
-// its width.
+// How many stars fill a window, at most and by its size in pixels. A sky of
+// more is drawn no smaller, and one of fewer no larger: the window shows as
+// much space whatever the number is, and there is more beyond its edges.
 const FULL = 12000;
 const ROOM = 95;
-const WIDEST_VIEW = 0.5;
 // How much light a star gains for a moment when it
 // takes in one of its own mass, and how quickly that fades again.
 const FLARE = 1.6;
@@ -589,7 +588,7 @@ async function open() {
   // The canvas takes its final size once the type is in.
   await document.fonts.ready;
   const sky = $("sky");
-  const [grain, widest, massive, limit] = Field.measures();
+  const [grain, widest, massive, limit, roomy] = Field.measures();
   const mostClusters = Math.ceil(MOST / 6) + 1;
 
   const largest = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
@@ -779,7 +778,7 @@ async function open() {
   let wide = 1;
   let tall = 1;
   // How much of the width and of the height of the sky the screen shows.
-  let shown = WIDEST_VIEW;
+  let shown = 1;
   /** How many stars this window has room for. */
   const windowful = () => Math.min(FULL, (canvas.clientWidth * canvas.clientHeight) / ROOM);
   /** Where in the window a place is that arrived as two shares of the sky. */
@@ -800,7 +799,7 @@ async function open() {
     wipe();
     looks.fill(-1);
     hover(-1);
-    shown = Math.min(WIDEST_VIEW, Math.sqrt(windowful() / stars));
+    shown = Math.sqrt(windowful() / Math.max(stars, roomy));
     [wide, tall] = Array.from(Field.extent(stars, shape), (side) => side * shown);
     plan = grid(stars);
     borders = Field.borders(...plan);
