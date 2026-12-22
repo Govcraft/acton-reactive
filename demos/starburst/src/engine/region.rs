@@ -1766,7 +1766,7 @@ mod tests {
         // A heavy one passes the first by, a good way off.
         let first = member(&handle, (0.5, 0.5), (0.0, 0.0), 0.4);
         region.stars.insert(1, first);
-        let heavy = member(&handle, (0.49, 0.502), (0.03, 0.0), 60.0);
+        let heavy = member(&handle, (0.49, 0.508), (0.03, 0.0), 90.0);
         region.stars.insert(2, heavy);
         let told = |region: &mut Region, now: Instant| {
             let errands = region.cross(&region.marks(now), now);

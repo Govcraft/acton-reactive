@@ -1,6 +1,6 @@
 // Draws the sky and carries the pointer to the actors. Every star is
-// drawn from the two vectors it reports, where it is and how it moves,
-// and from nothing else. What pulls on it, when it explodes, which
+// drawn from the way it says it will take until its next report, and from
+// nothing else. What pulls on it, when it explodes, which
 // cluster takes it in and what is left of it is decided in WebAssembly,
 // by the actors themselves.
 
@@ -14,8 +14,8 @@ const CARE = [
 ];
 const MOST = 100000;
 // How many stars one worker looks after, and how the sky can be divided.
-const STARS_A_WORKER = 12500;
-const GRIDS = [[1, 1], [2, 1], [2, 2], [3, 2], [4, 2]];
+const STARS_A_WORKER = 8500;
+const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3]];
 // How many words the actors say one thing in.
 const WORDS = 7;
 // How many stars fill a window. A sky of more is drawn no smaller: it goes
@@ -24,6 +24,11 @@ const WORDS = 7;
 const FULL = 12000;
 const ROOM = 95;
 const WIDEST_VIEW = 0.5;
+// How much light a star gains for a moment when it
+// takes in one of its own mass, and how quickly that fades again.
+const FLARE = 1.6;
+const FLARE_MS = 500;
+
 // How long the flash of a supernova takes, how long its gas glows, and
 // how long that keeps going the way its star went.
 const FLASH_MS = 2600;
@@ -351,12 +356,19 @@ const CLOUD_WIDTH = 12;
 // The larger a cloud, the coarser the sheet it can be drawn on without
 // losing any of its threads. Each sheet has half the size of the one before,
 // and takes the clouds that are this many of its pixels in radius, or more.
-const SHEETS = 3;
+const SHEETS = 4;
 const SHEET_LEAST = 64;
+// A frame that takes longer than this comes too late for a screen that
+// shows sixty a second. One this short leaves time to spare.
+const LATE_MS = 18.2;
+const EARLY_MS = 17.2;
+
 /** Which sheet suits a cloud with this radius on the finest, and how much of
- * it is to be drawn on the next one already, so that it changes unseen. */
-function sheetFor(radius) {
-  const level = Math.min(SHEETS - 1, Math.max(0, Math.log2(radius / SHEET_LEAST)));
+ * it is to be drawn on the next one already, so that it changes unseen. The
+ * coarsest is only for when there is too much gas to draw it all in time:
+ * `haste` says by how many sheets every cloud moves on. */
+function sheetFor(radius, haste) {
+  const level = Math.min(SHEETS - 1, Math.max(0, Math.min(SHEETS - 2, Math.log2(radius / SHEET_LEAST)) + haste));
   const on = Math.floor(level);
   const over = Math.max(0, (level - on - 0.75) * 4);
   return [on, over * over * (3 - 2 * over)];
@@ -468,6 +480,8 @@ function blank() {
     // pull on it bends that, where it ends, and how fast it is by then.
     way: { bendX: floats(), bendY: floats(), turnX: floats(), turnY: floats(), toX: floats(), toY: floats(), thenX: floats(), thenY: floats(), lasts: floats() },
     fadedAt: new Float64Array(MOST).fill(-1e9),
+    flare: new Float32Array(MOST),
+    flaredAt: new Float64Array(MOST).fill(-1e9),
     // How many stars are within its disc now, if it is a singularity, and
     // the same number as its glow follows it.
     inside: floats(),
@@ -816,6 +830,10 @@ async function open() {
         s.clusters.delete(who);
       } else if (who >= MOST) {
         continue;
+      } else if (kind === 0) {
+        // It took in another star, and the energy of that lights it up.
+        s.flare[who] = b / 255;
+        s.flaredAt[who] = now;
       } else if (kind === 1) {
         follow(who, words, index);
         s.seenAt[who] = now;
@@ -999,7 +1017,7 @@ async function open() {
     $("label-heat").textContent = `At ${percent(portrait.heat)} of the heat it can take. ${fate}`;
     const others = kinOf(portrait.star).length - 1;
     const along = others === 0 ? "only this star starts again" : `${whole.format(others)} more start again with it`;
-    const pace = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the screen's height a second and pulls on the ${portrait.neighbours} bodies closest to it.`;
+    const pace = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the screen's height a second and reckons with the ${portrait.neighbours} bodies closest to it one by one.`;
     $("label-care").textContent = bound ? `${pace} Its cluster restarts ${CARE[care].how}: if it explodes, ${along}.` : pace;
     $("label-ern").textContent = `This entry is its reply to a message. It answers as ${portrait.name}`;
     const label = $("label");
@@ -1058,11 +1076,17 @@ async function open() {
   const lenses = [];
   let before = performance.now();
   let turn = 0;
+  // How long a frame takes lately, and how much coarser gas is drawn for it.
+  let pace = 1000 / 60;
+  let haste = 0;
   function frame(now) {
     // This comes first, so that an error in one frame does not stop the sky.
     requestAnimationFrame(frame);
     const passed = Math.min(0.1, (now - before) / 1000);
     before = now;
+    pace += (passed * 1000 - pace) * 0.1;
+    if (pace > LATE_MS && sheets.some((sheet) => sheet.count > 0)) haste = Math.min(2.5, haste + 0.03);
+    else if (pace < EARLY_MS) haste = Math.max(0, haste - 0.002);
 
     const ease = 1 - Math.exp(-passed * 7);
     const glide = 1 - Math.exp(-passed * 8);
@@ -1139,12 +1163,12 @@ async function open() {
       const known = lit || !s.placed[star] || s.fresh[star];
       s.inView[star] = 1;
       s.fresh[star] = 0;
-      const pace = known ? ease : 1;
-      drawn.light[star] += (told.light[star] - drawn.light[star]) * pace;
-      drawn.warmth[star] += (told.warmth[star] - drawn.warmth[star]) * pace;
-      drawn.swell[star] += (told.swell[star] - drawn.swell[star]) * pace;
+      const step = known ? ease : 1;
+      drawn.light[star] += (told.light[star] - drawn.light[star]) * step;
+      drawn.warmth[star] += (told.warmth[star] - drawn.warmth[star]) * step;
+      drawn.swell[star] += (told.swell[star] - drawn.swell[star]) * step;
       // A singularity swells for a while when it takes in another.
-      drawn.mass[star] += (told.mass[star] - drawn.mass[star]) * (known && kind === HOLE ? swell : pace);
+      drawn.mass[star] += (told.mass[star] - drawn.mass[star]) * (known && kind === HOLE ? swell : step);
       const look = points * 4;
       looks[look] = -1;
       spots[points * 2] = places[px];
@@ -1181,6 +1205,7 @@ async function open() {
         // A red giant swells ever faster until it ends.
         looks[look + 2] = (0.55 + 0.75 * Math.sqrt(drawn.mass[star])) * (1 + 1.5 * s.drawn.swell[star] ** 2);
       }
+      if (kind !== HOLE) looks[look] += fade * FLARE * s.flare[star] * Math.exp((s.flaredAt[star] - now) / FLARE_MS);
       looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
     // Every star that is within a disc now feeds it, and so does one that
@@ -1238,7 +1263,7 @@ async function open() {
       const hot = blast.shed ? blast.form : Math.min(1, Math.max(0, (force - 0.9) / 1.3));
       const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
       const light = room * shine * (0.7 + 0.35 * force);
-      const [on, over] = sheetFor((radius * ratio) / 2);
+      const [on, over] = sheetFor((radius * ratio) / 2, haste);
       for (const [level, part] of [[on, 1 - over], [on + 1, over]]) {
         if (part === 0) continue;
         const sheet = sheets[SHEETS - 1 - level];

@@ -1,7 +1,7 @@
 # Starburst
 
 A night sky in a web page, in which every star is an Acton actor. Up to
-12,000 of them run in one browser tab, with no server and no threads.
+100,000 of them run in one browser tab, with no server.
 
 ```shell
 make starburst
@@ -15,16 +15,24 @@ the page has to come from the local server the command starts.
 ## What you are looking at
 
 Each star is a managed actor. Its state holds where it is, how fast it
-moves and what it is made of, and nobody else can change that. It tells
-its neighbours how hard it pulls, and moves by the pulls it is told
-about. Clusters, orbits and galaxies come out of that. No code lays them
-out.
+moves and what it is made of, and nobody else can change that. It feels
+the pull of all the others, works out which way that takes it, and lays
+out a feeler: the way it will take until it looks again. Where the pull
+changes quickly it looks often, and in empty space it coasts. Clusters,
+orbits and galaxies come out of that. No code lays them out.
+
+No star asks which others are near. The feelers are marks that stars
+leave with their region. The region adds them up to one field, in which a
+distant crowd pulls as a single mass, and holds them against each other.
+Where two cross, it knows which stars will meet and when, and tells them.
 
 | On the page | In the code |
 |---|---|
 | A star | One `Star` actor, supervised by the sky or by a cluster |
 | A cluster or galaxy | One `Region` actor. The sky is a `Region` too |
-| Stars drawn to each other | `Shine` messages between neighbours, and an `Around` message from the region with the pull of all the rest |
+| The way a star will take | A `Where` message to its region, which is its mark there |
+| Stars drawn to each other | The field a region adds up from all marks and shares with its stars |
+| Two stars about to meet | A `Fuse` message from the region to one of them |
 | Two stars becoming one | One sends the other all it has in an `Absorb` message and stops. The other adds it with `+=` |
 | A nova or supernova | The star stops, and its shock and matter go out as messages |
 | A star forming again | Its cluster restarts it from a blueprint, of the gas that is left |
@@ -80,6 +88,21 @@ threads cool before the rest, so one cloud shows several colours at once.
 Heavy stars forge more oxygen than light ones and leave more teal. A white
 dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 
+## A sky in several workers
+
+A browser gives each thread one core, and 100,000 stars need about nine. So
+the page divides the sky into as many as twelve patches and gives each a
+Web Worker with an actor system of its own.
+
+In each of those a ferry actor stands for every other patch. A star that
+crosses the edge moves to the ferry the way it would move to a cluster,
+and the ferry sends it across as a letter. The other side starts it again
+with all that it was. Every 0.4 seconds the patches also tell each other
+what they look like: near stars one by one, distant ones as crowds. So
+stars feel, meet and orbit each other across the edges.
+
+The page starts with fewer stars on a computer with fewer cores.
+
 ## Things to try
 
 - Look closely at a singularity as it drifts. It bends the light of what
@@ -102,15 +125,19 @@ dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 | `src/matter.rs` | What stars are made of. Matter moves and is never made or lost |
 | `src/space.rs` | Gravity, orbits, and what counts as a cluster |
 | `src/stellar.rs` | How a star heats, cools and ends |
-| `src/engine.rs` | The actors: stars and the regions that supervise them |
+| `src/flight.rs` | The way a star takes, and how far ahead it can say so |
+| `src/marks.rs` | The field of all stars, and whose ways cross |
+| `src/patch.rs` | How a sky is divided between workers |
+| `src/engine/` | The actors: stars, the regions that supervise them, and the ferries between workers |
 | `src/page.rs` | The calls the page makes, through `wasm-bindgen` |
 | `web/` | The page. It draws what the actors report and decides nothing |
 
-Everything outside `engine.rs` and `page.rs` is plain arithmetic, tested
+Everything outside `engine/` and `page.rs` is plain arithmetic, tested
 without a clock or an actor. The actors compile for any target.
 `tests/cosmos.rs` runs whole skies on a native runtime. It checks that
 stars attract each other, that each supervision strategy restarts the
 right ones, and that a busy sky still holds all its matter.
+`tests/patches.rs` does the same for a sky that two hosts share.
 
 ```shell
 cargo nextest run --manifest-path demos/starburst/Cargo.toml
@@ -128,11 +155,15 @@ cargo run --release --example observatory -- 15 4800
 
 - The laws are real and the numbers are not. Light is slow and stars are
   few, so that a galaxy forms in a minute.
-- The sky is twice as wide and twice as high as the screen, which shows
-  the middle of it. It has edges, and what reaches them bounces off out of
+- The sky is much larger than the screen, which shows the middle of it. It has edges, and what reaches them bounces off out of
   sight. Space expands just enough to keep an evenly filled sky from
   falling into its middle, and a wide halo of dark matter gently pulls back
   what flies off.
+- Real stars hardly ever run into each other. In a flat sky
+  their ways cross all the time, so common stars pass each other unless
+  they really touch. Heavy ones draw others in, and in a crowded middle one
+  of them can grow until it collapses.
+- 100,000 stars take about a gigabyte of memory.
 - A panic aborts a WebAssembly module, so a supernova stops the star's
   actor instead of making it panic. Its supervisor restarts it either way.
 - The page draws with WebGL and needs a browser that has it switched on.

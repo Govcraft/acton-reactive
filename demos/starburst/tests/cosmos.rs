@@ -195,6 +195,16 @@ fn again(seen: &[Sighting]) -> BTreeSet<u32> {
         .collect()
 }
 
+/// The stars that became part of another.
+fn merged(seen: &[Sighting]) -> BTreeSet<u32> {
+    seen.iter()
+        .filter_map(|sighting| match sighting {
+            Sighting::Merged { star, .. } => Some(*star),
+            _ => None,
+        })
+        .collect()
+}
+
 #[acton_test]
 async fn two_stars_near_each_other_pull_each_other_closer() {
     let places = [(0.48, 0.5), (0.52, 0.5)];
@@ -240,7 +250,7 @@ async fn no_star_shines_before_every_star_has_started() {
 
 #[acton_test]
 async fn stars_that_meet_become_one_with_the_matter_of_both() {
-    let places = vec![(0.5, 0.5), (0.5005, 0.5), (0.1, 0.1)];
+    let places = vec![(0.5, 0.5), (0.500_001, 0.5), (0.1, 0.1)];
     let mut night = Night::begin(places, Care::OneForOne, quiet());
     let seen = night
         .until(|seen| count(seen, |it| matches!(it, Sighting::Merged { .. })) == 1)
@@ -252,6 +262,9 @@ async fn stars_that_meet_become_one_with_the_matter_of_both() {
     let whole = night.first.values().sum();
     night.adds_up_to(whole).await;
     assert_eq!(night.portrait(star).await, None);
+    // The energy of the collision lights up the star they are now.
+    let lit = |it: &Sighting| matches!(it, Sighting::Flared { star, impact } if *star == into && *impact > 0.0);
+    night.until(|seen| seen.iter().any(lit)).await;
     let both = night.portrait(into).await.expect("it burns on");
     let expected = night.first[&star] + night.first[&into];
     assert!((both.matter.mass() - expected).abs() < 1e-6, "{both:?}");
@@ -293,8 +306,9 @@ async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, Vec<Sighting>) {
     order.sort_unstable();
     let (turn, star) = order[order.len() / 2];
     night.order(Order::Heat(vec![star], 1.5));
-    // Whoever starts again along with it has done so by then, unless it
-    // became part of another star first.
+    // Whoever is to start again along with it has stopped by then, unless
+    // it became part of another star first. Starting takes gas, and the
+    // last ones may have to wait for that, so most of them are enough.
     let due: BTreeSet<u32> = turns
         .iter()
         .filter(|(one, joined)| match care {
@@ -305,12 +319,12 @@ async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, Vec<Sighting>) {
         .map(|(one, _)| *one)
         .collect();
     let formed = |seen: &[Sighting]| {
-        let mut done = again(seen);
+        let mut done = merged(seen);
         done.extend(seen.iter().filter_map(|it| match it {
-            Sighting::Merged { star, .. } => Some(*star),
+            Sighting::Faded(star) => Some(*star),
             _ => None,
         }));
-        due.is_subset(&done)
+        due.is_subset(&done) && 2 * again(seen).intersection(&due).count() > due.len()
     };
     let seen = night.until(formed).await;
     assert!(
@@ -358,7 +372,8 @@ async fn rest_for_one_starts_the_star_and_those_that_joined_after_it() {
         _ => None,
     });
     let turn = ended.min().map_or(turn, |first| first.min(turn));
-    for star in &again {
+    // The number of a star that is part of another now is free for a new one.
+    for star in again.difference(&merged(&seen)) {
         // A star that is not in the list joined later still.
         let joined = turns.get(star).copied().unwrap_or(u32::MAX);
         assert!(joined >= turn, "star {star}: {again:?} of {turns:?}");

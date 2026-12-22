@@ -59,6 +59,13 @@ pub enum Sighting {
         /// The star it is part of now.
         into: u32,
     },
+    /// A star took in another, and the energy of that lit it up.
+    Flared {
+        /// The star the two are now.
+        star: u32,
+        /// How hard they hit each other, from 0 to 1.
+        impact: f64,
+    },
     /// Free stars gathered, and a cluster formed around them.
     Founded {
         /// Its number.
@@ -213,6 +220,7 @@ impl Sighting {
                 0,
             ],
             Self::Dissolved(cluster) => [13 << 28 | cluster & WHO, 0, 0, 0],
+            Self::Flared { star, impact } => [star & WHO, level(impact), 0, 0],
             Self::Merged { star, into } => [14 << 28 | star & WHO, into, 0, 0],
         };
         // Where its way ends, how fast it is there, and after how many of
@@ -475,6 +483,11 @@ mod tests {
             thrown.packed(Extent::default()),
             [0xb000_0007, 2, 0, 0, 0, 0, 0]
         );
+        let flared = Sighting::Flared {
+            star: 7,
+            impact: 1.0,
+        };
+        assert_eq!(flared.packed(Extent::default()), [7, 255, 0, 0, 0, 0, 0]);
         let merged = Sighting::Merged { star: 7, into: 4 };
         assert_eq!(
             merged.packed(Extent::default()),

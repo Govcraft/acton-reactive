@@ -13,8 +13,8 @@ use crate::flight::Feeler;
 use crate::matter::Matter;
 use crate::space::{length, plus, scaled, Body, Bulk, Extent, Point, Well, SHORTEST};
 use crate::stellar::{
-    buried, burned, collapses, core, ending, forged, fuel, might, overgrown, overloaded, remnant,
-    rest, revived, spilt, thirst, Ending, Kind, Laws, Light, HAWKING, SWELLING,
+    buried, burned, collapses, core, ending, forged, fuel, impact, might, overgrown, overloaded,
+    remnant, rest, revived, spilt, stirred, thirst, Ending, Kind, Laws, Light, HAWKING, SWELLING,
 };
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::time::Instant;
@@ -515,7 +515,19 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let now = Instant::now();
         model.warm(0.0, now);
         model.coast(now);
+        let impact = impact(
+            (model.kind, model.matter.mass()),
+            (kind, bulk.matter.mass()),
+        );
         *model += bulk;
+        if impact > 0.0 {
+            model.heat = stirred(model.heat, impact);
+            model.relight();
+            count.report(Sighting::Flared {
+                star: model.id,
+                impact,
+            });
+        }
         let keeper = model.region.clone().or_else(|| model.sky.clone());
         let turned = turn(actor, &count, now, FURTHEST);
         Box::pin(async move {

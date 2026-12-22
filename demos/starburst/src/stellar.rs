@@ -72,6 +72,9 @@ pub const THIRST: f64 = 0.0044;
 /// The heat no star reaches by burning alone, however heavy it is.
 const HOTTEST: f64 = 0.9;
 
+/// The heat that two stars of the same mass get from their collision.
+const STIR: f64 = 0.35;
+
 /// The share of a dying star's matter that its supernova throws at the
 /// neighbours. The rest falls back into the cluster's cloud.
 pub const EJECTED: f64 = 0.25;
@@ -382,6 +385,26 @@ pub fn spilt(into: Kind, taken: Kind) -> f64 {
     }
 }
 
+/// How hard two bodies hit each other when they become one: 1 if they weigh
+/// the same, and the less the lighter one of them is.
+///
+/// What falls into a singularity gives off its light in the disc around
+/// that, on its way in.
+pub fn impact(one: (Kind, f64), other: (Kind, f64)) -> f64 {
+    if one.0 == Kind::Hole || other.0 == Kind::Hole {
+        return 0.0;
+    }
+    let (one, other) = (one.1.max(0.0), other.1.max(0.0));
+    4.0 * one * other / (one + other).powi(2).max(1e-12)
+}
+
+/// The heat of a star that was hit this hard. The energy of the collision
+/// goes into it, and it shines all the more until it has cooled down. That
+/// alone never makes it explode.
+pub const fn stirred(heat: f64, impact: f64) -> f64 {
+    (STIR.mul_add(impact, heat)).min(HOTTEST).max(heat)
+}
+
 /// Whether a body that does not burn has gathered so much that it
 /// changes: a white dwarf explodes, a neutron star collapses further.
 pub fn overgrown(kind: Kind, mass: f64) -> bool {
@@ -518,10 +541,10 @@ pub fn level(share: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        burned, collapses, core, ending, faded, forged, fuel, girth, level, might, overgrown,
-        overloaded, remnant, rest, revived, spilt, steps, thirst, Dice, Duration, Ending, Kind,
-        Laws, Light, CHANDRASEKHAR, CORE, GIRTH, HEAVIEST, LIMIT, MASSIVE, MIGHT, RED, SUNNY,
-        THIRST,
+        burned, collapses, core, ending, faded, forged, fuel, girth, impact, level, might,
+        overgrown, overloaded, remnant, rest, revived, spilt, steps, stirred, thirst, Dice,
+        Duration, Ending, Kind, Laws, Light, CHANDRASEKHAR, CORE, GIRTH, HEAVIEST, HOTTEST, LIMIT,
+        MASSIVE, MIGHT, RED, SUNNY, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -539,6 +562,27 @@ mod tests {
             assert!(spilt(Kind::Star, taken).abs() < 1e-12, "{taken:?}");
         }
         assert!(spilt(Kind::Hole, Kind::Hole).abs() < 1e-12);
+    }
+
+    #[test]
+    fn equals_hit_each_other_hardest_and_singularities_show_nothing() {
+        let hit = |one: f64, other: f64| impact((Kind::Star, one), (Kind::Star, other));
+        assert!(close(hit(0.4, 0.4), 1.0) && close(hit(30.0, 30.0), 1.0));
+        assert!(close(hit(0.4, 3.0), hit(3.0, 0.4)));
+        assert!(hit(0.1, 3.0) < hit(1.0, 3.0) && hit(1.0, 3.0) < 1.0);
+        assert!(close(hit(0.0, 0.0), 0.0));
+        for one in [Kind::Star, Kind::Hole] {
+            assert!(close(impact((Kind::Hole, 9.0), (one, 9.0)), 0.0));
+        }
+    }
+
+    #[test]
+    fn a_collision_heats_a_star_and_never_makes_it_explode() {
+        assert!(close(stirred(0.2, 0.0), 0.2));
+        assert!(stirred(0.2, 0.5) < stirred(0.2, 1.0));
+        assert!(close(stirred(0.8, 1.0), HOTTEST));
+        // One that is about to explode does not get any cooler.
+        assert!(close(stirred(0.97, 1.0), 0.97));
     }
 
     #[test]
