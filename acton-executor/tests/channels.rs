@@ -153,6 +153,29 @@ fn the_last_sender_wakes_the_reader_and_drains_in_order() {
 }
 
 #[test]
+fn a_panicking_reader_waker_leaves_the_accepted_message_in_a_usable_queue() {
+    struct Fails;
+    impl Wake for Fails {
+        fn wake(self: Arc<Self>) {
+            panic!("failed to wake the reader");
+        }
+    }
+    let (tx, mut rx) = mpsc::channel(1);
+    {
+        let wake = Waker::from(Arc::new(Fails));
+        let mut read = pin!(rx.recv());
+        assert!(read
+            .as_mut()
+            .poll(&mut Context::from_waker(&wake))
+            .is_pending());
+        assert!(std::panic::catch_unwind(|| tx.try_send(1)).is_err());
+    }
+    assert_eq!(rx.try_recv(), Ok(1));
+    tx.try_send(2).unwrap();
+    assert_eq!(rx.try_recv(), Ok(2));
+}
+
+#[test]
 fn concurrent_last_producers_close_a_waiting_receiver_once() {
     let (tx, mut rx) = mpsc::channel::<u8>(1);
     let other = tx.clone();

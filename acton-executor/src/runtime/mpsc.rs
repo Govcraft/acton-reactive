@@ -8,10 +8,12 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use event_listener::Event;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 mod admission;
 /// Delivery errors preserve ownership of an unsent message.
@@ -30,7 +32,11 @@ struct State<T> {
 struct Mailbox<T> {
     capacity: usize,
     producers: AtomicUsize,
-    queue: Mutex<State<T>>,
+    // No caller receives a guard. Every operation restores the queue's
+    // invariants and unlocks before calling foreign wakers or dropping mail.
+    // As with the former poison-recovering lock, the mailbox remains usable
+    // after a handler unwinds.
+    queue: AssertUnwindSafe<Mutex<State<T>>>,
     closed: Event,
 }
 
@@ -44,7 +50,7 @@ impl<T> fmt::Debug for Mailbox<T> {
 
 impl<T> Mailbox<T> {
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+        self.queue.lock()
     }
 
     #[inline]
@@ -194,12 +200,12 @@ fn pair<T>(capacity: usize) -> (Producer<T>, Receiver<T>) {
     let mailbox = Arc::new(Mailbox {
         capacity,
         producers: AtomicUsize::new(1),
-        queue: Mutex::new(State {
+        queue: AssertUnwindSafe(Mutex::new(State {
             messages: VecDeque::new(),
             reader: None,
             admission: Admission::Open(None),
             next_writer: 0,
-        }),
+        })),
         closed: Event::new(),
     });
     (

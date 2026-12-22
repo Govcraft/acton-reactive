@@ -19,6 +19,7 @@ version = "11.1.0"
 dependencies = [
  "cocorico",
  "event-listener",
+ "parking_lot",
  "pin-project-lite",
  "portable-atomic",
  "web-time",
