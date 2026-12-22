@@ -32,6 +32,7 @@ version = "11.1.0"
 dependencies = [
  "cocorico",
  "event-listener",
+ "futures-task",
  "parking_lot",
  "pin-project-lite",
  "portable-atomic",

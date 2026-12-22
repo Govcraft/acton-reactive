@@ -15,6 +15,7 @@ all-features = true
 [dependencies]
 cocorico = { version = "0.1.0", default-features = false }
 event-listener = { version = "5.4.2", optional = true }
+futures-task = { version = "0.3.34", optional = true }
 parking_lot = { workspace = true, optional = true }
 pin-project-lite = "0.2.19"
 
@@ -22,7 +23,7 @@ pin-project-lite = "0.2.19"
 workspace = true
 
 [features]
-std = ["dep:event-listener", "dep:parking_lot"]
+std = ["dep:event-listener", "dep:futures-task", "dep:parking_lot"]
 ## Reads the monotonic clock from JavaScript on `wasm32-unknown-unknown`,
 ## where the standard library has none. Enable it only for a module that a
 ## JavaScript engine hosts. It changes nothing on other targets.

@@ -4,11 +4,11 @@ use core::cell::Cell;
 use core::future::{poll_fn, Future};
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
+use futures_task::{waker_ref, ArcWake};
 use pin_project_lite::pin_project;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::Wake;
 
 use super::pool::Ticket;
 pub use super::tracker::TaskTracker;
@@ -79,18 +79,14 @@ impl Drop for PollScope {
     }
 }
 
-impl<T: Send> Wake for Completion<T> {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        let id = Arc::as_ptr(self).cast();
+impl<T: Send> ArcWake for Completion<T> {
+    fn wake_by_ref(task: &Arc<Self>) {
+        let id = Arc::as_ptr(task).cast();
         if POLLING.get().0 == id {
             POLLING.set((id, true));
             return;
         }
-        self.ticket.notify(false);
+        task.ticket.notify(false);
     }
 }
 
@@ -162,7 +158,7 @@ impl<T> Future for JoinHandle<T> {
 }
 
 trait Runnable: Send {
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>, notified: &mut bool) -> Poll<()>;
+    fn poll(self: Pin<&mut Self>, notified: &mut bool) -> Poll<()>;
     fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker>;
 }
 
@@ -180,13 +176,17 @@ pin_project! {
 impl<F> Runnable for Owned<F>
 where
     F: Future + Send,
-    F::Output: Send,
+    F::Output: Send + 'static,
 {
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>, notified: &mut bool) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, notified: &mut bool) -> Poll<()> {
         let this = self.project();
-        let id = Arc::as_ptr(this.reply.as_ref().expect("a running task has join state")).cast();
+        let task = this.reply.as_ref().expect("a running task has join state");
+        // The task already owns the strong reference for this poll. Only
+        // a future that saves a clone needs another reference of its own.
+        let waker = waker_ref(task);
+        let id = Arc::as_ptr(task).cast();
         let _scope = PollScope(POLLING.replace((id, false)));
-        match this.future.poll(cx) {
+        match this.future.poll(&mut Context::from_waker(&waker)) {
             Poll::Pending => {
                 *notified = POLLING.get().1;
                 Poll::Pending
@@ -220,22 +220,16 @@ where
 
 pub(super) struct Job {
     future: Pin<Box<dyn Runnable>>,
-    waker: Waker,
 }
 
 impl Job {
     pub(super) fn poll(&mut self, notified: &mut bool) -> Poll<()> {
-        self.future
-            .as_mut()
-            .poll(&mut Context::from_waker(&self.waker), notified)
+        self.future.as_mut().poll(notified)
     }
 
     pub(super) fn finish(self, result: Result<(), JoinError>) {
         // Dropping an unclaimed output or waking a foreign joiner can panic.
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            // Release the job's ticket and result references before waking
-            // a joiner that can immediately submit more work.
-            drop(self.waker);
             if let Some(waiter) = self.future.finish(result) {
                 super::hint_handoff();
                 waiter.wake();
@@ -259,7 +253,6 @@ where
             output: None,
             reply: Some(task.clone()),
         }),
-        waker: Waker::from(task.clone()),
     };
     (job, JoinHandle(Some(task)))
 }
