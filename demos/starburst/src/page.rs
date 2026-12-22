@@ -4,7 +4,7 @@
 
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Order, Portrait, Report, Sighting, Watch};
-use crate::space::{scatter, Care, GRAIN};
+use crate::space::{horizon, scatter, Care, GRAIN};
 use crate::stellar::{Laws, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
@@ -90,6 +90,11 @@ impl Field {
     /// and the mass from which a star ends in a supernova.
     pub fn measures() -> Vec<f64> {
         vec![GRAIN, WIDEST, MASSIVE]
+    }
+
+    /// How close to a singularity of this mass nothing gets away.
+    pub fn horizon(mass: f64) -> f64 {
+        horizon(mass)
     }
 
     /// Pours heat into these stars: `percent` of what a star can take.

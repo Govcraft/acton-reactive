@@ -19,11 +19,15 @@ pub const MASSIVE: f64 = 1.0;
 
 /// The mass from which what a supernova leaves is a singularity. Below
 /// it, it is a neutron star.
-pub const HEAVIEST: f64 = 1.6;
+pub const HEAVIEST: f64 = 3.5;
 
-/// The share of its matter a singularity radiates away on each beat. Its
+/// The mass from which it leaves a neutron star. A lighter one leaves
+/// nothing but gas.
+pub const HEAVY: f64 = 1.8;
+
+/// How much matter a singularity radiates away on each beat, in suns. Its
 /// pull stays what it was.
-pub const HAWKING: f64 = 0.03;
+pub const HAWKING: f64 = 0.04;
 
 /// The least gas a cluster's cloud needs to form a new star of it.
 pub const NURSERY: f64 = 1.2;
@@ -225,7 +229,7 @@ pub fn ending(mass: f64, wanted: f64, burnt: f64) -> Option<Kind> {
 pub fn remnant(kind: Kind, mass: f64) -> Option<(Kind, f64)> {
     match kind {
         Kind::Star if mass >= HEAVIEST => Some((Kind::Hole, 0.6)),
-        Kind::Star if mass >= MASSIVE => Some((Kind::Neutron, 0.45)),
+        Kind::Star if mass >= HEAVY => Some((Kind::Neutron, 0.45)),
         _ => None,
     }
 }
@@ -292,7 +296,7 @@ pub fn level(share: f64) -> u32 {
 mod tests {
     use super::{
         ending, faded, level, overgrown, overloaded, remnant, rest, steps, temperature, thirst,
-        Dice, Duration, Kind, Laws, HEAVIEST, LIMIT, MASSIVE, THIRST,
+        Dice, Duration, Kind, Laws, HEAVIEST, HEAVY, LIMIT, MASSIVE, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -320,9 +324,10 @@ mod tests {
         // A light one settles as a white dwarf.
         assert_eq!(ending(0.99, 0.01, 0.0), Some(Kind::Dwarf));
         assert_eq!(ending(0.2, 0.001, 0.0005), Some(Kind::Dwarf));
-        // A massive one collapses to a neutron star, the most massive to
-        // a singularity.
-        assert_eq!(ending(MASSIVE, 0.01, 0.009), Some(Kind::Neutron));
+        // A massive one explodes. What is left of a heavy one is a neutron
+        // star, and of the heaviest a singularity.
+        assert_eq!(ending(MASSIVE, 0.01, 0.009), Some(Kind::Star));
+        assert_eq!(ending(HEAVY, 0.01, 0.0), Some(Kind::Neutron));
         assert_eq!(ending(HEAVIEST - 0.01, 0.01, 0.0), Some(Kind::Neutron));
         assert_eq!(ending(HEAVIEST, 0.01, 0.0), Some(Kind::Hole));
         // None of it while there is enough.
@@ -333,9 +338,9 @@ mod tests {
 
     #[test]
     fn a_supernova_leaves_a_core_only_of_a_massive_star() {
-        assert_eq!(remnant(Kind::Star, 0.99), None);
-        assert_eq!(remnant(Kind::Star, 1.2), Some((Kind::Neutron, 0.45)));
-        assert_eq!(remnant(Kind::Star, 3.0), Some((Kind::Hole, 0.6)));
+        assert_eq!(remnant(Kind::Star, HEAVY - 0.01), None);
+        assert_eq!(remnant(Kind::Star, HEAVY), Some((Kind::Neutron, 0.45)));
+        assert_eq!(remnant(Kind::Star, HEAVIEST), Some((Kind::Hole, 0.6)));
         // A white dwarf that explodes is gone, however heavy.
         assert_eq!(remnant(Kind::Dwarf, 1.2), None);
         assert_eq!(remnant(Kind::Neutron, 9.0), None);

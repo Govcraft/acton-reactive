@@ -15,7 +15,7 @@ use runtime::mpsc::unbounded_channel;
 use runtime::time::sleep;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
-use starburst::space::{scatter, Care, Point};
+use starburst::space::{scatter, span, Care, Point};
 use starburst::stellar::{Kind, Laws};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -47,8 +47,17 @@ struct Told {
 #[derive(Clone, Debug, Default)]
 struct Chart {
     clusters: BTreeMap<u32, Told>,
-    // What each star is, how heavy and how fast.
-    stars: BTreeMap<u32, (Kind, f64, f64)>,
+    stars: BTreeMap<u32, Seen>,
+}
+
+/// What a star last said of itself.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    kind: Kind,
+    mass: f64,
+    pace: f64,
+    at: Point,
+    cluster: Option<u32>,
 }
 
 impl Chart {
@@ -56,13 +65,15 @@ impl Chart {
         match sighting {
             Sighting::Seen {
                 star,
+                at,
                 speed,
                 mass,
                 kind,
                 ..
             } => {
-                let pace = speed.0.hypot(speed.1);
-                self.stars.insert(star, (kind, mass, pace));
+                let seen = self.stars.entry(star).or_default();
+                (seen.kind, seen.mass, seen.at) = (kind, mass, at);
+                seen.pace = speed.0.hypot(speed.1);
             }
             Sighting::Burst(_) => round.burst += 1,
             Sighting::Faded(star) => {
@@ -73,8 +84,14 @@ impl Chart {
                 self.stars.remove(&star);
             }
             Sighting::Founded { .. } => round.founded += 1,
-            Sighting::Enrolled { .. } => round.enrolled += 1,
-            Sighting::Thrown { .. } => round.thrown += 1,
+            Sighting::Enrolled { star, cluster, .. } => {
+                round.enrolled += 1;
+                self.stars.entry(star).or_default().cluster = Some(cluster);
+            }
+            Sighting::Thrown { star, .. } => {
+                round.thrown += 1;
+                self.stars.entry(star).or_default().cluster = None;
+            }
             Sighting::Weighed {
                 cluster, members, ..
             } => self.clusters.entry(cluster).or_default().members = members,
@@ -96,7 +113,7 @@ impl Chart {
 
     /// How many bodies there are of this kind.
     fn kind(&self, kind: Kind) -> usize {
-        self.stars.values().filter(|star| star.0 == kind).count()
+        self.stars.values().filter(|star| star.kind == kind).count()
     }
 
     /// The largest cluster.
@@ -153,8 +170,16 @@ async fn main() -> Result<(), Trouble> {
         let rate = f64::from(now.wrapping_sub(handled)) / ROUND.as_secs_f64();
         handled = now;
         let largest = chart.largest();
-        let heaviest = chart.stars.values().map(|star| star.1).fold(0.0, f64::max);
-        let fastest = chart.stars.values().map(|star| star.2).fold(0.0, f64::max);
+        let heaviest = chart
+            .stars
+            .values()
+            .map(|star| star.mass)
+            .fold(0.0, f64::max);
+        let fastest = chart
+            .stars
+            .values()
+            .map(|star| star.pace)
+            .fold(0.0, f64::max);
         let (clouds, between) = (books.clouds.mass(), books.medium.mass());
         println!(
             "{:5}s  {rate:10.0}  {:5}  {:5}  {:8}  {:7}  {:5}  {:6}  {:6}  {:3}  {:5}  {:7}  {:6.3}  {:4.2}, {:4.2}  {:7}  {:7}  {:5}  {heaviest:8.1}  {fastest:7.3}  {:12.1}  {:5.1}  {clouds:6.1}  {between:7.1}  {:5.1}",
@@ -179,6 +204,21 @@ async fn main() -> Result<(), Trouble> {
             books.counted,
             books.loose + books.counted + clouds + between,
         );
+        for (star, seen) in chart.stars.iter().filter(|star| star.1.kind == Kind::Hole) {
+            // Where it is in its cluster, in sizes of that from its middle.
+            let home = seen.cluster.and_then(|home| chart.clusters.get(&home));
+            let place = home.map_or_else(
+                || "alone".to_owned(),
+                |told| {
+                    let far = span(told.at, seen.at) / told.radius.max(1e-9);
+                    format!("{far:.2} out among {}", told.members)
+                },
+            );
+            println!(
+                "          star-{star} is a singularity of {:.1} suns at {:.3}, {place}",
+                seen.mass, seen.pace
+            );
+        }
     }
     drop(orders);
     tending.await??;
