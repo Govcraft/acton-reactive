@@ -3,7 +3,7 @@
 
 use std::{
     future::Future,
-    pin::pin,
+    pin::{pin, Pin},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Barrier,
@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use acton_executor::runtime::sync::{watch, CancellationToken, SetOnce};
+use acton_executor::runtime::sync::{
+    watch, CancellationToken, SetOnce, WaitForCancellationFutureOwned,
+};
 
 #[derive(Default)]
 struct WakeCount(AtomicUsize);
@@ -260,6 +262,55 @@ fn children_cancel_independently_and_survive_intermediate_drops() {
     assert!(!peer.is_cancelled());
     root.cancel();
     assert!(peer.is_cancelled());
+}
+
+#[test]
+fn every_waiter_wakes_once_and_a_dropped_one_never() {
+    let token = CancellationToken::new();
+    let counters: [Arc<WakeCount>; 4] = std::array::from_fn(|_| Arc::default());
+    let mut waits: Vec<_> = counters
+        .iter()
+        .map(|_| Box::pin(token.clone().cancelled_owned()))
+        .collect();
+    let poll = |wait: &mut Pin<Box<WaitForCancellationFutureOwned>>, counter: &Arc<WakeCount>| {
+        let waker = Waker::from(counter.clone());
+        let mut cx = Context::from_waker(&waker);
+        wait.as_mut().poll(&mut cx).is_ready()
+    };
+    for (wait, counter) in waits.iter_mut().zip(&counters) {
+        assert!(!poll(wait, counter));
+    }
+    // The first to register leaves, and another keeps its own place when it
+    // is polled again with a different waker.
+    drop(waits.remove(0));
+    let later = Arc::<WakeCount>::default();
+    assert!(!poll(&mut waits[0], &later));
+
+    token.cancel();
+
+    let woken: Vec<_> = counters.iter().map(|counter| counter.count()).collect();
+    assert_eq!(woken, [0, 0, 1, 1]);
+    assert_eq!(later.count(), 1);
+    for (wait, counter) in waits.iter_mut().zip(&counters) {
+        assert!(poll(wait, counter));
+    }
+}
+
+#[test]
+fn a_token_that_nothing_cancels_stays_pending() {
+    let never = CancellationToken::never();
+    let mut waiting = pin!(never.cancelled());
+    never.cancel();
+    assert!(!never.is_cancelled());
+    assert!(waiting
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+
+    // A child of it is an ordinary token.
+    let child = never.child_token();
+    child.cancel();
+    assert!(child.is_cancelled());
 }
 
 #[test]

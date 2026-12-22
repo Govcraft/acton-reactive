@@ -83,8 +83,19 @@ impl<T> Shared<T> {
         let previous = std::mem::replace(&mut state.value, Arc::new(value));
         state.revision = state.revision.wrapping_add(1);
         drop(state);
-        self.changed.notify(usize::MAX);
+        self.announce();
         previous
+    }
+
+    /// Wakes whoever waits for a revision. Call it after releasing the state.
+    ///
+    /// The event allocates on its first use, so it is left alone when nobody
+    /// listens. A receiver registers before it reads the revision under the
+    /// lock, so one that this misses has yet to read, and finds the new one.
+    fn announce(&self) {
+        if self.changed.total_listeners() > 0 {
+            self.changed.notify(usize::MAX);
+        }
     }
 }
 
@@ -169,7 +180,7 @@ impl<T: Clone> Sender<T> {
         }
         state.revision = state.revision.wrapping_add(1);
         drop(state);
-        self.shared.changed.notify(usize::MAX);
+        self.shared.announce();
         true
     }
 }

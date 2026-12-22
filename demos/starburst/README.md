@@ -104,7 +104,7 @@ once a second towards the busier side, so that no worker has much more to
 do than another.
 
 The page starts with fewer stars on a computer with fewer cores or less
-memory. It asks for 22 threads and 8 GB to start with all 500,000.
+memory. It asks for 22 threads and 4 GB to start with all 500,000.
 
 ## Things to try
 
@@ -168,10 +168,10 @@ cargo run --release --example observatory -- 15 4800
   the star that is left flares up. Of 500,000 stars about 370,000 are
   left after five seconds and about 40,000 after a minute.
 - While all 500,000 are there, some of them look where they go later than
-  they meant to. On a desktop with 24 cores that is over within fifteen
+  they meant to. On a desktop with 24 cores that is over within ten
   seconds.
-- 500,000 stars take about 4.2 GB in the workers, and the page itself some
-  more. A browser never gets that back from a worker, however few stars are
+- 500,000 stars take about 1.5 GB in the workers, some 3 KB for each star
+  with its actor, and the page itself takes more. A browser never gets that back from a worker, however few stars are
   left.
 - A panic aborts a WebAssembly module, so a supernova stops the star's
   actor instead of making it panic. Its supervisor restarts it either way.

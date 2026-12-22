@@ -16,20 +16,21 @@
 
 use std::any::{Any, TypeId};
 use std::fmt::Debug;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::runtime::task::TaskTracker;
 use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
-use tracing::{error, instrument, trace};
+use tracing::{error, instrument, trace, Instrument};
 
 use crate::actor::{ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::{
-    Envelope, FutureBoxReadOnlyOutcome, OutboundEnvelope, ReactorItem, ReactorMap,
-    ReadOnlyHandlerError,
+    Envelope, FutureBoxReadOnlyOutcome, OutboundEnvelope, ReactorItem, ReadOnlyHandlerError,
 };
 use crate::message::{CascadeTerminate, ChildTerminated, RemoveAllSubscriptions, SystemSignal};
 use crate::traits::ActorHandleInterface;
@@ -119,7 +120,7 @@ use panic_helpers::{log_error_handler_panic, log_handler_panic, log_lifecycle_pa
 /// requires `State: Sync` for a merged async block to be `Send`.
 macro_rules! run_lifecycle_hook {
     ($self:expr, $hook:ident, $hook_name:literal) => {{
-        if let Some(ref hook) = $self.$hook {
+        if let Some(hook) = $self.handlers.$hook() {
             #[cfg(feature = "catch-handler-panics")]
             {
                 let hook_result = std::panic::catch_unwind(AssertUnwindSafe(|| hook($self)));
@@ -272,8 +273,10 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             match result {
                 Ok(Ok(_)) => { /* Handler succeeded */ }
                 Ok(Err((err, error_type_id))) => {
-                    self.handle_fallible_error(envelope, message_type_id, error_type_id, err)
-                        .await;
+                    let handling =
+                        self.handle_fallible_error(envelope, message_type_id, error_type_id, err);
+                    // On the heap, so that no actor reserves room for errors.
+                    Box::pin(handling).await;
                 }
                 Err(ref panic_payload) => {
                     log_handler_panic(
@@ -290,8 +293,10 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             match fut(self, envelope).await {
                 Ok(_) => { /* Handler succeeded */ }
                 Err((err, error_type_id)) => {
-                    self.handle_fallible_error(envelope, message_type_id, error_type_id, err)
-                        .await;
+                    let handling =
+                        self.handle_fallible_error(envelope, message_type_id, error_type_id, err);
+                    // On the heap, so that no actor reserves room for errors.
+                    Box::pin(handling).await;
                 }
             }
         }
@@ -305,10 +310,9 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         error_type_id: TypeId,
         err: Box<dyn std::error::Error + Send + Sync>,
     ) {
-        if let Some(handler) = self
-            .error_handler_map
-            .remove(&(message_type_id, error_type_id))
-        {
+        // Held for the call, which borrows this actor mutably.
+        let handlers = Arc::clone(&self.handlers);
+        if let Some(handler) = handlers.recovery((message_type_id, error_type_id)) {
             #[cfg(feature = "catch-handler-panics")]
             {
                 let result =
@@ -329,8 +333,6 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             {
                 handler(self, envelope, err.as_ref()).await;
             }
-            self.error_handler_map
-                .insert((message_type_id, error_type_id), handler);
         } else {
             error!(
                 actor_id = %self.id(),
@@ -542,19 +544,18 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
 
     // wake() and terminate() are internal implementation details (`pub(crate)` or private)
     // and do not require public documentation.
-    #[instrument(skip(mutable_reactors, read_only_reactors, self))]
-    pub(crate) async fn wake(
-        &mut self,
-        mutable_reactors: ReactorMap<Actor>,
-        read_only_reactors: ReactorMap<Actor>,
-    ) {
+    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + Send + use<'_, Actor> {
+        // The attribute macro keeps room for a second copy of the span.
+        self.live().instrument(tracing::info_span!("wake"))
+    }
+
+    /// Handles messages until the actor stops, then stops what is left of it.
+    async fn live(&mut self) {
         // With `catch-handler-panics` enabled, panics are caught (and logged) at each
         // handler dispatch site, so the message loop itself cannot unwind and the
         // actor keeps running after a panicking handler.
         #[cfg(feature = "catch-handler-panics")]
-        let termination_reason = self
-            .run_message_loop(&mutable_reactors, &read_only_reactors)
-            .await;
+        let termination_reason = self.run_message_loop().await;
 
         // Without `catch-handler-panics`, a panicking handler unwinds the message
         // loop. Catch it here, at the actor-task boundary, so the actor terminates
@@ -568,23 +569,28 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         // the cleanup guard below, which keeps a panic there from swallowing the
         // parent notification.
         #[cfg(not(feature = "catch-handler-panics"))]
-        let termination_reason =
-            match AssertUnwindSafe(self.run_message_loop(&mutable_reactors, &read_only_reactors))
-                .catch_unwind()
-                .await
-            {
-                Ok(reason) => reason,
-                Err(panic_payload) => {
-                    let panic_msg = extract_panic_message(&panic_payload);
-                    error!(
-                        actor_id = %self.id(),
-                        panic_message = %panic_msg,
-                        "Actor terminated due to panic in message handler"
-                    );
-                    TerminationReason::Panic(panic_msg)
-                }
-            };
+        let termination_reason = match AssertUnwindSafe(self.run_message_loop())
+            .catch_unwind()
+            .await
+        {
+            Ok(reason) => reason,
+            Err(panic_payload) => {
+                let panic_msg = extract_panic_message(&panic_payload);
+                error!(
+                    actor_id = %self.id(),
+                    panic_message = %panic_msg,
+                    "Actor terminated due to panic in message handler"
+                );
+                TerminationReason::Panic(panic_msg)
+            }
+        };
 
+        // On the heap, so that an actor reserves no room for its end.
+        Box::pin(self.finish(termination_reason)).await;
+    }
+
+    /// Cleans up after the message loop and tells the parent why it ended.
+    async fn finish(&mut self, termination_reason: TerminationReason) {
         trace!(
             "Message loop finished for actor: {}. Initiating final termination.",
             self.id()
@@ -649,13 +655,9 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
     /// Encapsulating the loop lets [`wake`](Self::wake) wrap it in `catch_unwind`
     /// when `catch-handler-panics` is disabled, so a panicking handler still
     /// produces a parent notification.
-    async fn run_message_loop(
-        &mut self,
-        mutable_reactors: &ReactorMap<Actor>,
-        read_only_reactors: &ReactorMap<Actor>,
-    ) -> TerminationReason {
+    async fn run_message_loop(&mut self) -> TerminationReason {
         run_lifecycle_hook!(self, after_start, "after_start");
-        driver::run(self, mutable_reactors, read_only_reactors).await
+        driver::run(self).await
     }
 
     /// Final cleanup shared by every termination path: purge this actor's broker
@@ -715,7 +717,9 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             self.inbox.is_closed(),
             "the inbox must be closed first, or a start delivering into it can never finish"
         );
-        await_start_tasks(&self.start_tasks, self.id()).await;
+        if let Some(start_tasks) = self.start_tasks.get() {
+            await_start_tasks(start_tasks, self.id()).await;
+        }
 
         // A start that *did* deliver, just before the loop exited, is sitting in
         // the closed inbox right now holding a running child. Nobody is adding

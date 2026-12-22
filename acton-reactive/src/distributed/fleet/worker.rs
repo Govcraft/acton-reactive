@@ -155,7 +155,7 @@ struct Native {
 
 impl Native {
     fn live(&self) -> bool {
-        !self.actor.outbox().is_closed() && !self.actor.cancellation_token.is_cancelled()
+        !self.actor.outbox().is_closed()
     }
 
     async fn handle(&self, call: Call, plan: &Plan) -> Result<(Response, Image), DeliveryError> {

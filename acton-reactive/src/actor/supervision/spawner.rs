@@ -24,8 +24,8 @@
 use std::fmt;
 use std::fmt::Debug;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use acton_ern::Ern;
 
@@ -69,7 +69,15 @@ pub trait ChildSpawner: Send + Sync + Debug {
 /// This is the part a supervisor cannot infer: which handlers and lifecycle
 /// hooks the child needs. It is re-run against a brand-new actor on every start,
 /// which is why it is a `Fn` rather than a `FnOnce`.
-pub type ChildBlueprint<S> = dyn Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static;
+pub trait Blueprint<S: Default + Send + Debug + 'static>:
+    Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static
+{
+}
+
+impl<S: Default + Send + Debug + 'static, B> Blueprint<S> for B where
+    B: Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static
+{
+}
 
 /// A [`ChildSpawner`] for one concrete model type.
 ///
@@ -77,24 +85,27 @@ pub type ChildBlueprint<S> = dyn Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 
 /// blueprint to a fresh actor on every start. Reusing the resolved config
 /// verbatim is what keeps the child's identity stable across restarts: the
 /// `Ern` is not recomputed, it is carried.
-pub struct TypedSpawner<S: Default + Send + Debug + 'static> {
+pub struct TypedSpawner<S: Default + Send + Debug + 'static, B> {
     child_id: Ern,
     config: ActorConfig,
-    blueprint: Arc<ChildBlueprint<S>>,
+    // Kept in place, so that a child costs its supervisor one allocation.
+    blueprint: B,
+    model: PhantomData<fn(S)>,
 }
 
-impl<S: Default + Send + Debug + 'static> TypedSpawner<S> {
+impl<S: Default + Send + Debug + 'static, B: Blueprint<S>> TypedSpawner<S, B> {
     /// Creates a spawner from a resolved configuration and its blueprint.
-    pub fn new(config: ActorConfig, blueprint: Arc<ChildBlueprint<S>>) -> Self {
+    pub fn new(config: ActorConfig, blueprint: B) -> Self {
         Self {
             child_id: config.id(),
             config,
             blueprint,
+            model: PhantomData,
         }
     }
 }
 
-impl<S: Default + Send + Debug + 'static> Debug for TypedSpawner<S> {
+impl<S: Default + Send + Debug + 'static, B> Debug for TypedSpawner<S, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The blueprint is a closure and has no useful representation.
         f.debug_struct("TypedSpawner")
@@ -104,7 +115,7 @@ impl<S: Default + Send + Debug + 'static> Debug for TypedSpawner<S> {
     }
 }
 
-impl<S: Default + Send + Debug + 'static> ChildSpawner for TypedSpawner<S> {
+impl<S: Default + Send + Debug + 'static, B: Blueprint<S>> ChildSpawner for TypedSpawner<S, B> {
     fn child_id(&self) -> &Ern {
         &self.child_id
     }

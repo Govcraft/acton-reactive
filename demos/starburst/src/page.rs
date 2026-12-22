@@ -5,7 +5,7 @@
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Letter, Order, Portrait, Punctuality, Report, Sighting, Watch};
 use crate::patch::{Borders, Patch};
-use crate::space::{horizon, scatter, Care, Extent, GRAIN};
+use crate::space::{horizon, scatter, Care, Extent, GRAIN, ROOMY};
 use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
@@ -29,7 +29,7 @@ pub struct Field {
 #[wasm_bindgen]
 impl Field {
     /// Starts a sky of `stars` stars, `shape` times as wide as it is
-    /// high and as large as so many stars need. `care` says how every
+    /// high and as large as so many stars need, or larger if they are few. `care` says how every
     /// cluster will restart its stars: 0 one for one, 1 one for all, 2 rest
     /// for one. The same `seed` scatters the stars the same way.
     ///
@@ -45,7 +45,7 @@ impl Field {
         across: u32,
         down: u32,
     ) -> Self {
-        let extent = Extent::of(stars, shape.clamp(1.0 / WIDEST, WIDEST));
+        let extent = Extent::around(stars, shape.clamp(1.0 / WIDEST, WIDEST));
         let begun = Dawn {
             extent,
             stars: scatter(stars, extent, &mut Dice::new(u64::from(seed))),
@@ -82,7 +82,7 @@ impl Field {
     /// How wide the sky of so many stars is and how high, in the unit of
     /// every length.
     pub fn extent(stars: u32, shape: f64) -> Vec<f64> {
-        let extent = Extent::of(stars, shape.clamp(1.0 / WIDEST, WIDEST));
+        let extent = Extent::around(stars, shape.clamp(1.0 / WIDEST, WIDEST));
         vec![extent.wide, extent.tall]
     }
 
@@ -113,12 +113,12 @@ impl Field {
         vec![beats, late, latest]
     }
 
-    /// Two lengths and two masses the page goes by: the length close to
-    /// which stars touch, how wide a sky may be for its height at most,
-    /// the mass from which a star explodes at its end, and the mass of the
-    /// burned-out core that makes it a supernova.
+    /// What the page goes by: the length close to which stars touch, how
+    /// wide a sky may be for its height at most, the mass from which a star
+    /// explodes at its end, the mass of the burned-out core that makes it a
+    /// supernova, and how many stars the smallest sky has room for.
     pub fn measures() -> Vec<f64> {
-        vec![GRAIN, WIDEST, MASSIVE, CHANDRASEKHAR]
+        vec![GRAIN, WIDEST, MASSIVE, CHANDRASEKHAR, f64::from(ROOMY)]
     }
 
     /// How close to a singularity of this mass nothing gets away.

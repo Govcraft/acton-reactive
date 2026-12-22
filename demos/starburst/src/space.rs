@@ -155,6 +155,10 @@ pub fn dot(one: Point, other: Point) -> f64 {
 /// about three grains between a star and the next.
 const DENSITY: f64 = 3200.0;
 
+/// How many stars the smallest sky has room for. A screen shows a quarter
+/// of that at most, so there is always more sky beyond its edges.
+pub const ROOMY: u32 = 48_000;
+
 /// How large a sky is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Extent {
@@ -184,6 +188,13 @@ impl Extent {
             wide: tall * shape,
             tall,
         }
+    }
+
+    /// The sky of a page that is asked for `stars` stars. Fewer than fill the
+    /// smallest have it to themselves, so that a screen shows as much of it
+    /// however many there are.
+    pub fn around(stars: u32, shape: f64) -> Self {
+        Self::of(stars.max(ROOMY), shape)
     }
 
     /// Anywhere in it.
@@ -812,8 +823,8 @@ mod tests {
     use super::{
         apart, approach, captures, dot, force, gathered, horizon, huddle, middle, plus, pull,
         scaled, scatter, shove, span, tears, width, Body, Bulk, Currents, Dice, Extent, Gathering,
-        Matter, Point, Well, BLAST, COMMON, DENSITY, GRAVITY, HUDDLE, KICK, LIGHT, NEARBY, SOFT,
-        TIGHT, TOUCH,
+        Matter, Point, Well, BLAST, COMMON, DENSITY, GRAVITY, HUDDLE, KICK, LIGHT, NEARBY, ROOMY,
+        SOFT, TIGHT, TOUCH,
     };
 
     const SKY: Extent = Extent {
@@ -889,6 +900,14 @@ mod tests {
             .all(|(x, y)| *x <= more.wide && *y <= more.tall));
         // Even a sky for nobody is there.
         assert!(room(Extent::of(0, 0.0)) > 0.0);
+    }
+
+    #[test]
+    fn a_few_stars_do_not_shrink_the_sky() {
+        let least = Extent::around(ROOMY, 1.6);
+        assert_eq!(Extent::around(500, 1.6), least);
+        assert_eq!(Extent::around(ROOMY - 1, 1.6), least);
+        assert!(Extent::around(2 * ROOMY, 1.6).tall > least.tall);
     }
 
     #[test]

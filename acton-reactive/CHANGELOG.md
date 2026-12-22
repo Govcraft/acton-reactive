@@ -22,14 +22,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event loop drive a current-thread runtime. `runtime::turn` and
   `runtime::on_wake` do the same for the process-wide runtime.
 
+- `Behavior` declares handlers and lifecycle hooks once, and
+  `ManagedActor::follow` lets any number of actors share them. An actor
+  with a dozen handlers of its own spends about a kilobyte on the table.
+  One that follows a behavior spends a pointer.
+- `runtime::sync::CancellationToken::never` gives an operation a token
+  that nothing can cancel. It allocates nothing.
+
 ### Changed
 
+- **Breaking:** an `ActorHandle` is one pointer to a record that its clones
+  share. Cloning one allocates nothing and storing one takes a word, down
+  from 80 bytes plus a copy of the broker's handle. The public `broker`
+  field is now the method `broker()`, which returns `Option<&BrokerRef>`.
+- **Breaking:** `ActorConfig::with_restart_limiter` takes anything that
+  converts into an `Arc<RestartLimiterConfig>`, so that many children can
+  share one, and is no longer a `const fn`. A `RestartLimiterConfig` still
+  works as it is.
+- An actor without children keeps no supervision record and no tracker for
+  their starts. A supervisor keeps restart history for a child only once
+  it has some, and a status channel only while somebody holds its
+  `SupervisedChild`. A cancellation token with one waiter needs no extra
+  allocation.
+- The task of an actor keeps no room for what it rarely does: flushing
+  read-only work, handling an error, and shutting down. A mailbox starts
+  with room for one message. Together with the other changes here, an
+  actor with a small model takes about half the memory it did.
 - On a target without threads, `runtime::Builder::build` starts no
   workers and `spawn_blocking` runs on the driving thread. Both used to
   fail. Native targets behave as before.
 - Managed actors read `Instant` through `acton_reactive::runtime::time`.
   It is still `std::time::Instant` unless `web` is enabled on
   `wasm32-unknown-unknown`.
+
+### Removed
+
+- **Breaking:** the public `parent` field of `ActorHandle`. The runtime
+  never set it, so it was always `None`. Ask the actor itself with
+  `ManagedActor::parent`.
 
 ## [11.1.0] - 2026-12-21
 

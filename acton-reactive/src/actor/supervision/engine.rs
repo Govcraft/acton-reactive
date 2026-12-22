@@ -42,17 +42,17 @@ use tracing::{trace, warn};
 use std::sync::Arc;
 
 use crate::runtime::sync::watch;
+use crate::runtime::task::TaskTracker;
 
 use super::plan::{evaluate, ExpectedTermination, RestartPlan, SupervisionOutcome};
 use super::registry::{ChildSlot, PendingSlot, SlotState, StartRecorded, StartTicket};
 use super::{
-    BackoffDelay, ChildBlueprint, ChildIndex, ChildSpawner, NewSlot, SupervisedChild,
-    SupervisionError, SupervisionRegistry, SupervisionState, SupervisionStatus, TypedSpawner,
+    BackoffDelay, ChildIndex, ChildSpawner, NewSlot, SupervisedChild, SupervisionError,
+    SupervisionRegistry, SupervisionState, SupervisionStatus, TypedSpawner,
 };
 use crate::actor::managed_actor::started::Started;
 use crate::actor::{
-    ActorConfig, Idle, ManagedActor, RestartGeneration, RestartLimitExceeded, RestartLimiter,
-    RestartLimiterConfig,
+    ActorConfig, Idle, ManagedActor, RestartGeneration, RestartLimitExceeded, RestartLimiterConfig,
 };
 use crate::common::config::CONFIG;
 use crate::common::ActorHandle;
@@ -229,12 +229,11 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// The limiter is built **per slot**, not shared. A supervisor holding one
     /// limiter for all its children would let one noisy child eat a sibling's
     /// allowance and escalate a child that had never failed.
-    fn resolve_limiter(&self, child: Option<&RestartLimiterConfig>) -> RestartLimiter {
-        child
-            .or(self.restart_limiter_config.as_ref())
-            .map_or_else(RestartLimiter::default, |config| {
-                RestartLimiter::new(config.clone())
-            })
+    fn resolve_limiter(
+        &self,
+        child: Option<&Arc<RestartLimiterConfig>>,
+    ) -> Option<Arc<RestartLimiterConfig>> {
+        child.or(self.restart_limiter_config.as_ref()).cloned()
     }
 
     /// Records a child this actor should look after.
@@ -401,7 +400,12 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     }
 
     /// This actor's record of its children.
-    pub(crate) const fn supervision_mut(&mut self) -> &mut SupervisionRegistry {
+    /// The tracker of the tasks that build this actor's children.
+    fn start_tasks(&self) -> &TaskTracker {
+        self.start_tasks.get_or_init(TaskTracker::new)
+    }
+
+    pub(crate) fn supervision_mut(&mut self) -> &mut SupervisionRegistry {
         &mut self.supervision
     }
 
@@ -437,8 +441,8 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     where
         C: Default + Send + Debug + 'static,
     {
-        let blueprint: Arc<ChildBlueprint<C>> = Arc::new(configure);
-        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::new(config.clone(), blueprint));
+        let spawner: Arc<dyn ChildSpawner> =
+            Arc::new(TypedSpawner::<C, _>::new(config.clone(), configure));
 
         let child_id = config.id();
         let restart_policy = spawner.restart_policy();
@@ -537,12 +541,11 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     where
         C: Default + Send + Debug + 'static,
     {
-        let blueprint: Arc<ChildBlueprint<C>> = Arc::new(configure);
         // Resolved before the configuration is consumed, and through the shared
         // helper rather than inline, so this path cannot drift from the other
         // two.
         let limiter = self.resolve_limiter(config.restart_limiter_config());
-        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::new(config, blueprint));
+        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::<C, _>::new(config, configure));
 
         let child_id = spawner.child_id().clone();
         let restart_policy = spawner.restart_policy();
@@ -597,7 +600,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
 
             let runtime = self.runtime.clone();
             let supervisor = self.handle.clone();
-            self.start_tasks
+            self.start_tasks()
                 .spawn(start_supervised_child(ticket, runtime, supervisor));
         }
     }
@@ -1236,7 +1239,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// Tracked rather than detached: a shutdown that did not wait for this would
     /// return while the child was still stopping.
     fn stop_disowned_child(&self, handle: ActorHandle) {
-        self.start_tasks.spawn(async move {
+        self.start_tasks().spawn(async move {
             stop_stray_child(handle).await;
         });
     }
@@ -1463,7 +1466,7 @@ mod tests {
                     attempts: Arc::clone(attempts),
                 }),
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             })
             .expect("the first registration of a name succeeds");
@@ -1546,7 +1549,7 @@ mod tests {
                     child: child.clone(),
                 }),
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             })
             .expect("the first registration of a name succeeds");
@@ -1641,7 +1644,7 @@ mod tests {
                     child: child.clone(),
                 }),
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             })
             .expect("the first registration of a name succeeds");
@@ -1687,9 +1690,9 @@ mod tests {
             .expect("a name plus a live parent is a valid child configuration");
         let child_id = config.id();
         let (status, _receiver) = status_channel(&child_id, None);
-        let blueprint: Arc<ChildBlueprint<Supervisor>> = {
+        let blueprint = {
             let stopped = Arc::clone(&stopped);
-            Arc::new(move |child: &mut ManagedActor<Idle, Supervisor>| {
+            move |child: &mut ManagedActor<Idle, Supervisor>| {
                 let stopped = Arc::clone(&stopped);
                 child.after_stop(move |_actor| {
                     let stopped = Arc::clone(&stopped);
@@ -1697,7 +1700,7 @@ mod tests {
                         stopped.store(true, Ordering::SeqCst);
                     }
                 });
-            })
+            }
         };
 
         actor
@@ -1706,7 +1709,7 @@ mod tests {
                 ern: child_id.clone(),
                 spawner: Arc::new(TypedSpawner::new(config, blueprint)),
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             })
             .expect("the first registration of a name succeeds");
@@ -1880,7 +1883,7 @@ mod tests {
                 handle: handle_for(&child),
                 spawner: None,
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             })
             .expect("the first registration of a name succeeds");

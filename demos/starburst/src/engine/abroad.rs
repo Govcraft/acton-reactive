@@ -19,7 +19,6 @@ use crate::space::{Body, Bulk, Gathering, Point, Well};
 use crate::stellar::Kind;
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::UnboundedSender;
-use std::sync::Arc;
 
 /// Whose mark it is that stands for a whole part of another patch.
 pub const CROWD: u32 = 1 << 29;
@@ -288,7 +287,7 @@ pub async fn ferry(
     to: u32,
     letters: UnboundedSender<(u32, Letter)>,
     watch: &Watch,
-) -> Result<Arc<ActorHandle>, Trouble> {
+) -> Result<ActorHandle, Trouble> {
     let config = ActorConfig::new_with_name(format!("ferry-{to}"))?;
     let mut ferry = app.new_actor_with_config::<Ferry>(config);
     ferry.model = Ferry {
@@ -319,7 +318,7 @@ pub async fn ferry(
         actor.model.post(Letter::Blast(*ctx.message()));
         Reply::ready()
     });
-    Ok(Arc::new(ferry.start().await))
+    Ok(ferry.start().await)
 }
 
 /// The mark of a crowd that is seen from afar.

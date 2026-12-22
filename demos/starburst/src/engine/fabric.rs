@@ -66,14 +66,18 @@ pub struct Fabric {
 
 impl Fabric {
     /// The field of the sky: its free stars, and each cluster as one body.
-    pub fn sky(mut marks: Vec<Mark>, sites: Vec<Site>, now: Instant) -> Self {
+    pub fn sky(marks: Vec<Mark>, sites: Vec<Site>, now: Instant) -> Self {
+        let mut fabric = Self::default();
+        fabric.weave(marks, sites, now);
+        fabric
+    }
+
+    /// Weaves the field of the sky anew where the last one was.
+    pub fn weave(&mut self, mut marks: Vec<Mark>, sites: Vec<Site>, now: Instant) {
         marks.extend(sites.iter().map(Site::mark));
-        Self {
-            drawn: Some(now),
-            masses: Masses::new(&marks),
-            sites,
-            hub: None,
-        }
+        self.masses.renew(marks);
+        self.sites = sites;
+        self.drawn = Some(now);
     }
 
     /// The field of a cluster: its stars and its gas.
@@ -92,7 +96,7 @@ impl Fabric {
         }
         Self {
             drawn: Some(now),
-            masses: Masses::new(&marks),
+            masses: Masses::new(marks),
             sites: Vec::new(),
             hub: Some(hub),
         }

@@ -26,21 +26,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 
-use std::collections::HashMap;
-
 use crate::runtime::mpsc::Sender;
 
 use crate::actor::{ManagedActor, Started};
 use crate::common::ActorHandle;
 use crate::message::Envelope;
 use crate::traits::ActonMessageReply;
-
-/// Crate-internal: Map storing message handlers (`TypeId` -> `ReactorItem`).
-///
-/// Uses `HashMap` instead of `DashMap` because reactor maps are populated during
-/// the `Idle` phase and then read-only for the lifetime of the actor's wake loop,
-/// which runs on a single task. This eliminates unnecessary atomic synchronization.
-pub type ReactorMap<ActorEntity> = HashMap<TypeId, ReactorItem<ActorEntity>>;
 
 /// Crate-internal: Enum wrapping different kinds of message/event handlers.
 /// All variants are future-based reactors with different mutability and fallibility characteristics.
@@ -59,6 +50,16 @@ pub enum ReactorItem<ActorEntity: Default + Send + Debug + 'static> {
     ReadOnlyFallible(Box<FutureHandlerReadOnlyResult<ActorEntity>>),
     /// A synchronous read-only handler that completes without creating a future.
     ReadOnlySync(Box<SyncHandlerReadOnly<ActorEntity>>),
+}
+
+impl<ActorEntity: Default + Send + Debug + 'static> ReactorItem<ActorEntity> {
+    /// Whether this handler takes the actor by mutable reference.
+    pub const fn is_mutable(&self) -> bool {
+        matches!(
+            self,
+            Self::Mutable(_) | Self::MutableFallible(_) | Self::MutableSync(_)
+        )
+    }
 }
 
 /// Crate-internal: Type alias for the function signature of a message handler
@@ -189,8 +190,11 @@ pub type HaltSignal = AtomicBool;
 
 /// Crate-internal: Type alias for the function signature of an asynchronous lifecycle hook.
 /// Wrapped in `Option` to avoid allocation for actors that don't use lifecycle hooks.
-pub type AsyncLifecycleHandler<ManagedEntity> =
-    Option<Box<dyn Fn(&ManagedActor<Started, ManagedEntity>) -> FutureBox + Send + Sync + 'static>>;
+pub type AsyncLifecycleHandler<ManagedEntity> = Option<Box<LifecycleHandler<ManagedEntity>>>;
+
+/// Crate-internal: the function signature of a lifecycle hook.
+pub type LifecycleHandler<ManagedEntity> =
+    dyn Fn(&ManagedActor<Started, ManagedEntity>) -> FutureBox + Send + Sync + 'static;
 
 // --- Public Type Aliases ---
 

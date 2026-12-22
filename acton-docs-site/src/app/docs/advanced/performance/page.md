@@ -80,6 +80,40 @@ Measure before you reach for this. It is a hot-path constant, not an algorithmic
 
 ---
 
+## Many Actors of One Kind
+
+Each actor that registers handlers builds a table of its own. With a dozen
+handlers that takes about a kilobyte, which matters once you start tens of
+thousands of actors. Declare the handlers once in a `Behavior` and let each
+actor follow it:
+
+```rust
+let counting = Behavior::<Counter>::new(|actor| {
+    actor.mutate_on::<Increment>(|actor, _ctx| {
+        actor.model.count += 1;
+        Reply::ready()
+    });
+});
+
+for _ in 0..10_000 {
+    let mut counter = runtime.new_actor::<Counter>();
+    counter.follow(&counting);
+    counter.start().await;
+}
+```
+
+The closure runs once. Every actor that follows the behavior shares its
+handlers and lifecycle hooks, and each keeps its own `model`. A handler
+registered on the actor itself wins over the shared one.
+
+A shared handler serves every follower. Reach what belongs to one actor
+through `actor.model` or `actor.handle()`, never through a captured value.
+
+Supervised children can share their restart limits too. Pass a clone of one
+`Arc<RestartLimiterConfig>` to `ActorConfig::with_restart_limiter`.
+
+---
+
 ## Tuning Inbox Capacity
 
 Each actor's inbox is a bounded MPSC channel. When it fills, senders wait — that's backpressure, and usually you want it. But a high-throughput actor being fed in bursts can spend time blocked on a too-small inbox.

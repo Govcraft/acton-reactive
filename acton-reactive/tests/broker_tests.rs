@@ -121,7 +121,7 @@ async fn test_broker() -> anyhow::Result<()> {
 
     // Broadcast messages using the broker reference held by the comedian's handle.
     // Any actor subscribed to these message types will receive them.
-    if let Some(broker_ref) = comedian_handle.broker.as_ref() {
+    if let Some(broker_ref) = comedian_handle.broker() {
         broker_ref.broadcast(Ping).await; // Should be received by Comedian
         broker_ref.broadcast(Pong).await; // Should be received by Comedian and Counter
     }

@@ -40,8 +40,8 @@ pub use registry::{BackoffDelay, ChildIndex, RestartGeneration};
 // outside `registry` names them by that path, and an unused re-export is a
 // warning rather than a placeholder. `engine` reaches `ChildSlot` and
 // `PendingSlot` through `super::registry::` directly.
-pub use registry::{NewSlot, SupervisionRegistry};
-pub use spawner::{ChildBlueprint, ChildSpawner, TypedSpawner};
+pub use registry::{NewSlot, Supervision, SupervisionRegistry};
+pub use spawner::{ChildSpawner, TypedSpawner};
 pub use status::{SupervisedChild, SupervisionState, SupervisionStatus};
 pub use strategy::{SupervisionDecision, SupervisionStrategy};
 

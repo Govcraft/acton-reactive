@@ -29,14 +29,15 @@
 use crate::runtime::time::{Duration, Instant};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, LazyLock};
 
 use crate::runtime::sync::watch;
 use acton_ern::Ern;
 
 use super::plan::{ExpectedTermination, SlotSnapshot, SlotView};
 use super::{ChildSpawner, SupervisionError, SupervisionState, SupervisionStatus};
-use crate::actor::{RestartLimiter, RestartPolicy};
+use crate::actor::{RestartLimiter, RestartLimiterConfig, RestartPolicy};
 use crate::common::ActorHandle;
 use crate::message::ChildTerminated;
 
@@ -387,7 +388,9 @@ pub struct NewSlot {
     pub restart_policy: RestartPolicy,
 
     /// This child's own restart allowance and backoff schedule.
-    pub limiter: RestartLimiter,
+    ///
+    /// `None` stands for the framework's defaults.
+    pub limiter: Option<Arc<RestartLimiterConfig>>,
 
     /// The publishing end of this child's status channel.
     ///
@@ -414,7 +417,9 @@ pub struct PendingSlot {
     pub restart_policy: RestartPolicy,
 
     /// This child's own restart allowance and backoff schedule.
-    pub limiter: RestartLimiter,
+    ///
+    /// `None` stands for the framework's defaults.
+    pub limiter: Option<Arc<RestartLimiterConfig>>,
 
     /// The publishing end of this child's status channel.
     pub status: watch::Sender<SupervisionStatus>,
@@ -485,12 +490,30 @@ pub struct ChildSlot {
     handle: Option<ActorHandle>,
     spawner: Option<Arc<dyn ChildSpawner>>,
     restart_policy: RestartPolicy,
-    limiter: RestartLimiter,
     generation: RestartGeneration,
     state: SlotState,
+    status: Option<watch::Sender<SupervisionStatus>>,
+
+    /// This child's restart allowance, if it was given one.
+    allowance: Option<Arc<RestartLimiterConfig>>,
+
+    /// What went wrong so far. Most children never need one.
+    troubles: Option<Box<Troubles>>,
+}
+
+/// What a slot remembers of a child that has failed or stopped.
+#[derive(Debug, Default)]
+struct Troubles {
+    /// The child's own limiter, once a restart has been considered.
+    limiter: Option<RestartLimiter>,
+
+    /// When the current incarnation was started, unless it is the first.
     last_restart: Option<Instant>,
-    status: watch::Sender<SupervisionStatus>,
+
+    /// Why the child is not running, when the supervisor knows.
     failure: Option<SupervisionError>,
+
+    /// A termination that arrived before the start it belongs to.
     early_termination: Option<ChildTerminated>,
 }
 
@@ -526,8 +549,8 @@ impl ChildSlot {
     }
 
     /// When the child was last restarted, if it ever has been.
-    pub const fn last_restart(&self) -> Option<Instant> {
-        self.last_restart
+    pub fn last_restart(&self) -> Option<Instant> {
+        self.troubles.as_ref()?.last_restart
     }
 
     /// Whether the supervisor holds a recipe for recreating this child.
@@ -566,7 +589,7 @@ impl ChildSlot {
 
     /// Records why this child is not running, without publishing it.
     pub fn set_failure(&mut self, failure: SupervisionError) {
-        self.failure = Some(failure);
+        self.troubles().failure = Some(failure);
     }
 
     /// The recipe for recreating this child, if there is one.
@@ -579,8 +602,13 @@ impl ChildSlot {
     }
 
     /// This child's restart allowance, for the engine to consult and charge.
-    pub const fn limiter_mut(&mut self) -> &mut RestartLimiter {
-        &mut self.limiter
+    pub fn limiter_mut(&mut self) -> &mut RestartLimiter {
+        let allowance = self.allowance.clone();
+        self.troubles().limiter.get_or_insert_with(|| {
+            allowance.map_or_else(RestartLimiter::default, |allowance| {
+                RestartLimiter::new(Arc::unwrap_or_clone(allowance))
+            })
+        })
     }
 
     /// Records what the supervisor now believes, without publishing it.
@@ -607,18 +635,18 @@ impl ChildSlot {
     /// in [`SlotState::Restarting`]: the incarnation it replaces was already
     /// recorded as down, or the restart would not have been queued.
     pub fn hold_early_termination(&mut self, notice: ChildTerminated) {
-        self.early_termination = Some(notice);
+        self.troubles().early_termination = Some(notice);
     }
 
     /// Takes the notice kept by
     /// [`hold_early_termination`](Self::hold_early_termination), if any.
-    pub const fn take_early_termination(&mut self) -> Option<ChildTerminated> {
-        self.early_termination.take()
+    pub fn take_early_termination(&mut self) -> Option<ChildTerminated> {
+        self.troubles.as_mut()?.early_termination.take()
     }
 
     /// Notes that the child came back at `at`.
-    pub const fn mark_restarted_at(&mut self, at: Instant) {
-        self.last_restart = Some(at);
+    pub fn mark_restarted_at(&mut self, at: Instant) {
+        self.troubles().last_restart = Some(at);
     }
 
     /// Publishes the slot's current state to anyone watching this child.
@@ -632,29 +660,47 @@ impl ChildSlot {
     /// are compared, so a state the caller cannot distinguish does not wake it.
     /// The recorded failure is one of them: learning *why* a child is not
     /// running is news even when its state is unchanged.
-    pub fn publish(&self) -> bool {
-        let mut next = SupervisionStatus::new(
-            self.ern.clone(),
-            self.handle.clone(),
-            self.generation,
-            self.state.published(),
-            self.limiter.restarts_in_window(),
-        );
-        if let Some(failure) = self.failure.clone() {
-            next = next.with_failure(failure);
+    ///
+    /// Once every [`SupervisedChild`](super::SupervisedChild) of this child is
+    /// gone nobody can ask for another, so the channel goes too.
+    pub fn publish(&mut self) -> bool {
+        let watched = |status: &watch::Sender<_>| status.receiver_count() > 0;
+        if !self.status.as_ref().is_some_and(watched) {
+            self.status = None;
         }
+        let Some(status) = &self.status else {
+            return false;
+        };
+        let troubles = self.troubles.as_deref();
+        let limiter = troubles.and_then(|troubles| troubles.limiter.as_ref());
+        let restarts = limiter.map_or(0, RestartLimiter::restarts_in_window);
+        let failure = troubles.and_then(|troubles| troubles.failure.as_ref());
 
-        self.status.send_if_modified(|current| {
-            let unchanged = current.generation() == next.generation()
-                && current.state() == next.state()
-                && current.restarts_in_window() == next.restarts_in_window()
-                && current.failure() == next.failure();
+        status.send_if_modified(|current| {
+            let unchanged = current.generation() == self.generation
+                && current.state() == self.state.published()
+                && current.restarts_in_window() == restarts
+                && current.failure() == failure;
             if unchanged {
                 return false;
             }
-            *current = next;
+            let next = SupervisionStatus::new(
+                self.ern.clone(),
+                self.handle.clone(),
+                self.generation,
+                self.state.published(),
+                restarts,
+            );
+            *current = match failure {
+                Some(failure) => next.with_failure(failure.clone()),
+                None => next,
+            };
             true
         })
+    }
+
+    fn troubles(&mut self) -> &mut Troubles {
+        self.troubles.get_or_insert_default()
     }
 
     /// The read-only view the restart planner needs of this slot.
@@ -682,7 +728,7 @@ pub struct SupervisionRegistry {
     /// and with it which children a `RestForOne` restart covers.
     ///
     /// [`SupervisionStrategy::RestForOne`]: super::SupervisionStrategy::RestForOne
-    slots: BTreeMap<ChildIndex, ChildSlot>,
+    slots: BTreeMap<ChildIndex, Box<ChildSlot>>,
 
     /// The index the next child gets.
     next: usize,
@@ -732,23 +778,21 @@ impl SupervisionRegistry {
         }
 
         let index = self.next_index();
-        let slot = ChildSlot {
+        let mut slot = ChildSlot {
             ern: new.ern.clone(),
             index,
             handle: Some(new.handle),
             spawner: new.spawner,
             restart_policy: new.restart_policy,
-            limiter: new.limiter,
+            allowance: new.limiter,
             generation: RestartGeneration::FIRST,
             state: SlotState::Running,
-            last_restart: None,
-            status: new.status,
-            failure: None,
-            early_termination: None,
+            status: Some(new.status),
+            troubles: None,
         };
 
         slot.publish();
-        self.slots.insert(index, slot);
+        self.slots.insert(index, Box::new(slot));
         self.by_ern.insert(new.ern, index);
 
         Ok(index)
@@ -771,23 +815,21 @@ impl SupervisionRegistry {
         }
 
         let index = self.next_index();
-        let slot = ChildSlot {
+        let mut slot = ChildSlot {
             ern: new.ern.clone(),
             index,
             handle: None,
             spawner: Some(new.spawner),
             restart_policy: new.restart_policy,
-            limiter: new.limiter,
+            allowance: new.limiter,
             generation: RestartGeneration::FIRST,
             state: SlotState::Pending,
-            last_restart: None,
-            status: new.status,
-            failure: None,
-            early_termination: None,
+            status: Some(new.status),
+            troubles: None,
         };
 
         slot.publish();
-        self.slots.insert(index, slot);
+        self.slots.insert(index, Box::new(slot));
         self.by_ern.insert(new.ern, index);
         self.pending_starts.push_back(index);
 
@@ -1029,7 +1071,7 @@ impl SupervisionRegistry {
             .slots
             .values()
             .filter(|slot| slot.is_owed_an_incarnation())
-            .map(ChildSlot::index)
+            .map(|slot| slot.index())
             .collect();
 
         for index in &unfinished {
@@ -1114,12 +1156,12 @@ impl SupervisionRegistry {
     /// name a slot that no longer exists. A panic there would take down the
     /// supervisor and every child under it.
     pub fn slot(&self, index: ChildIndex) -> Option<&ChildSlot> {
-        self.slots.get(&index)
+        self.slots.get(&index).map(AsRef::as_ref)
     }
 
     /// The slot at `index` for modification, or `None` if there is none.
     pub fn slot_mut(&mut self, index: ChildIndex) -> Option<&mut ChildSlot> {
-        self.slots.get_mut(&index)
+        self.slots.get_mut(&index).map(AsMut::as_mut)
     }
 
     /// The slot for a supervised child, or `None` if it is not supervised.
@@ -1137,7 +1179,7 @@ impl SupervisionRegistry {
     /// Positions are carried on each view rather than implied, so the gaps that
     /// retired children leave do not disturb the ordering the planner relies on.
     pub fn views(&self) -> Vec<SlotView> {
-        self.slots.values().map(ChildSlot::view).collect()
+        self.slots.values().map(|slot| slot.view()).collect()
     }
 
     /// Everything the planner needs about the child that just terminated.
@@ -1166,7 +1208,7 @@ impl SupervisionRegistry {
             index: slot.index,
             restartable: slot.is_restartable(),
             expected,
-            last_restart: slot.last_restart,
+            last_restart: slot.last_restart(),
         })
     }
 
@@ -1221,6 +1263,27 @@ impl SupervisionRegistry {
     /// Whether this supervisor has begun shutting down.
     pub const fn is_shutting_down(&self) -> bool {
         self.shutting_down
+    }
+}
+
+/// An actor's record of its children, made when it first supervises one.
+///
+/// Reads as an empty record until then, because most actors have no children.
+#[derive(Debug, Default)]
+pub struct Supervision(Option<Box<SupervisionRegistry>>);
+
+impl Deref for Supervision {
+    type Target = SupervisionRegistry;
+
+    fn deref(&self) -> &SupervisionRegistry {
+        static NONE: LazyLock<SupervisionRegistry> = LazyLock::new(SupervisionRegistry::default);
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+}
+
+impl DerefMut for Supervision {
+    fn deref_mut(&mut self) -> &mut SupervisionRegistry {
+        self.0.get_or_insert_default()
     }
 }
 
@@ -1399,28 +1462,71 @@ mod tests {
                 handle: handle(id),
                 spawner,
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             },
             receiver,
         )
     }
 
-    /// Registers `count` restartable children named `child-0..n`.
+    /// Registers `count` restartable children named `child-0..n` that nobody
+    /// watches.
     fn registry_with(count: usize) -> (SupervisionRegistry, Vec<Ern>) {
+        let (registry, erns, _) = watched_registry_with(count);
+        (registry, erns)
+    }
+
+    /// Registers `count` restartable children, each with somebody watching it.
+    fn watched_registry_with(
+        count: usize,
+    ) -> (
+        SupervisionRegistry,
+        Vec<Ern>,
+        Vec<watch::Receiver<SupervisionStatus>>,
+    ) {
         let mut registry = SupervisionRegistry::default();
         let mut erns = Vec::new();
+        let mut watchers = Vec::new();
 
         for _ in 0..count {
             let id = ern("child");
-            let (slot, _receiver) = new_slot(&id, true);
+            let (slot, watcher) = new_slot(&id, true);
             registry
                 .register(slot)
                 .expect("distinct Erns never collide");
             erns.push(id);
+            watchers.push(watcher);
         }
 
-        (registry, erns)
+        (registry, erns, watchers)
+    }
+
+    #[test]
+    fn a_child_that_nobody_watches_keeps_no_channel_and_no_history() {
+        let (mut registry, erns, watchers) = watched_registry_with(2);
+        let slot = registry.slot_of_mut(&erns[0]).expect("supervised");
+        assert!(slot.status.is_some());
+        assert!(slot.troubles.is_none(), "nothing has gone wrong yet");
+
+        drop(watchers);
+        slot.set_state(SlotState::Down);
+
+        assert!(!slot.publish(), "there is nobody to wake");
+        assert!(slot.status.is_none());
+    }
+
+    #[test]
+    fn an_actor_without_children_keeps_no_record() {
+        let mut supervision = Supervision::default();
+        assert!(supervision.is_empty());
+        assert!(!supervision.has_pending_starts());
+        assert!(supervision.0.is_none(), "reading creates nothing");
+
+        supervision.begin_shutdown();
+
+        assert!(supervision.is_shutting_down());
+        assert!(Supervision::default().0.is_none());
+        assert!(!Supervision::default().is_shutting_down());
     }
 
     #[test]
@@ -1576,7 +1682,7 @@ mod tests {
                 ern: id.clone(),
                 spawner: Arc::new(StubSpawner { child: id.clone() }),
                 restart_policy: RestartPolicy::Permanent,
-                limiter: RestartLimiter::default(),
+                limiter: None,
                 status,
             },
             receiver,
@@ -2224,7 +2330,7 @@ mod tests {
         // caller is waiting on an incarnation. Nothing is building one and no
         // timer is armed, so neither of the other two shutdown predicates
         // reaches it — without this the caller waits forever.
-        let (mut registry, erns) = registry_with(2);
+        let (mut registry, erns, waiting) = watched_registry_with(2);
         registry
             .slot_of_mut(&erns[0])
             .expect("supervised")
@@ -2235,12 +2341,6 @@ mod tests {
             .set_state(SlotState::ExpectedStop {
                 then_restart: false,
             });
-
-        let waiting: Vec<_> = registry
-            .slots
-            .values()
-            .map(|slot| slot.status.subscribe())
-            .collect();
 
         let abandoned = registry.cancel_unfinished_starts(&ern("supervisor"));
 
@@ -2311,7 +2411,7 @@ mod tests {
         assert!(receiver.has_changed().expect("sender is alive"));
         let _ = receiver.borrow_and_update();
 
-        let woke = registry.slot_of(&id).expect("supervised").publish();
+        let woke = registry.slot_of_mut(&id).expect("supervised").publish();
 
         assert!(!woke);
         assert!(
@@ -2435,14 +2535,17 @@ mod tests {
     fn a_slots_limiter_is_its_own() {
         // Each child backs off on its own schedule; one noisy child must not
         // consume another's allowance.
-        let (mut registry, erns) = registry_with(2);
+        let (mut registry, erns, _watchers) = watched_registry_with(2);
 
         let first = registry.slot_of_mut(&erns[0]).expect("supervised");
         let _ = first.limiter_mut().record_restart();
         let _ = first.limiter_mut().record_restart();
 
         assert!(
-            registry.slot_of(&erns[0]).expect("supervised").publish(),
+            registry
+                .slot_of_mut(&erns[0])
+                .expect("supervised")
+                .publish(),
             "the restart count changed, so watchers are told"
         );
 

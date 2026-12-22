@@ -14,6 +14,8 @@
  * limitations under that License.
  */
 
+use std::sync::Arc;
+
 use acton_ern::Ern;
 use acton_executor::TurnBudget;
 
@@ -76,7 +78,7 @@ pub struct ActorConfig {
     escalation: Escalation,
     /// How many times a child may be restarted and how long to wait between
     /// attempts. `None` means inherit the supervisor's.
-    restart_limiter_config: Option<RestartLimiterConfig>,
+    restart_limiter_config: Option<Arc<RestartLimiterConfig>>,
 }
 
 impl ActorConfig {
@@ -475,13 +477,14 @@ impl ActorConfig {
     /// # Arguments
     ///
     /// * `config` - The [`RestartLimiterConfig`] specifying limits and backoff parameters.
+    ///   Pass an `Arc` of one to let many children share it.
     ///
     /// # Returns
     ///
     /// Returns `self` for method chaining.
     #[must_use]
-    pub const fn with_restart_limiter(mut self, config: RestartLimiterConfig) -> Self {
-        self.restart_limiter_config = Some(config);
+    pub fn with_restart_limiter(mut self, config: impl Into<Arc<RestartLimiterConfig>>) -> Self {
+        self.restart_limiter_config = Some(config.into());
         self
     }
 
@@ -490,7 +493,7 @@ impl ActorConfig {
     /// `None` means this actor expressed no preference, which a supervisor
     /// reads as "inherit mine".
     #[inline]
-    pub(crate) const fn restart_limiter_config(&self) -> Option<&RestartLimiterConfig> {
+    pub(crate) const fn restart_limiter_config(&self) -> Option<&Arc<RestartLimiterConfig>> {
         self.restart_limiter_config.as_ref()
     }
 }

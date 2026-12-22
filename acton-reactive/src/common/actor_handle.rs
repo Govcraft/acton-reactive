@@ -21,8 +21,9 @@ use std::hash::{Hash, Hasher};
 
 use acton_ern::Ern;
 use dashmap::DashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
+use crate::runtime::sync::CancellationToken;
 use crate::runtime::task::TaskTracker;
 use crate::runtime::{
     mpsc,
@@ -31,9 +32,8 @@ use crate::runtime::{
 use tracing::{error, instrument, trace, warn}; // warn seems unused
 
 use crate::actor::{
-    status_channel, ActorConfig, ChildBlueprint, ChildSpawner, Idle, ManagedActor,
-    RestartGeneration, SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus,
-    TypedSpawner,
+    status_channel, ActorConfig, ChildSpawner, Idle, ManagedActor, RestartGeneration,
+    SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus, TypedSpawner,
 };
 use crate::common::clock::{Clock, SystemClock};
 use crate::common::scheduled_send::{
@@ -53,7 +53,7 @@ use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 /// an actor from outside its own execution context. It encapsulates the necessary
 /// information to send messages to the actor's inbox (`outbox`), identify the actor (`id`),
 /// manage its lifecycle (`stop`), track its tasks (`tracker`), and navigate the
-/// supervision hierarchy (`parent`, `children`, `supervise`).
+/// supervision hierarchy (`children`, `supervise`).
 ///
 /// Handles can be cloned freely, allowing multiple parts of the system to hold references
 /// to the same actor. Sending messages through the handle is asynchronous.
@@ -64,80 +64,144 @@ use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 /// *   [`Subscriber`]: Method for accessing the system broker handle.
 ///
 /// Equality and hashing are based solely on the actor's unique identifier (`id`).
+///
+/// # Cost
+///
+/// A handle is one pointer to a record that all of its clones share, so
+/// cloning it is a reference-count bump and storing it takes one word.
 #[derive(Debug, Clone)]
-pub struct ActorHandle {
-    pub(super) root: Option<Arc<super::roots::Slot>>,
+pub struct ActorHandle(Arc<Core>);
+
+/// What every clone of one handle shares.
+#[derive(Debug)]
+struct Core {
+    root: Option<Arc<super::roots::Slot>>,
     /// One address owns both the actor identity and its mailbox sender.
     address: MessageAddress,
     /// Tracks the actor's main task and potentially other associated tasks.
     tracker: TaskTracker,
-    /// Optional reference to the parent (supervisor) actor's handle
-    /// ([`ParentRef`](crate::common::ParentRef)).
-    /// `None` if this is a top-level actor. Boxed to manage `ActorHandle` size.
-    pub parent: Option<Box<Self>>,
-    /// Optional reference to the system message broker's handle ([`BrokerRef`]).
-    /// Boxed to manage `ActorHandle` size.
-    pub broker: Box<Option<Self>>,
-    /// A map holding handles to the direct children supervised by this actor.
-    /// Keys are the string representation of the child actor's `Ern`.
+    /// The message broker this actor publishes through, if it has one.
+    broker: Option<ActorHandle>,
+    /// Handles to the direct children supervised by this actor, keyed by the
+    /// string form of the child's `Ern`.
     ///
-    /// Behind an `Arc` so that cloning a handle is a reference-count bump
-    /// rather than a deep copy of every child handle, and so that every clone
-    /// of a handle — including the one living inside the actor's own task —
-    /// reads and writes one map.
+    /// Read it through [`ActorHandle::family`], so that a handle derived from
+    /// this one reads and writes the same map.
     ///
     /// # Invariant: nothing in here may point back up
     ///
     /// A handle stored in this map must not hold a strong reference to an
-    /// ancestor's `children` map, or the `Arc` becomes a cycle and leaks. The
-    /// framework never sets [`parent`](Self::parent) on the handles it stores,
-    /// so this holds today.
+    /// ancestor's record, or the `Arc` becomes a cycle and leaks. A record
+    /// names a broker and an origin, never a supervisor, so this holds today.
     // Each DashMap allocates shards, so create it only for actors that use it.
-    children: Arc<OnceLock<DashMap<String, Self>>>,
+    children: OnceLock<DashMap<String, ActorHandle>>,
     /// Scheduler that owns this actor, including when called from a foreign thread.
-    pub(crate) executor: Option<crate::runtime::Handle>,
-    /// The actor's cancellation token (clone).
-    pub(crate) cancellation_token: crate::runtime::sync::CancellationToken,
+    executor: Option<crate::runtime::Handle>,
     /// The clock that scheduled sends made through this handle measure their
     /// deadlines against. [`SystemClock`] unless
-    /// [`with_clock`](Self::with_clock) says otherwise.
-    clock: Arc<dyn Clock>,
+    /// [`with_clock`](ActorHandle::with_clock) says otherwise.
+    clock: Option<Arc<dyn Clock>>,
+    /// The handle this one was derived from, which keeps the children.
+    /// Always the first of its line, so a lookup takes one step.
+    origin: Option<ActorHandle>,
 }
 
+/// What may interrupt a send made through a handle: nothing. Only the
+/// envelopes an actor creates for itself stop with that actor.
+pub static NEVER: CancellationToken = CancellationToken::never();
+
+/// The clock of every handle that was not given its own.
+static SYSTEM_CLOCK: LazyLock<Arc<dyn Clock>> = LazyLock::new(|| Arc::new(SystemClock));
+
 impl ActorHandle {
+    /// The map of children that every handle to this actor shares.
+    fn family(&self) -> &OnceLock<DashMap<String, Self>> {
+        &self.0.origin.as_ref().unwrap_or(self).0.children
+    }
+
     /// Shutdown can inspect adopted children without creating an empty map.
     pub(crate) fn existing_children(&self) -> Option<&DashMap<String, Self>> {
-        self.children.get()
+        self.family().get()
     }
 
     pub(crate) fn executor(&self) -> crate::runtime::Handle {
-        self.executor
+        self.0
+            .executor
             .clone()
             .unwrap_or_else(crate::runtime::Handle::current)
     }
 
-    /// Creates a new `ActorHandle` with the provided components.
-    ///
-    /// This constructor is more efficient than `Default::default()` as it accepts
-    /// the channel sender directly instead of creating a throwaway channel.
+    /// Creates a handle that has neither a broker nor a scheduler of its own.
     #[inline]
     pub(crate) fn new(id: Ern, outbox: ActorSender) -> Self {
-        Self {
+        Self::connected(id, outbox, None, None)
+    }
+
+    /// Creates the handle of a new actor, complete, so that nothing about it
+    /// has to change once it has been shared.
+    pub(crate) fn connected(
+        id: Ern,
+        outbox: ActorSender,
+        broker: Option<Self>,
+        executor: Option<crate::runtime::Handle>,
+    ) -> Self {
+        Self(Arc::new(Core {
             address: MessageAddress::new(outbox, id),
             root: None,
             tracker: TaskTracker::new(),
-            parent: None,
-            broker: Box::new(None),
-            children: Arc::default(),
-            cancellation_token: crate::runtime::sync::CancellationToken::new(),
-            executor: None,
-            clock: Arc::new(SystemClock),
+            broker,
+            children: OnceLock::new(),
+            executor,
+            clock: None,
+            origin: None,
+        }))
+    }
+
+    /// Changes this handle alone. Clones made earlier keep what they had, and
+    /// all of them still address the same actor and share its children.
+    fn change(&mut self, edit: impl FnOnce(&mut Core)) {
+        if let Some(core) = Arc::get_mut(&mut self.0) {
+            edit(core);
+            return;
         }
+        let mut core = Core {
+            root: self.0.root.clone(),
+            address: self.0.address.clone(),
+            tracker: self.0.tracker.clone(),
+            broker: self.0.broker.clone(),
+            children: OnceLock::new(),
+            executor: self.0.executor.clone(),
+            clock: self.0.clock.clone(),
+            origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
+        };
+        edit(&mut core);
+        self.0 = Arc::new(core);
+    }
+
+    pub(super) fn root(&self) -> Option<&Arc<super::roots::Slot>> {
+        self.0.root.as_ref()
+    }
+
+    pub(super) fn set_root(&mut self, root: Arc<super::roots::Slot>) {
+        self.change(|core| core.root = Some(root));
+    }
+
+    pub(super) fn set_broker(&mut self, broker: Self) {
+        self.change(|core| core.broker = Some(broker));
+    }
+
+    /// The message broker this actor publishes through.
+    ///
+    /// Returns `None` for an actor that was created without one. Use
+    /// [`get_broker`](Subscriber::get_broker) for an owned handle.
+    #[must_use]
+    pub fn broker(&self) -> Option<&Self> {
+        self.0.broker.as_ref()
     }
 
     /// Access the exact mailbox generation, even if a restarted actor has the same ERN.
     pub(crate) fn outbox(&self) -> &ActorSender {
-        self.address.channel()
+        self.0.address.channel()
     }
 
     /// Creates a placeholder `ActorHandle` for use as a default broker reference.
@@ -158,7 +222,7 @@ impl Default for ActorHandle {
     /// Creates a default, placeholder `ActorHandle`.
     ///
     /// This handle is typically initialized with a default `Ern`, a closed channel,
-    /// and no parent, broker, or children. It's primarily used as a starting point
+    /// and no broker or children. It's primarily used as a starting point
     /// before being properly configured when a `ManagedActor` is created.
     fn default() -> Self {
         Self::placeholder()
@@ -197,7 +261,7 @@ impl ActorHandle {
     /// [`send`](crate::traits::ActorHandleInterface::send): the ordering
     /// against messages sent afterwards is not guaranteed.
     pub fn send_after(&self, message: impl ActonMessage, delay: Duration) -> ScheduledSend {
-        let due = FireAt::after(self.clock.now(), delay);
+        let due = FireAt::after(self.clock().now(), delay);
         self.schedule(message, Plan::Once(due))
     }
 
@@ -272,7 +336,7 @@ impl ActorHandle {
         self.schedule(
             message,
             Plan::Repeat {
-                armed_at: self.clock.now(),
+                armed_at: self.clock().now(),
                 interval,
                 cadence,
             },
@@ -313,16 +377,15 @@ impl ActorHandle {
     /// their own.
     #[must_use]
     pub fn with_clock(&self, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            clock,
-            ..self.clone()
-        }
+        let mut handle = self.clone();
+        handle.change(|core| core.clock = Some(clock));
+        handle
     }
 
     /// The clock this handle's scheduled sends measure against.
     #[must_use]
     pub fn clock(&self) -> Arc<dyn Clock> {
-        Arc::clone(&self.clock)
+        Arc::clone(self.0.clock.as_ref().unwrap_or(&*SYSTEM_CLOCK))
     }
 
     /// Arms `plan` for `message`, addressed at this actor.
@@ -330,11 +393,11 @@ impl ActorHandle {
     /// The shared body of the three scheduling methods, written once so they
     /// cannot drift apart: they differ only in the [`Plan`] they build.
     fn schedule(&self, message: impl ActonMessage, plan: Plan) -> ScheduledSend {
-        trace!(recipient = %self.address.id(), ?plan, "Arming a scheduled send");
+        trace!(recipient = %self.0.address.id(), ?plan, "Arming a scheduled send");
         arm(
             &self.executor(),
             Schedule {
-                clock: Arc::clone(&self.clock),
+                clock: self.clock(),
                 envelope: self.create_envelope(Some(self.reply_address())),
                 outbox: self.outbox().clone(),
                 message: Box::new(message),
@@ -350,14 +413,14 @@ impl Subscriber for ActorHandle {
     ///
     /// Returns `None` if the actor was not configured with a broker reference.
     fn get_broker(&self) -> Option<BrokerRef> {
-        *self.broker.clone() // Clone the Option<BrokerRef> inside the Box
+        self.0.broker.clone()
     }
 }
 
 /// Implements equality comparison based on the actor's unique ID (`Ern`).
 impl PartialEq for ActorHandle {
     fn eq(&self, other: &Self) -> bool {
-        self.address == other.address
+        self.0.address == other.0.address
     }
 }
 
@@ -367,7 +430,7 @@ impl Eq for ActorHandle {}
 /// Implements hashing based on the actor's unique ID (`Ern`).
 impl Hash for ActorHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.address.id().hash(state);
+        self.0.address.id().hash(state);
     }
 }
 
@@ -406,10 +469,10 @@ impl ActorHandle {
         trace!(
             "Child actor {} started, adding to parent {} children map",
             child_id,
-            self.address.id()
+            self.0.address.id()
         );
         self.children()
-            .insert(handle.address.id().to_string(), handle.clone());
+            .insert(handle.0.address.id().to_string(), handle.clone());
 
         // Ask the supervising actor's own task to record the child. The map
         // written just above is shared by every clone of this handle, so the
@@ -464,7 +527,7 @@ impl ActorHandle {
         tracker.close();
         if tracker.is_empty() {
             self.outbox().close();
-            if let Some(root) = &self.root {
+            if let Some(root) = self.root() {
                 root.retire();
             }
             return Ok(());
@@ -473,13 +536,13 @@ impl ActorHandle {
         // Create an envelope to send the signal from self to self.
         let self_envelope = self.create_envelope(Some(self.reply_address()));
 
-        trace!(actor = %self.address.id(), signal = ?signal, "Sending stop signal");
+        trace!(actor = %self.0.address.id(), signal = ?signal, "Sending stop signal");
         self_envelope.send(signal).await;
 
         // Wait for the actor's main task and any tracked tasks to finish.
         tracker.wait().await;
 
-        trace!(actor = %self.address.id(), "Actor terminated successfully.");
+        trace!(actor = %self.0.address.id(), "Actor terminated successfully.");
         Ok(())
     }
 
@@ -552,12 +615,11 @@ impl ActorHandle {
         config: ActorConfig,
         configure: impl Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static,
     ) -> Result<SupervisedChild, SupervisionError> {
-        let blueprint: Arc<ChildBlueprint<S>> = Arc::new(configure);
         // Read before the configuration is consumed. The supervisor resolves the
         // fallback on its own task, because it is the only side that knows what
         // a child which set nothing should inherit.
         let limiter = config.restart_limiter_config().cloned();
-        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::new(config, blueprint));
+        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::<S, _>::new(config, configure));
 
         let child_id = spawner.child_id().clone();
         let restart_policy = spawner.restart_policy();
@@ -577,9 +639,9 @@ impl ActorHandle {
         })
         .await;
 
-        // Three ways this can end, and exactly one of them always happens.
-        // Without all three the caller could wait forever on a cell the
-        // supervisor is no longer able to fill.
+        // Two ways this can end, and one of them always happens. Without both
+        // the caller could wait forever on a cell the supervisor is no longer
+        // able to fill.
         let result = {
             let closed = async {
                 // Only completes when every sender is gone, which means the
@@ -589,9 +651,6 @@ impl ActorHandle {
 
             futures_util::select_biased! {
                 answer = outcome.wait().fuse() => answer.clone(),
-                () = self.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
-                    supervisor: self.address.id().clone(),
-                }),
                 () = closed.fuse() => outcome.get().map_or_else(
                     || Err(SupervisionError::RegistrationLost { child: child_id.clone() }),
                     Clone::clone,
@@ -607,7 +666,7 @@ impl ActorHandle {
 
         Ok(SupervisedChild::new(
             child_id,
-            self.address.id().clone(),
+            self.0.address.id().clone(),
             receiver,
         ))
     }
@@ -718,9 +777,6 @@ impl ActorHandle {
 
         futures_util::select_biased! {
             answer = outcome.wait().fuse() => answer.clone(),
-            () = self.cancellation_token.cancelled().fuse() => Err(SupervisionError::SupervisorStopped {
-                supervisor: self.address.id().clone(),
-            }),
             () = async { while alive.changed().await.is_ok() {} }.fuse() => {
                 // The message was handled and then dropped, which closes the
                 // channel too. Check the cell before concluding it was lost.
@@ -745,12 +801,12 @@ impl Broadcaster for ActorHandle {
     ///
     /// * `message`: The message payload (must implement `ActonMessage`) to be broadcast.
     fn broadcast(&self, message: impl ActonMessage) -> impl Future<Output = ()> + Send + Sync + '_ {
-        trace!("Attempting broadcast via handle: {}", self.address.id());
+        trace!("Attempting broadcast via handle: {}", self.0.address.id());
         async move {
-            if let Some(broker_handle) = self.broker.as_ref() {
+            if let Some(broker_handle) = self.broker() {
                 trace!(
                     "Broker found for handle {}, sending BrokerRequest",
-                    self.address.id()
+                    self.0.address.id()
                 );
                 // Send the BrokerRequest to the actual broker actor.
                 broker_handle.send(BrokerRequest::new(message)).await;
@@ -758,7 +814,7 @@ impl Broadcaster for ActorHandle {
                 // Log an error if no broker is configured for this actor handle.
                 error!(
                     "No broker configured for actor handle {}, cannot broadcast.",
-                    self.address.id()
+                    self.0.address.id()
                 );
             }
         }
@@ -772,17 +828,15 @@ impl ActorHandleInterface for ActorHandle {
     async fn send(&self, message: impl ActonMessage) {
         let address = self.reply_address();
         let envelope = Envelope::new(Arc::new(message), address.clone(), address);
-        if let Err(error) =
-            OutboundEnvelope::deliver(self.outbox(), &self.cancellation_token, envelope).await
-        {
-            error!(sender = %self.address.id(), %error, "Message delivery failed");
+        if let Err(error) = OutboundEnvelope::deliver(self.outbox(), &NEVER, envelope).await {
+            error!(sender = %self.0.address.id(), %error, "Message delivery failed");
         }
     }
 
     /// Returns the [`MessageAddress`] for this actor, used for sending replies.
     #[inline]
     fn reply_address(&self) -> MessageAddress {
-        self.address.clone()
+        self.0.address.clone()
     }
 
     /// Creates an [`OutboundEnvelope`] for sending a message from this actor.
@@ -805,13 +859,9 @@ impl ActorHandleInterface for ActorHandle {
             "Creating envelope"
         );
         if let Some(recipient) = recipient_address {
-            OutboundEnvelope::new_with_recipient(
-                return_address,
-                recipient,
-                self.cancellation_token.clone(),
-            )
+            OutboundEnvelope::new_with_recipient(return_address, recipient, NEVER.clone())
         } else {
-            OutboundEnvelope::new(return_address, self.cancellation_token.clone())
+            OutboundEnvelope::new(return_address, NEVER.clone())
         }
     }
 
@@ -836,7 +886,7 @@ impl ActorHandleInterface for ActorHandle {
     /// cloning the map.
     #[inline]
     fn children(&self) -> &DashMap<String, ActorHandle> {
-        self.children.get_or_init(DashMap::new)
+        self.family().get_or_init(DashMap::new)
     }
 
     /// Searches for a child supervised through this actor's handles by its
@@ -868,19 +918,19 @@ impl ActorHandleInterface for ActorHandle {
     /// The tracker can be used to monitor the actor's main task.
     #[inline]
     fn tracker(&self) -> TaskTracker {
-        self.tracker.clone()
+        self.0.tracker.clone()
     }
 
     /// Returns a clone of the actor's unique Entity Resource Name (`Ern`).
     #[inline]
     fn id(&self) -> Ern {
-        self.address.id().clone()
+        self.0.address.id().clone()
     }
 
     /// Returns the actor's root name (the first part of its `Ern`) as a String.
     #[inline]
     fn name(&self) -> String {
-        self.address.id().root().to_string()
+        self.0.address.id().root().to_string()
     }
 
     /// Returns a clone of this `ActorHandle`.
@@ -931,7 +981,7 @@ impl ActorHandleInterface for ActorHandle {
         use std::sync::Arc;
         async move {
             let envelope = self.create_envelope(Some(self.reply_address()));
-            trace!(recipient = %self.address.id(), "Sending boxed message via IPC");
+            trace!(recipient = %self.0.address.id(), "Sending boxed message via IPC");
             // Convert Box to Arc for the internal send mechanism
             let arc_message: Arc<dyn ActonMessage + Send + Sync> = Arc::from(message);
             envelope.send_arc(arc_message).await;
@@ -971,10 +1021,10 @@ impl ActorHandleInterface for ActorHandle {
             let envelope = OutboundEnvelope::new_with_recipient(
                 reply_to,             // The reply-to address (IPC proxy)
                 self.reply_address(), // The recipient (target actor)
-                self.cancellation_token.clone(),
+                NEVER.clone(),
             );
             trace!(
-                recipient = %self.address.id(),
+                recipient = %self.0.address.id(),
                 reply_to = ?envelope.return_address.name(),
                 "Sending boxed message with custom reply-to via IPC"
             );
@@ -1006,7 +1056,7 @@ impl ActorHandleInterface for ActorHandle {
     ) -> Result<(), crate::common::ipc::IpcError> {
         use std::sync::Arc;
         let envelope = self.create_envelope(Some(self.reply_address()));
-        trace!(recipient = %self.address.id(), "Trying to send boxed message via IPC (backpressure-aware)");
+        trace!(recipient = %self.0.address.id(), "Trying to send boxed message via IPC (backpressure-aware)");
         // Convert Box to Arc for the internal send mechanism
         let arc_message: Arc<dyn ActonMessage + Send + Sync> = Arc::from(message);
         envelope.try_send_arc(arc_message)
@@ -1039,15 +1089,83 @@ impl ActorHandleInterface for ActorHandle {
         let envelope = OutboundEnvelope::new_with_recipient(
             reply_to,             // The reply-to address (IPC proxy)
             self.reply_address(), // The recipient (target actor)
-            self.cancellation_token.clone(),
+            NEVER.clone(),
         );
         trace!(
-            recipient = %self.address.id(),
+            recipient = %self.0.address.id(),
             reply_to = ?envelope.return_address.name(),
             "Trying to send boxed message with custom reply-to via IPC (backpressure-aware)"
         );
         // Convert Box to Arc for the internal send mechanism
         let arc_message: Arc<dyn ActonMessage + Send + Sync> = Arc::from(message);
         envelope.try_send_arc(arc_message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::ManualClock;
+
+    fn handle(name: &str) -> ActorHandle {
+        let id = Ern::with_root(name).expect("a plain name is a valid root");
+        ActorHandle::new(id, mpsc::channel(1).0)
+    }
+
+    #[test]
+    fn a_handle_is_one_pointer() {
+        assert_eq!(size_of::<ActorHandle>(), size_of::<usize>());
+        assert_eq!(size_of::<Option<ActorHandle>>(), size_of::<usize>());
+    }
+
+    #[test]
+    fn a_handle_with_its_own_clock_shares_the_children() {
+        let parent = handle("parent");
+        let timed = parent.with_clock(Arc::new(ManualClock::new()));
+        let twice = timed.with_clock(Arc::new(ManualClock::new()));
+
+        twice.children().insert("child".into(), handle("child"));
+
+        assert_eq!(twice, parent);
+        assert!(parent.children().contains_key("child"));
+        assert!(timed.children().contains_key("child"));
+        assert!(!Arc::ptr_eq(&timed.clock(), &parent.clock()));
+    }
+
+    #[test]
+    fn changing_a_shared_handle_leaves_its_clones_alone() {
+        let first = handle("first");
+        let mut second = first.clone();
+        let broker = handle("broker");
+        second.set_broker(broker.clone());
+
+        assert!(first.broker().is_none());
+        assert_eq!(second.broker(), Some(&broker));
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn a_handle_that_is_its_own_broker_is_freed() {
+        let mut broker = handle("broker");
+        let first = Arc::downgrade(&broker.0);
+        broker.set_broker(broker.clone());
+        let second = Arc::downgrade(&broker.0);
+        drop(broker);
+
+        assert!(first.upgrade().is_none());
+        assert!(second.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_family_is_freed_with_its_last_handle() {
+        let parent = handle("parent");
+        let child = handle("child");
+        let kept = Arc::downgrade(&child.0);
+        parent.children().insert("child".into(), child);
+        drop(parent.with_clock(Arc::new(ManualClock::new())));
+
+        assert!(kept.upgrade().is_some());
+        drop(parent);
+        assert!(kept.upgrade().is_none());
     }
 }

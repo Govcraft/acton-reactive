@@ -172,6 +172,20 @@ Return `Reply::ready()` for synchronous completion, or
 *before* the async block; the closure is `Fn`, so it cannot move captured
 values out.
 
+After 11.1, actors of one kind can share a table of handlers and hooks.
+Without it each actor builds its own, about a kilobyte for a dozen handlers.
+
+```rust
+let counting = Behavior::<Counter>::new(|actor| {   // runs once, on a stand-in
+    actor.mutate_on::<Increment>(|actor, _| { actor.model.count += 1; Reply::ready() });
+});
+let mut counter = app.new_actor::<Counter>();
+counter.follow(&counting);      // handlers of its own still win
+```
+
+A shared handler reaches what belongs to one actor through `actor.model` or
+`actor.handle()`, never through a captured value.
+
 **The ordering guarantee, precisely** (`actor/managed_actor/started/driver.rs`):
 
 - `mutate_on` dispatch is awaited inline in the message loop. The pending
@@ -194,6 +208,29 @@ for them. Never await your own `stop()` or your own tracker's `wait()` in
 a handler or tracked task. The tracker does not cancel tasks, supervise
 panics or bound concurrency. Give the actor admission control, arrange
 cancellation when the actor drops, and report outcomes by message.
+
+### Sharing handlers between many actors
+
+Unreleased, after 11.1.0. Registering handlers builds a table for one actor.
+For thousands of actors of one kind, declare the table once:
+
+```rust
+let counting = Behavior::<Counter>::new(|actor| {
+    actor.mutate_on::<Increment>(|actor, _| {
+        actor.model.count += 1;
+        Reply::ready()
+    });
+});
+
+let mut counter = app.new_actor::<Counter>();
+counter.follow(&counting);
+```
+
+The closure runs once on a stand-in that never starts. Only its handlers and
+lifecycle hooks are kept. Every follower shares the captured values, so keep
+what belongs to one actor in its model. A handler registered on the actor
+itself wins over the behavior, in either order. A second `follow` replaces
+the first.
 
 ## Runtime lifetime
 
@@ -435,8 +472,8 @@ Macros from `acton_macro`, all of `acton_ern`, `async_trait`,
 `ScheduledSendOutcome`, `Cadence`, `Interval`, `ZeroInterval`, `FireAt`, `Clock`,
 `SystemClock`, `ManualClock`, `Timer`.
 
-**Actors and supervision:** `ActorConfig`, `ManagedActor`, `Idle`, `Started`,
-`SupervisedChild`, `SupervisionState`, `SupervisionStatus`,
+**Actors and supervision:** `ActorConfig`, `ManagedActor`, `Behavior`, `Idle`,
+`Started`, `SupervisedChild`, `SupervisionState`, `SupervisionStatus`,
 `SupervisionStrategy`, `SupervisionDecision`, `SupervisionError`,
 `SupervisionEscalated`, `RestartPolicy`, `RestartLimiter`,
 `RestartLimiterConfig`, `RestartStats`, `RestartGeneration`,
