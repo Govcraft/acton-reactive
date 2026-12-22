@@ -101,17 +101,13 @@ const WAKE: f64 = 10.0;
 /// slowed as much as any.
 const CLUMP: f64 = 10.0;
 
-/// How close to a singularity of its own mass a star like the sun is torn
-/// apart.
+/// Two bodies closer than this become one if they are too slow to get
+/// away from each other.
 pub const TOUCH: f64 = 0.25 * GRAIN;
 
-/// How close two stars of one sun together pass when they run into each
-/// other, and how that grows with their mass.
-pub const CONTACT: f64 = 0.004 * GRAIN;
-const RUNAWAY: i32 = 3;
-
-/// From how far the heaviest stars draw others into them at most.
-const GRASP: f64 = GRAIN;
+/// Two stars whose ways cross this closely run right into each other and
+/// become one however fast they are.
+pub const HIT: f64 = 0.2 * GRAIN;
 
 /// Two singularities closer than this that cannot get away from each other
 /// become one.
@@ -124,7 +120,7 @@ pub const COMMON: f64 = 0.4;
 const HEFT: f64 = 2.0;
 
 /// How close the pull of a star stops growing.
-pub const SOFT: f64 = GRAIN;
+pub const SOFT: f64 = 0.27 * GRAIN;
 
 /// The least a cluster counts as across, however tightly its stars sit.
 pub const TIGHT: f64 = 2.0 * GRAIN;
@@ -340,10 +336,10 @@ pub fn horizon(weight: f64) -> f64 {
 /// becoming one, however fast they are.
 ///
 /// Whatever comes closer to one than twice its Schwarzschild radius falls
-/// in. Light ones are far smaller than a star, but they shake space as they
-/// pass and lose their speed to that.
+/// in. Light ones are far smaller than that, but they are drawn no smaller
+/// than other stars, and become one as closely as those do.
 pub fn plunge(one: f64, other: f64) -> f64 {
-    (2.0 * (horizon(one) + horizon(other))).max(contact(one + other))
+    (2.0 * (horizon(one) + horizon(other))).max(HIT)
 }
 
 /// How wide a star of this mass is, as a share of the sun. That is how
@@ -359,17 +355,6 @@ pub fn width(mass: f64) -> f64 {
 pub fn tears(weight: f64, mass: f64) -> f64 {
     let times = weight.max(0.0) / mass.max(1e-3);
     horizon(weight).max(TOUCH * width(mass) * times.cbrt().max(1.0))
-}
-
-/// How close two stars that weigh this much together have to pass each other
-/// to run into each other, however fast they are.
-///
-/// Common stars hardly ever do. In a sky without depth their ways cross all
-/// the time, but in a real one nearly all of them would pass above or below
-/// each other. Heavy ones are wide, and their pull draws the other in. So in
-/// the crowded middle of a cluster the heaviest grows faster and faster.
-pub fn contact(mass: f64) -> f64 {
-    (CONTACT * mass.max(0.0).powi(RUNAWAY)).min(GRASP)
 }
 
 /// When two bodies are closest within the next `ahead` seconds, each at

@@ -9,8 +9,8 @@
 use crate::flight::{Course, Feeler, Pulls};
 use crate::patch;
 use crate::space::{
-    approach, contact, dot, horizon, length, plunge, plus, scaled, span, spiral, spirals, tears,
-    width, Body, Point, Well, GRAVITY, SOFT, TOUCH,
+    approach, captures, dot, horizon, length, plunge, plus, scaled, span, spiral, spirals, tears,
+    width, Body, Point, Well, GRAVITY, HIT, SOFT, TOUCH,
 };
 use crate::stellar::{steps, Kind};
 use core::f64::consts::PI;
@@ -346,11 +346,10 @@ pub fn meets(one: &Mark, other: &Mark, crossing: &Crossing) -> Option<Meeting> {
                 }
     };
     let whirls = || dark(one) && dark(other) && spirals(here, there);
-    // What a singularity does to a star is in `fatal`.
-    let bulk = |mark: &Mark| if dark(mark) { 0.0 } else { mark.well.body.mass };
-    let one_star = far <= contact(bulk(one) + bulk(other))
+    let one_star = far <= HIT
         || fatal(one, other)
         || fatal(other, one)
+        || captures(here, there, TOUCH)
         || whirls();
     let rank = |mark: &Mark| {
         let kind = match mark.kind {
@@ -570,8 +569,8 @@ mod tests {
     use crate::dice::Dice;
     use crate::flight::{Course, Feeler, Pulls};
     use crate::space::{
-        contact, dot, horizon, length, plunge, plus, scaled, tears, Body, Extent, Point, Well,
-        GRAIN, HUDDLE, QUORUM, SHORTEST, TOUCH,
+        dot, horizon, length, plunge, plus, scaled, tears, Body, Extent, Point, Well, GRAIN, HIT,
+        HUDDLE, QUORUM, SHORTEST, TOUCH,
     };
     use crate::stellar::Kind;
 
@@ -798,12 +797,12 @@ mod tests {
         assert!((meeting.when - 0.4).abs() < 1e-6, "in {} s", meeting.when);
         // Half as fast it is not there yet.
         assert_eq!(met(still, mark(2, (0.48, 0.5), (0.025, 0.0), 0.4)), None);
-        // Common stars nearly always miss each other, however slow they are.
-        // At the same distance heavy ones do not.
-        let beside = |mass: f64| mark(2, (0.48, 0.1f64.mul_add(TOUCH, 0.5)), (0.05, 0.0), mass);
-        assert_eq!(met(still, beside(0.4)), None);
-        let heavy = mark(1, (0.5, 0.5), (0.0, 0.0), 20.0);
-        assert!(met(heavy, beside(15.0)).is_some());
+        // Past it by a grain it goes on.
+        assert_eq!(met(still, mark(2, (0.48, 0.506), (0.05, 0.0), 0.4)), None);
+        // Two that touch stay together only if they are slow.
+        let beside = 0.5 + f64::midpoint(HIT, TOUCH);
+        assert!(met(still, mark(2, (0.5, beside), (0.0, 0.0), 0.4)).is_some());
+        assert_eq!(met(still, mark(2, (0.5, beside), (0.05, 0.0), 0.4)), None);
     }
 
     #[test]
@@ -821,7 +820,7 @@ mod tests {
         ] {
             let by = |far: f64| mark(1, (0.48, 0.5 + far), (0.1, 0.0), mass);
             // A light one tears nothing apart that does not run into it.
-            let edge = tears(weight, mass).max(contact(mass));
+            let edge = tears(weight, mass).max(HIT);
             let meeting = met(hole(weight), by(0.98 * edge)).unwrap();
             assert_eq!((meeting.goes, meeting.stays), (1, 9), "{weight} {mass}");
             assert_eq!(met(hole(weight), by(1.02 * edge)), None, "{weight} {mass}");
