@@ -1,0 +1,207 @@
+@font-face {
+  font-family: "Brygada 1918";
+  src: url("fonts/brygada-1918.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* The stains of a tissue slide, and the light of the lamp below it. */
+  --lamp: #fffdfe;
+  --glass: #dcd9ea;
+  --ink: #2b1a4a;
+  --nucleus: #512f86;
+  --eosin: #b02a66;
+  --cartilage: #2f6f99;
+
+  --gutter: clamp(1rem, 3vw, 3rem);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--glass);
+  color: var(--ink);
+  font: 400 1.0625rem/1.45 "Brygada 1918", "Iowan Old Style", Palatino, serif;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration-color: var(--eosin);
+  text-underline-offset: 0.15em;
+}
+
+main {
+  display: grid;
+  gap: clamp(1rem, 2.6vh, 2rem);
+  max-width: 100rem;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: clamp(1rem, 3vh, 2rem) var(--gutter);
+  align-content: space-between;
+}
+
+header {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem var(--gutter);
+  align-items: end;
+}
+
+h1 {
+  max-width: 14em;
+  font-size: clamp(2rem, 3.6vw, 3.4rem);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+header p {
+  max-width: 38em;
+}
+
+.tissues {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gutter);
+}
+
+/* The rows of all three line up. */
+.tissue {
+  display: grid;
+  grid-row: span 5;
+  grid-template-rows: subgrid;
+  gap: 0.6rem;
+}
+
+canvas {
+  display: block;
+  justify-self: center;
+  width: min(100%, 46vh);
+  min-width: min(100%, 17rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--lamp);
+}
+
+canvas.over {
+  cursor: pointer;
+}
+
+h2 {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.about b {
+  font-weight: 600;
+}
+
+.parts,
+.all {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 3px;
+}
+
+button {
+  min-height: 2.75rem;
+  padding: 0.2rem 0;
+  border: 0;
+  border-radius: 0.35rem;
+  background: var(--lamp);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.15;
+  cursor: pointer;
+}
+
+button b {
+  display: block;
+  font-weight: 600;
+}
+
+button span {
+  display: block;
+  font-size: 0.875rem;
+}
+
+button:hover {
+  background: var(--ink);
+  color: var(--lamp);
+}
+
+button.gone {
+  background: var(--eosin);
+  color: var(--lamp);
+}
+
+button.young {
+  background: #f3bcd2;
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--cartilage);
+  outline-offset: 2px;
+}
+
+.says {
+  min-height: 4.35em;
+}
+
+footer {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 0.75rem var(--gutter);
+  align-items: center;
+}
+
+.same {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.same p {
+  font-weight: 600;
+}
+
+.limit {
+  max-width: 44em;
+}
+
+@media (max-width: 60rem) {
+  header,
+  .tissues,
+  footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tissue {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+
+  canvas {
+    width: min(100%, 24rem);
+  }
+
+  .says {
+    min-height: 0;
+  }
+}
