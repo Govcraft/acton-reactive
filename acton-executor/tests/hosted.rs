@@ -282,6 +282,31 @@ fn ready_tasks_take_turns_and_duplicate_wakes_coalesce() {
 }
 
 #[test]
+fn a_group_counts_its_task_through_destruction_even_before_the_first_poll() {
+    struct CheckCount(TaskTracker);
+    impl Drop for CheckCount {
+        fn drop(&mut self) {
+            assert_eq!(self.0.len(), 1);
+        }
+    }
+
+    let rt = local();
+    let group = TaskTracker::new();
+    let guard = CheckCount(group.clone());
+    let job = group.spawn_on(
+        async move {
+            pending::<()>().await;
+            drop(guard);
+        },
+        rt.handle(),
+    );
+    group.close();
+    job.abort();
+    assert_eq!(rt.block_on(job), Err(JoinError::Cancelled));
+    assert!(group.is_empty());
+}
+
+#[test]
 fn tracked_tasks_finish_on_abort_detach_and_panic() {
     let rt = local();
     let tasks = TaskTracker::default();
