@@ -1,6 +1,9 @@
 //! Whole skies on a native runtime: the same actors the page runs.
 
+mod roll;
+
 use acton_test::prelude::*;
+use roll::Roll;
 use runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use runtime::task::JoinHandle;
 use runtime::time::timeout;
@@ -46,6 +49,7 @@ struct Night {
     stars: u32,
     // What each star weighed when it first said so.
     first: BTreeMap<u32, f64>,
+    roll: Roll,
     orders: UnboundedSender<Order>,
     seen: UnboundedReceiver<Sighting>,
     reports: UnboundedReceiver<Report>,
@@ -69,6 +73,7 @@ impl Night {
         Self {
             stars: count,
             first: BTreeMap::new(),
+            roll: Roll::default(),
             orders,
             seen,
             reports,
@@ -84,6 +89,21 @@ impl Night {
     async fn until(&mut self, done: impl Fn(&[Sighting]) -> bool) -> Vec<Sighting> {
         let seen = self.within(PATIENT, done).await;
         seen.unwrap_or_else(|news| panic!("it never came to that: {news:?}"))
+    }
+
+    fn note(&mut self, sighting: &Sighting) {
+        self.roll.note(sighting);
+        if let Sighting::Seen { star, mass, .. } = sighting {
+            self.first.entry(*star).or_insert(*mass);
+        }
+    }
+
+    /// The stars that burn but have stopped saying where they go.
+    fn silent(&mut self) -> Vec<u32> {
+        while let Ok(sighting) = self.seen.try_recv() {
+            self.note(&sighting);
+        }
+        self.roll.silent()
     }
 
     /// Like `until`, but tells how often it saw what if `done` never does.
@@ -113,9 +133,7 @@ impl Night {
                 }
                 return Err(news);
             };
-            if let Sighting::Seen { star, mass, .. } = sighting {
-                self.first.entry(star).or_insert(mass);
-            }
+            self.note(&sighting);
             seen.push(sighting);
         }
         Ok(seen)
@@ -444,6 +462,7 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
         }
         night.end().await;
     };
+    assert_eq!(night.silent(), [], "nobody rings for these");
     // A calm in which nothing sheds matter shows whether it is all there.
     // A singularity gives off gas on every beat, and what it gives off
     // during a count is in it twice or not at all. So beats all but stop.

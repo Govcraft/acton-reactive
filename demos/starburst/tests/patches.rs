@@ -1,6 +1,9 @@
 //! One sky that two hosts look after together, each half of it.
 
+mod roll;
+
 use acton_test::prelude::*;
+use roll::Roll;
 use runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use runtime::time::sleep;
 use starburst::dice::Dice;
@@ -96,6 +99,7 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
     // What each star weighed at first, and who has told of it last.
     let mut first: BTreeMap<u32, f64> = BTreeMap::new();
     let mut keeper: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut roll = Roll::default();
     let (mut over, mut moved, mut merged, mut bursts) = (0, 0, 0, 0);
     let deadline = Instant::now() + PATIENT;
     // The first is to have less of the sky once some have crossed, and then
@@ -109,6 +113,7 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
         );
         for (nth, host) in hosts.iter_mut().enumerate() {
             while let Ok(sighting) = host.seen.try_recv() {
+                roll.note(&sighting);
                 match sighting {
                     Sighting::Seen { star, mass, .. } => {
                         first.entry(star).or_insert(mass);
@@ -135,6 +140,7 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
         sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(first.len(), usize::try_from(STARS).expect("few"));
+    assert_eq!(roll.silent(), [], "nobody rings for these");
     let whole: f64 = first.values().sum();
     // What is on its way between two of them is in neither book, so this is
     // counted until nothing is.
