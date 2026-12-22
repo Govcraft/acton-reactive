@@ -59,6 +59,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It is still `std::time::Instant` unless `web` is enabled on
   `wasm32-unknown-unknown`.
 
+### Fixed
+
+- A supervisor that stops itself under `Escalation::StopSupervisor` is started
+  again by its own supervisor, as `Permanent` and `Transient` promise. It used
+  to report `TerminationReason::ParentShutdown`, which no policy restarts.
+  **Breaking:** it now reports the new `TerminationReason::Escalated`, which a
+  `match` over every reason has to name.
+
 ### Removed
 
 - **Breaking:** the public `parent` field of `ActorHandle`. The runtime

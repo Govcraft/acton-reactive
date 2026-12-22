@@ -85,7 +85,7 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
         let mut envelope = futures_util::select_biased! {
             () = self.cancelled.as_mut().fuse() => {
                 trace!("Forceful cancellation triggered for actor: {}", self.actor.id());
-                return Turn::Stop(TerminationReason::ParentShutdown);
+                return Turn::Stop(self.actor.cancellation_reason());
             },
             () = flush.fuse() => return Turn::Flush,
             message = self.actor.inbox.recv().fuse() => match message {
@@ -166,6 +166,23 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
         // Keep receiving what was accepted before the close. The executor
         // returns this reason at EOF unless a forceful shutdown intervenes.
         self.actor.inbox.close();
+    }
+}
+
+impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
+    /// Why this actor's token was cancelled.
+    ///
+    /// A supervisor cancels its own token when it gives up on a child. Any
+    /// other cancellation comes from above, and one that ends the whole
+    /// runtime counts even if this actor gave up as well: nothing may be
+    /// started again then.
+    fn cancellation_reason(&self) -> TerminationReason {
+        let runtime_ended = self.runtime.0.cancellation_token.is_cancelled();
+        if self.supervision.has_given_up() && !runtime_ended {
+            TerminationReason::Escalated
+        } else {
+            TerminationReason::ParentShutdown
+        }
     }
 }
 
@@ -291,5 +308,34 @@ mod tests {
         let mut actor: ManagedActor<Started, usize> = idle.into();
         assert_eq!(run(&mut actor).await, TerminationReason::Normal);
         assert_eq!(actor.model, 2);
+    }
+
+    #[acton_test::prelude::acton_test]
+    async fn a_supervisor_that_gave_up_says_so_unless_the_whole_runtime_ends() {
+        let runtime = ActorRuntime::default();
+        let started = |gave_up: bool| {
+            let mut actor: ManagedActor<Started, ()> =
+                ManagedActor::<Idle, ()>::new(Some(&runtime), None).into();
+            if gave_up {
+                actor.supervision_mut().give_up();
+            }
+            actor
+        };
+        let cancel = |actor: &ManagedActor<Started, ()>| {
+            actor.cancellation_token.as_ref().unwrap().cancel();
+        };
+
+        let mut tired = started(true);
+        cancel(&tired);
+        assert_eq!(run(&mut tired).await, TerminationReason::Escalated);
+
+        let mut cancelled = started(false);
+        cancel(&cancelled);
+        let reason = run(&mut cancelled).await;
+        assert_eq!(reason, TerminationReason::ParentShutdown);
+
+        let mut both = started(true);
+        runtime.0.cancellation_token.cancel();
+        assert_eq!(run(&mut both).await, TerminationReason::ParentShutdown);
     }
 }

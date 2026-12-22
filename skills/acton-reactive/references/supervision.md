@@ -129,7 +129,9 @@ On exhaustion check the terminal status for `SupervisionError::RestartLimit`.
 
 `Escalation::NotifyParent` (tell the grandparent and keep going) or
 `Escalation::StopSupervisor` (this supervisor cannot do its job without the
-child, so take it down too). Supervision nests 10 levels deep. Set
+child, so take it down too). A supervisor that stops this way reports
+`TerminationReason::Escalated`, and its own supervisor starts it again unless
+its policy is `Temporary`. Supervision nests 10 levels deep. Set
 `max_supervision_depth` under `[limits]` in `config.toml` for more.
 
 ## Observing a child

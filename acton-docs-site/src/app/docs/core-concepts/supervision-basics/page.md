@@ -218,7 +218,7 @@ let config = ActorConfig::new(Ern::with_root("supervisor")?, None)
 ```
 
 - **`Escalation::NotifyParent`** (the default) logs the failure, sends `SupervisionEscalated` to the supervisor's own parent if it has one, leaves the child stopped, and keeps the supervisor running. A supervisor at the top of a tree has nobody to tell, which is not a failure.
-- **`Escalation::StopSupervisor`** stops the supervisor itself, cascading to its remaining children. This is the Erlang/OTP behaviour. Its parent learns through the ordinary `ChildTerminated`, so the failure is not reported twice.
+- **`Escalation::StopSupervisor`** stops the supervisor itself, cascading to its remaining children. This is the Erlang/OTP behaviour. Its parent learns through the ordinary `ChildTerminated`, with `TerminationReason::Escalated`, and starts it again with all its children unless its restart policy is `Temporary`.
 
 Either way the child reaches a terminal state and publishes `SupervisionState::Escalated`, so `wait_running()` returns an error instead of waiting forever.
 

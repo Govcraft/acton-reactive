@@ -154,6 +154,9 @@ pub enum TerminationReason {
     /// Actor inbox closed unexpectedly (all handles dropped)
     InboxClosed,
 
+    /// A supervisor stopped itself after giving up on a child
+    Escalated,
+
     /// Stopped because its supervisor is stopping
     ParentShutdown,
 }
@@ -176,6 +179,9 @@ supervisor.mutate_on::<ChildTerminated>(|actor, ctx| {
         }
         TerminationReason::Panic(msg) => {
             tracing::error!("child panicked: {msg}");
+        }
+        TerminationReason::Escalated => {
+            tracing::error!("child gave up on a child of its own");
         }
     }
     Reply::ready()

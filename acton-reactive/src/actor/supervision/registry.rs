@@ -751,6 +751,10 @@ pub struct SupervisionRegistry {
 
     /// Set before children are terminated, to suppress every restart decision.
     shutting_down: bool,
+
+    /// Set when this supervisor stops itself because of a child it could not
+    /// keep running.
+    gave_up: bool,
 }
 
 impl SupervisionRegistry {
@@ -1258,6 +1262,17 @@ impl SupervisionRegistry {
     /// shutdown causes are not mistaken for failures worth restarting.
     pub const fn begin_shutdown(&mut self) {
         self.shutting_down = true;
+    }
+
+    /// Records that this supervisor is about to stop itself over a child it
+    /// could not keep running.
+    pub const fn give_up(&mut self) {
+        self.gave_up = true;
+    }
+
+    /// Whether this supervisor is stopping itself over a child.
+    pub const fn has_given_up(&self) -> bool {
+        self.gave_up
     }
 
     /// Whether this supervisor has begun shutting down.

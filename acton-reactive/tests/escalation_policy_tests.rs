@@ -329,3 +329,139 @@ async fn a_supervisor_with_no_parent_escalates_without_complaining() -> anyhow::
     runtime.shutdown_all().await?;
     Ok(())
 }
+
+/// How many workers are alive, and the most there ever were at once.
+#[derive(Default)]
+struct Census {
+    alive: AtomicUsize,
+    most: AtomicUsize,
+}
+
+/// A supervisor of one worker that stops when it cannot keep it running,
+/// itself supervised under `policy`.
+///
+/// Every incarnation of the supervisor hires its worker anew and reports it, so
+/// a second report is a supervisor that came back with its child.
+async fn supervised_supervisor(
+    runtime: &mut ActorRuntime,
+    policy: RestartPolicy,
+    census: &Arc<Census>,
+) -> anyhow::Result<(
+    SupervisedChild,
+    runtime::mpsc::UnboundedReceiver<SupervisedChild>,
+)> {
+    let grandparent = runtime.new_actor::<Grandparent>().start().await;
+    let (hired, hires) = runtime::mpsc::unbounded_channel();
+    let census = Arc::clone(census);
+
+    let config = ActorConfig::for_supervised_child("supervisor", grandparent.clone(), None)?
+        .with_restart_policy(policy)
+        .with_escalation(Escalation::StopSupervisor);
+    let supervisor = grandparent
+        .supervise_with(
+            runtime,
+            config,
+            move |supervisor: &mut ManagedActor<Idle, Parent>| {
+                supervisor.after_start(|actor| {
+                    let me = actor.handle().clone();
+                    async move { me.send(HireWorker).await }
+                });
+                let (hired, census) = (hired.clone(), Arc::clone(&census));
+                supervisor.mutate_on::<HireWorker>(move |actor, _ctx| {
+                    let config =
+                        ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
+                            .expect("a name plus a live parent is a valid child configuration")
+                            .with_restart_limiter(one_restart_only());
+                    let census = Arc::clone(&census);
+                    let worker = actor
+                        .supervise_deferred(
+                            config,
+                            move |worker: &mut ManagedActor<Idle, Worker>| {
+                                let (born, gone) = (Arc::clone(&census), Arc::clone(&census));
+                                worker.before_start(move |_| {
+                                    let alive = born.alive.fetch_add(1, Ordering::SeqCst) + 1;
+                                    born.most.fetch_max(alive, Ordering::SeqCst);
+                                    async {}
+                                });
+                                worker.after_stop(move |_| {
+                                    gone.alive.fetch_sub(1, Ordering::SeqCst);
+                                    async {}
+                                });
+                            },
+                        )
+                        .expect("a fresh supervisor has no worker yet");
+                    let _ = hired.send(worker);
+                    Reply::ready()
+                });
+            },
+        )
+        .await?;
+    Ok((supervisor, hires))
+}
+
+async fn a_supervisor_that_gave_up_comes_back(policy: RestartPolicy) -> anyhow::Result<()> {
+    let mut runtime = ActonApp::launch_async().await;
+    let census = Arc::new(Census::default());
+    let (mut supervisor, mut hires) = supervised_supervisor(&mut runtime, policy, &census).await?;
+
+    let mut worker = runtime::time::timeout(PATIENCE, hires.recv())
+        .await?
+        .expect("the supervisor hires on start");
+    assert_eq!(
+        exhaust_the_allowance(&mut worker).await?,
+        SupervisionState::Escalated
+    );
+
+    runtime::time::timeout(
+        PATIENCE,
+        supervisor.wait_generation(RestartGeneration::FIRST.next()),
+    )
+    .await
+    .expect("its own supervisor must start it again")?;
+    let mut again = runtime::time::timeout(PATIENCE, hires.recv())
+        .await?
+        .expect("the new incarnation hires a worker of its own");
+    runtime::time::timeout(PATIENCE, again.wait_running()).await??;
+    assert_eq!(census.alive.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        census.most.load(Ordering::SeqCst),
+        1,
+        "the old supervisor's workers are gone before the new one hires"
+    );
+
+    runtime.shutdown_all().await
+}
+
+#[acton_test]
+async fn a_permanent_supervisor_that_stops_itself_is_started_again() -> anyhow::Result<()> {
+    a_supervisor_that_gave_up_comes_back(RestartPolicy::Permanent).await
+}
+
+#[acton_test]
+async fn a_transient_supervisor_that_stops_itself_is_started_again() -> anyhow::Result<()> {
+    // Giving up is a failure, not a finished job, so `Transient` answers it.
+    a_supervisor_that_gave_up_comes_back(RestartPolicy::Transient).await
+}
+
+#[acton_test]
+async fn a_temporary_supervisor_that_stops_itself_stays_down() -> anyhow::Result<()> {
+    let mut runtime = ActonApp::launch_async().await;
+    let census = Arc::new(Census::default());
+    let (mut supervisor, mut hires) =
+        supervised_supervisor(&mut runtime, RestartPolicy::Temporary, &census).await?;
+
+    let mut worker = runtime::time::timeout(PATIENCE, hires.recv())
+        .await?
+        .expect("the supervisor hires on start");
+    exhaust_the_allowance(&mut worker).await?;
+
+    let status = runtime::time::timeout(
+        PATIENCE,
+        supervisor.wait_for(|status| status.state().is_terminal()),
+    )
+    .await??;
+    assert_eq!(status.state(), SupervisionState::Down);
+    assert_eq!(status.generation(), RestartGeneration::FIRST);
+
+    runtime.shutdown_all().await
+}

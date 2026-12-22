@@ -796,7 +796,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     ///
     /// Downstream crates matching on `Escalation` still need their own
     /// wildcard; the attribute is doing its job for them.
-    fn apply_escalation(&self, child: &acton_ern::Ern, stats: crate::actor::RestartStats) {
+    fn apply_escalation(&mut self, child: &acton_ern::Ern, stats: crate::actor::RestartStats) {
         match self.escalation {
             super::Escalation::NotifyParent => self.notify_parent_of_escalation(child, stats),
             super::Escalation::StopSupervisor => self.stop_self_after_escalation(child),
@@ -854,19 +854,22 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// remaining children go down with it through the ordinary cascading
     /// shutdown, and its parent is told through the ordinary `ChildTerminated`
     /// every stopping actor sends — so this does not also notify the parent
-    /// itself, which would report the same failure twice.
+    /// itself, which would report the same failure twice. The reason it gives is
+    /// [`TerminationReason::Escalated`](crate::actor::TerminationReason::Escalated),
+    /// so that its own supervisor starts it again.
     ///
     /// Cancellation rather than a stop message, because the two differ in a way
     /// that matters here: a `Terminate` in the inbox is read after everything
     /// queued ahead of it, including restart requests for children this
     /// supervisor has just decided it is no longer going to look after.
-    fn stop_self_after_escalation(&self, child: &acton_ern::Ern) {
+    fn stop_self_after_escalation(&mut self, child: &acton_ern::Ern) {
         warn!(
             "Actor {} is stopping itself because it could not keep child {} running",
             self.id(),
             child
         );
 
+        self.supervision.give_up();
         if let Some(token) = &self.cancellation_token {
             token.cancel();
         }
