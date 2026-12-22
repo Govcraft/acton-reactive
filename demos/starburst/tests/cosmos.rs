@@ -225,6 +225,16 @@ fn again(seen: &[Sighting]) -> BTreeSet<u32> {
         .collect()
 }
 
+/// The stars that exploded or became part of another.
+fn gone(seen: &[Sighting]) -> BTreeSet<u32> {
+    seen.iter()
+        .filter_map(|sighting| match sighting {
+            Sighting::Burst { star, .. } | Sighting::Merged { star, .. } => Some(*star),
+            _ => None,
+        })
+        .collect()
+}
+
 #[acton_test]
 async fn two_stars_near_each_other_pull_each_other_closer() {
     let places = [(0.48, 0.5), (0.52, 0.5)];
@@ -316,26 +326,33 @@ async fn a_cluster_starts_only_the_star_that_exploded() {
         .until(|seen| count(seen, |it| matches!(it, Sighting::Enrolled { .. })) >= 12)
         .await;
     let portraits = night.portraits().await;
-    let star = portraits
-        .iter()
-        .find(|star| star.cluster.is_some())
-        .expect("a cluster has stars")
-        .star;
+    let kin = portraits.iter().filter(|star| star.cluster.is_some());
+    let kin: BTreeSet<u32> = kin.map(|star| star.star).collect();
+    let star = *kin.first().expect("a cluster has stars");
     night.order(Order::Heat(vec![star], 1.5));
-    let seen = night.until(|seen| again(seen).contains(&star)).await;
+    let mut seen = night.until(|seen| again(seen).contains(&star)).await;
     let end = |it: &Sighting| matches!(it, Sighting::Burst { star: one, .. } if *one == star);
     assert!(seen.iter().any(end), "it exploded first");
+    // One that started again as well would form before it tells of its way,
+    // so all are watched until they have told of it once more or ended.
+    let ended = gone(&seen);
+    let later = night
+        .until(|later| {
+            let mut told = gone(later);
+            told.extend(later.iter().filter_map(|it| match it {
+                Sighting::Seen { star, .. } => Some(*star),
+                _ => None,
+            }));
+            kin.iter()
+                .all(|star| ended.contains(star) || told.contains(star))
+        })
+        .await;
     night.end().await;
+    seen.extend(later);
     let again = again(&seen);
     // A star that grew heavy may have come to its own end meanwhile, and
     // one that formed of the gas takes the number of one that merged.
-    let gone: BTreeSet<u32> = seen
-        .iter()
-        .filter_map(|it| match it {
-            Sighting::Burst { star, .. } | Sighting::Merged { star, .. } => Some(*star),
-            _ => None,
-        })
-        .collect();
+    let gone = gone(&seen);
     assert!(again.is_subset(&gone), "{again:?} of {gone:?}");
 }
 
