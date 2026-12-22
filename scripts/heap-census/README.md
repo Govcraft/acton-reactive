@@ -48,7 +48,9 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `send_warm` | The same eight-byte increment after one full batch drained |
 | `send_only` | A warmed increment checked with an atomic count, with no reply in the measurement |
 | `send_16`, `send_128` | A fixed 16- or 128-byte array in a warmed inbox |
-| `read_sync`, `read_async` | One read-only handler invocation updating a shared atomic sum |
+| `read_sync`, `read_ready` | One read updating an atomic sum with a synchronous handler or `Reply::ready()` |
+| `read_async`, `read_warm` | The same read in a future, before and after a full batch has drained |
+| `read_yield`, `read_delayed` | The same read in a future yielding once or three times before the update |
 | `ask`, `relay` | One verified reply, direct or through a second actor |
 | `ask_bytes` | A request and reply, each with its own 4 KiB byte vector |
 | `broadcast` | One verified subscriber delivery, eight per publication |

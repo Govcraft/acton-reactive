@@ -28,7 +28,11 @@ pub const CASES: &[&str] = &[
     "send_16",
     "send_128",
     "read_sync",
+    "read_ready",
     "read_async",
+    "read_warm",
+    "read_yield",
+    "read_delayed",
     "ask",
     "ask_bytes",
     "relay",
@@ -100,13 +104,30 @@ async fn counter(app: &mut ActorRuntime) -> ActorHandle {
 }
 
 // A mutation at the end is a barrier for all the read-only futures.
-async fn reader(app: &mut ActorRuntime, synchronous: bool) -> ActorHandle {
+async fn reader(app: &mut ActorRuntime, case: &str) -> ActorHandle {
     let mut actor = app.new_actor::<Counter>();
     let result = Arc::new(AtomicU64::new(0));
     let sum = Arc::clone(&result);
-    if synchronous {
+    if case == "read_sync" {
         actor.act_on_sync::<Increment>(move |_, ctx| {
             sum.fetch_add(ctx.message().0, Ordering::Relaxed);
+        });
+    } else if case == "read_ready" {
+        actor.act_on::<Increment>(move |_, ctx| {
+            sum.fetch_add(ctx.message().0, Ordering::Relaxed);
+            Reply::ready()
+        });
+    } else if matches!(case, "read_yield" | "read_delayed") {
+        let yields = if case == "read_yield" { 1 } else { 3 };
+        actor.act_on::<Increment>(move |_, ctx| {
+            let sum = Arc::clone(&sum);
+            let delta = ctx.message().0;
+            Reply::pending(async move {
+                for _ in 0..yields {
+                    runtime::task::yield_now().await;
+                }
+                sum.fetch_add(delta, Ordering::Relaxed);
+            })
         });
     } else {
         actor.act_on::<Increment>(move |_, ctx| {
@@ -309,17 +330,17 @@ async fn traffic(run: &Experiment, app: &mut ActorRuntime) -> Sample {
         });
         relay.start().await
     } else if run.name.starts_with("read_") {
-        reader(app, run.name == "read_sync").await
+        reader(app, &run.name).await
     } else {
         counter(app).await
     };
     verify(&handle, 0).await;
-    if run.name == "send_warm" {
+    if matches!(run.name.as_str(), "send_warm" | "read_warm") {
         send_batch(&handle, Increment(1), run.count).await;
     }
     let profile = run.begin();
     match run.name.as_str() {
-        "send" | "send_warm" | "read_sync" | "read_async" => {
+        case if case.starts_with("read_") || matches!(case, "send" | "send_warm") => {
             send_batch(&handle, Increment(1), run.count).await;
         }
         "clone" => {
