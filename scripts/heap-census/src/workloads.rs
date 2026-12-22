@@ -35,6 +35,8 @@ pub const CASES: &[&str] = &[
     "broadcast",
     "broadcast_warm",
     "spawn",
+    "tokens_flat",
+    "tokens_deep",
     "channel",
 ];
 
@@ -386,6 +388,26 @@ async fn broadcast(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     run.sample(profile, u64::from(run.count) * SUBSCRIBERS)
 }
 
+fn tokens(run: &Experiment) -> Sample {
+    let root = runtime::sync::CancellationToken::new();
+    let mut children = Vec::with_capacity(run.count as usize);
+    let profile = run.begin();
+    for _ in 0..run.count {
+        let parent = if run.name == "tokens_deep" {
+            children.last().unwrap_or(&root)
+        } else {
+            &root
+        };
+        children.push(parent.child_token());
+    }
+    let sample = run.sample(profile, u64::from(run.count));
+    root.cancel();
+    assert!(children
+        .iter()
+        .all(runtime::sync::CancellationToken::is_cancelled));
+    sample
+}
+
 async fn channel(run: &Experiment, runtime: &Runtime) -> Sample {
     let count = run.count;
     let (tx, mut rx) = runtime::mpsc::channel(64);
@@ -414,6 +436,7 @@ pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime
         "send_16" => fixed_batch::<16>(run, app).await,
         "send_128" => fixed_batch::<128>(run, app).await,
         "ask_bytes" => ask_bytes(run, app).await,
+        "tokens_flat" | "tokens_deep" => tokens(run),
         "channel" => channel(run, runtime).await,
         "lifecycle" => {
             let profile = run.begin();

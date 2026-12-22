@@ -54,6 +54,7 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `broadcast` | One verified subscriber delivery, eight per publication |
 | `broadcast_warm` | The same delivery after one full publication batch drained |
 | `spawn` | One spawned and joined task |
+| `tokens_flat`, `tokens_deep` | One live cancellation token under a common root or in a chain |
 | `channel` | One integer delivered through a 64-slot mailbox |
 
 Population cases check every actor with a request and measure before dropping

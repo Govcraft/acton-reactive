@@ -36,6 +36,8 @@ COUNTS = {
     "broadcast": 128,
     "broadcast_warm": 128,
     "spawn": 2048,
+    "tokens_flat": 2048,
+    "tokens_deep": 2048,
     "channel": 2048,
 }
 
