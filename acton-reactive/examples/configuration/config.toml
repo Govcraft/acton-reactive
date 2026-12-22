@@ -22,6 +22,9 @@ actor_inbox_capacity = 255
 # Dummy channel size for closed/default MessageAddress/ActorHandle
 dummy_channel_size = 1
 
+# How many levels of supervised children may nest below a root actor
+max_supervision_depth = 10
+
 [defaults]
 # Default actor name when none provided
 actor_name = "actor"

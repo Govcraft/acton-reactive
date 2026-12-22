@@ -14,6 +14,7 @@
  * limitations under that License.
  */
 
+use crate::actor::MAX_SUPERVISION_DEPTH;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -62,6 +63,16 @@ pub struct LimitsConfig {
     pub actor_inbox_capacity: usize,
     /// Dummy channel size for closed/default channels
     pub dummy_channel_size: usize,
+    /// How many levels of supervised children may nest below a root actor
+    ///
+    /// A `[limits]` table written before this setting existed may leave it
+    /// out. It is then [`MAX_SUPERVISION_DEPTH`].
+    #[serde(default = "default_max_supervision_depth")]
+    pub max_supervision_depth: usize,
+}
+
+const fn default_max_supervision_depth() -> usize {
+    MAX_SUPERVISION_DEPTH
 }
 
 /// Default configuration values
@@ -122,6 +133,7 @@ impl Default for LimitsConfig {
             concurrent_handlers_high_water_mark: 100,
             actor_inbox_capacity: 512,
             dummy_channel_size: 1,
+            max_supervision_depth: default_max_supervision_depth(),
         }
     }
 }
@@ -230,3 +242,28 @@ impl ActonConfig {
 /// Global configuration instance loaded from the host platform's configuration
 /// directory
 pub static CONFIG: LazyLock<ActonConfig> = LazyLock::new(ActonConfig::load);
+
+#[cfg(test)]
+mod tests {
+    use super::{ActonConfig, MAX_SUPERVISION_DEPTH};
+
+    const LIMITS: &str = "[limits]
+        concurrent_handlers_high_water_mark = 7
+        actor_inbox_capacity = 8
+        dummy_channel_size = 9
+    ";
+
+    #[test]
+    fn a_limits_table_without_a_supervision_depth_still_applies() {
+        let config: ActonConfig = toml::from_str(LIMITS).expect("the table is complete enough");
+        assert_eq!(config.limits.actor_inbox_capacity, 8);
+        assert_eq!(config.limits.max_supervision_depth, MAX_SUPERVISION_DEPTH);
+    }
+
+    #[test]
+    fn the_supervision_depth_can_be_set() {
+        let text = format!("{LIMITS}max_supervision_depth = 32");
+        let config: ActonConfig = toml::from_str(&text).expect("the table is complete");
+        assert_eq!(config.limits.max_supervision_depth, 32);
+    }
+}
