@@ -253,18 +253,18 @@ where
         return Err(AskError::NoReply);
     };
 
-    // `&*message`, not `message`. `ActonMessage` has a blanket impl covering every
-    // qualifying type, and `Arc<dyn ActonMessage>` qualifies — so `message.as_any()`
-    // resolves against the `Arc` and yields an `Any` whose type is the `Arc`, never the
-    // message inside it. Every downcast would then fail while the payload looked
-    // perfectly correct in logs. Dereferencing first is what reaches the real message.
-    ActonMessage::as_any(&*message)
-        .downcast_ref::<R>()
-        .cloned()
-        .ok_or_else(|| AskError::UnexpectedReply {
+    // Check the payload before erasing Debug so a mismatch can still name
+    // the actual reply. The normal private inbox has the only copy.
+    if !message.as_ref().as_any().is::<R>() {
+        return Err(AskError::UnexpectedReply {
             expected: type_name::<R>(),
             received: format!("{message:?}"),
-        })
+        });
+    }
+    let reply: Arc<dyn std::any::Any + Send + Sync> = message;
+    Ok(Arc::unwrap_or_clone(
+        reply.downcast::<R>().expect("reply type checked above"),
+    ))
 }
 
 /// Sends `request` to `recipient` and awaits its reply, giving up after `timeout`.
@@ -344,6 +344,14 @@ mod tests {
         let reply: Arc<dyn ActonMessage + Send + Sync> = Arc::new(Count { value: 7 });
         let outcome = classify_reply::<Count>(Some(reply));
         assert_eq!(outcome, Ok(Count { value: 7 }));
+    }
+
+    #[test]
+    fn extracting_a_shared_reply_leaves_other_owners_intact() {
+        let shared = Arc::new(vec![7_u8; 256]);
+        let mut received = classify_reply::<Vec<u8>>(Some(shared.clone())).unwrap();
+        received[0] = 42;
+        assert_eq!(shared[0], 7);
     }
 
     /// A handler answering with the wrong type must not be mistaken for a lost reply.

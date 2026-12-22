@@ -141,6 +141,40 @@ async fn test_readonly_handlers_continue_after_panic() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
+async fn a_panic_after_suspension_does_not_break_the_read_barrier() -> anyhow::Result<()> {
+    let mut system = ActonApp::launch_async().await;
+    let mut actor = system.new_actor::<PanicTestActor>();
+    let completed = Arc::new(AtomicU32::new(0));
+    let seen = completed.clone();
+    let after_barrier = completed.clone();
+    actor.act_on::<ReadOnlyPanicMessage>(|_, _| {
+        Reply::pending(async {
+            runtime::task::yield_now().await;
+            panic!("panic on a later poll");
+        })
+    });
+    actor.act_on::<ReadOnlySuccessMessage>(move |_, _| {
+        let seen = seen.clone();
+        Reply::pending(async move {
+            runtime::task::yield_now().await;
+            seen.fetch_add(1, Ordering::Relaxed);
+        })
+    });
+    actor.mutate_on_sync::<IncrementCounter>(move |_, _| {
+        // This only reaches two if the read finished before the mutation ran.
+        let _ = after_barrier.compare_exchange(1, 2, Ordering::Relaxed, Ordering::Relaxed);
+    });
+    let handle = actor.start().await;
+    handle.send(ReadOnlyPanicMessage).await;
+    handle.send(ReadOnlySuccessMessage).await;
+    handle.send(IncrementCounter).await;
+    runtime::time::timeout(Duration::from_secs(5), handle.stop()).await??;
+    assert_eq!(completed.load(Ordering::Relaxed), 2);
+    system.shutdown_all().await?;
+    Ok(())
+}
+
 /// Test that panic message content is preserved (verifiable via logs).
 #[acton_test::prelude::acton_test(flavor = "current_thread", allow_panics)]
 async fn test_panic_with_custom_message() -> anyhow::Result<()> {

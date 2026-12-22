@@ -16,18 +16,19 @@ use futures_util::stream::FuturesUnordered;
 use tracing::trace;
 
 use super::super::behavior::Handlers;
+use super::Pending;
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
 use crate::actor::{ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
-use crate::common::{Envelope, FutureBoxReadOnlyOutcome};
+use crate::common::Envelope;
 use crate::message::{
     BrokerRequestEnvelope, ChildTerminated, RegisterSupervisedChild, RestartDue,
     SupervisedChildStarted, UnregisterSupervisedChild,
 };
 
-type Reads = FuturesUnordered<FutureBoxReadOnlyOutcome>;
+type Reads = FuturesUnordered<Pending>;
 
 struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     actor: &'a mut ManagedActor<Started, Model>,
@@ -111,23 +112,29 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             return Turn::Continue;
         }
 
-        let reactor = self.handlers.reactor(type_id);
-        if let Some(reactor) = reactor.filter(|reactor| reactor.is_mutable()) {
-            self.flush().await;
-            // A caller may have lost access while previous reads finished.
-            #[cfg(feature = "ipc")]
-            if revoked(&envelope) {
-                return Turn::Continue;
+        if let Some(reactor) = self.handlers.reactor(type_id) {
+            let writes = reactor.is_mutable();
+            if writes {
+                self.flush().await;
+                // A caller may have lost access while previous reads finished.
+                #[cfg(feature = "ipc")]
+                if revoked(&envelope) {
+                    return Turn::Continue;
+                }
             }
-            self.actor
-                .dispatch_mutable_handler(reactor, &mut envelope)
-                .await;
-        } else if let Some(reactor) = reactor {
-            let reads = self.reads.get_or_insert_with(Reads::new);
-            self.actor
-                .enqueue_read_only_handler(reactor, &mut envelope, reads);
-            if reads.len() >= CONFIG.limits.concurrent_handlers_high_water_mark {
-                return Turn::Flush;
+            if let Some(pending) = Pending::start(self.actor, reactor, type_id, envelope) {
+                if writes {
+                    if let Some(failure) = pending.await.failure(self.actor.id()) {
+                        // Keep recovery off the common path.
+                        Box::pin(self.actor.handle_fallible_error(failure)).await;
+                    }
+                } else {
+                    let reads = self.reads.get_or_insert_with(Reads::new);
+                    reads.push(pending);
+                    if reads.len() >= CONFIG.limits.concurrent_handlers_high_water_mark {
+                        return Turn::Flush;
+                    }
+                }
             }
         } else if let Some(reason) = graceful_stop_reason(
             type_id,

@@ -29,11 +29,10 @@ use tracing::{error, instrument, trace, Instrument};
 
 use crate::actor::{ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
-use crate::common::{
-    Envelope, FutureBoxReadOnlyOutcome, OutboundEnvelope, ReactorItem, ReadOnlyHandlerError,
-};
+use crate::common::OutboundEnvelope;
 use crate::message::{CascadeTerminate, ChildTerminated, RemoveAllSubscriptions, SystemSignal};
 use crate::traits::ActorHandleInterface;
+use pending::{Failure, Pending};
 
 /// Type-state marker for a [`ManagedActor`] that is actively running and processing messages.
 ///
@@ -111,7 +110,6 @@ mod panic_helpers {
     }
 }
 
-use panic_helpers::extract_panic_message;
 #[cfg(feature = "catch-handler-panics")]
 use panic_helpers::{log_error_handler_panic, log_handler_panic, log_lifecycle_panic};
 
@@ -154,6 +152,7 @@ macro_rules! run_lifecycle_hook {
 }
 
 mod driver;
+mod pending;
 
 /// Implements methods specific to a `ManagedActor` in the `Started` state.
 impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
@@ -181,142 +180,21 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         })
     }
 
-    /// Handles dispatching a mutable reactor with error and panic handling.
-    ///
-    /// Panics in message handlers are caught and logged, allowing the actor to continue
-    /// processing subsequent messages. This provides fault isolation.
-    async fn dispatch_mutable_handler(
-        &mut self,
-        reactor: &ReactorItem<Actor>,
-        envelope: &mut Envelope,
-    ) {
-        let message_type_id = dispatch_message_type(envelope.message.as_ref());
-
-        match reactor {
-            ReactorItem::Mutable(fut) => {
-                self.dispatch_mutable_infallible(fut, envelope, message_type_id)
-                    .await;
-            }
-            ReactorItem::MutableFallible(fut) => {
-                self.dispatch_mutable_fallible(fut, envelope, message_type_id)
-                    .await;
-            }
-            ReactorItem::MutableSync(handler) => {
-                #[cfg(feature = "catch-handler-panics")]
-                {
-                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                        handler(self, envelope);
-                    }));
-                    if let Err(ref panic_payload) = result {
-                        log_handler_panic(
-                            self.id(),
-                            message_type_id,
-                            panic_payload,
-                            "Panic in sync mutable message handler",
-                        );
-                    }
-                }
-                #[cfg(not(feature = "catch-handler-panics"))]
-                {
-                    let _ = message_type_id;
-                    handler(self, envelope);
-                }
-            }
-            ReactorItem::ReadOnly(_)
-            | ReactorItem::ReadOnlyFallible(_)
-            | ReactorItem::ReadOnlySync(_) => {
-                tracing::warn!("Found read-only handler in mutable_reactors map");
-            }
-        }
-    }
-
-    /// Dispatches an infallible mutable handler with optional panic protection.
-    async fn dispatch_mutable_infallible(
-        &mut self,
-        fut: &crate::common::FutureHandler<Actor>,
-        envelope: &mut Envelope,
-        message_type_id: TypeId,
-    ) {
-        #[cfg(feature = "catch-handler-panics")]
-        {
-            let result = AssertUnwindSafe(async { fut(self, envelope).await })
-                .catch_unwind()
-                .await;
-            if let Err(ref panic_payload) = result {
-                log_handler_panic(
-                    self.id(),
-                    message_type_id,
-                    panic_payload,
-                    "Panic in mutable message handler",
-                );
-            }
-        }
-        #[cfg(not(feature = "catch-handler-panics"))]
-        {
-            let _ = message_type_id;
-            fut(self, envelope).await;
-        }
-    }
-
-    /// Dispatches a fallible mutable handler with optional panic protection and error handling.
-    async fn dispatch_mutable_fallible(
-        &mut self,
-        fut: &crate::common::FutureHandlerResult<Actor>,
-        envelope: &mut Envelope,
-        message_type_id: TypeId,
-    ) {
-        #[cfg(feature = "catch-handler-panics")]
-        {
-            let result = AssertUnwindSafe(async { fut(self, envelope).await })
-                .catch_unwind()
-                .await;
-            match result {
-                Ok(Ok(_)) => { /* Handler succeeded */ }
-                Ok(Err((err, error_type_id))) => {
-                    let handling =
-                        self.handle_fallible_error(envelope, message_type_id, error_type_id, err);
-                    // On the heap, so that no actor reserves room for errors.
-                    Box::pin(handling).await;
-                }
-                Err(ref panic_payload) => {
-                    log_handler_panic(
-                        self.id(),
-                        message_type_id,
-                        panic_payload,
-                        "Panic in mutable fallible message handler",
-                    );
-                }
-            }
-        }
-        #[cfg(not(feature = "catch-handler-panics"))]
-        {
-            match fut(self, envelope).await {
-                Ok(_) => { /* Handler succeeded */ }
-                Err((err, error_type_id)) => {
-                    let handling =
-                        self.handle_fallible_error(envelope, message_type_id, error_type_id, err);
-                    // On the heap, so that no actor reserves room for errors.
-                    Box::pin(handling).await;
-                }
-            }
-        }
-    }
-
     /// Handles an error from a fallible handler, invoking the error handler if registered.
-    async fn handle_fallible_error(
-        &mut self,
-        envelope: &mut Envelope,
-        message_type_id: TypeId,
-        error_type_id: TypeId,
-        err: Box<dyn std::error::Error + Send + Sync>,
-    ) {
+    async fn handle_fallible_error(&mut self, failure: Failure) {
+        let Failure {
+            mut envelope,
+            message: message_type_id,
+            error_type: error_type_id,
+            error: err,
+        } = failure;
         // Held for the call, which borrows this actor mutably.
         let handlers = Arc::clone(&self.handlers);
         if let Some(handler) = handlers.recovery((message_type_id, error_type_id)) {
             #[cfg(feature = "catch-handler-panics")]
             {
                 let result =
-                    AssertUnwindSafe(async { handler(self, envelope, err.as_ref()).await })
+                    AssertUnwindSafe(async { handler(self, &mut envelope, err.as_ref()).await })
                         .catch_unwind()
                         .await;
                 if let Err(ref panic_payload) = result {
@@ -331,7 +209,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             }
             #[cfg(not(feature = "catch-handler-panics"))]
             {
-                handler(self, envelope, err.as_ref()).await;
+                handler(self, &mut envelope, err.as_ref()).await;
             }
         } else {
             error!(
@@ -353,192 +231,15 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
     /// are routed through [`handle_fallible_error`](Self::handle_fallible_error)
     /// exactly like the `try_mutate_on` path. All concurrent handlers are drained
     /// before any error handler runs, preserving read-only handler concurrency.
-    async fn flush_read_only_handlers(
-        &mut self,
-        read_only_futures: &mut FuturesUnordered<FutureBoxReadOnlyOutcome>,
-    ) {
-        let mut deferred_errors: Vec<ReadOnlyHandlerError> = Vec::new();
-        while let Some(outcome) = read_only_futures.next().await {
-            if let Some(handler_error) = outcome {
-                deferred_errors.push(handler_error);
+    async fn flush_read_only_handlers(&mut self, reads: &mut FuturesUnordered<Pending>) {
+        let mut deferred_errors = Vec::new();
+        while let Some(outcome) = reads.next().await {
+            if let Some(failure) = outcome.failure(self.id()) {
+                deferred_errors.push(failure);
             }
         }
-        for mut handler_error in deferred_errors {
-            self.handle_fallible_error(
-                &mut handler_error.envelope,
-                handler_error.message_type_id,
-                handler_error.error_type_id,
-                handler_error.error,
-            )
-            .await;
-        }
-    }
-
-    /// Enqueues a read-only handler as a future for concurrent execution.
-    ///
-    /// Instead of spawning a separate task for each handler, this pushes the future
-    /// directly to `FuturesUnordered` for more efficient execution of lightweight handlers.
-    /// This avoids the overhead of task creation and `JoinHandle` management.
-    ///
-    /// Fallible handlers ([`ReactorItem::ReadOnlyFallible`]) that return an error yield
-    /// a [`ReadOnlyHandlerError`] from their future so the error can be dispatched to a
-    /// registered error handler at the next flush point
-    /// (see [`flush_read_only_handlers`](Self::flush_read_only_handlers)).
-    ///
-    /// Panics in read-only handlers are caught and logged, preventing one panicking
-    /// handler from affecting other concurrent handlers or crashing the actor.
-    ///
-    /// # Panic Safety
-    ///
-    /// Both the synchronous closure invocation (which creates the future) and the
-    /// asynchronous execution of the future are protected from panics.
-    fn enqueue_read_only_handler(
-        &self,
-        reactor: &ReactorItem<Actor>,
-        envelope: &mut Envelope,
-        read_only_futures: &FuturesUnordered<FutureBoxReadOnlyOutcome>,
-    ) {
-        let actor_id = self.id().clone();
-        let message_type_id = dispatch_message_type(envelope.message.as_ref());
-
-        match reactor {
-            ReactorItem::ReadOnly(fut) => {
-                #[cfg(feature = "catch-handler-panics")]
-                {
-                    let future_result =
-                        std::panic::catch_unwind(AssertUnwindSafe(|| fut(self, envelope)));
-                    match future_result {
-                        Ok(future) => {
-                            read_only_futures.push(Box::pin(async move {
-                                if let Err(panic_payload) =
-                                    AssertUnwindSafe(future).catch_unwind().await
-                                {
-                                    let panic_msg = extract_panic_message(&panic_payload);
-                                    error!(
-                                        actor_id = %actor_id,
-                                        message_type = ?message_type_id,
-                                        panic_message = %panic_msg,
-                                        "Panic in read-only message handler"
-                                    );
-                                }
-                                None
-                            }));
-                        }
-                        Err(panic_payload) => {
-                            log_handler_panic(
-                                &actor_id,
-                                message_type_id,
-                                &panic_payload,
-                                "Panic in read-only message handler (during closure invocation)",
-                            );
-                        }
-                    }
-                }
-                #[cfg(not(feature = "catch-handler-panics"))]
-                {
-                    let _ = (actor_id, message_type_id);
-                    let future = fut(self, envelope);
-                    read_only_futures.push(Box::pin(async move {
-                        future.await;
-                        None
-                    }));
-                }
-            }
-            ReactorItem::ReadOnlyFallible(fut) => {
-                #[cfg(feature = "catch-handler-panics")]
-                {
-                    let future_result =
-                        std::panic::catch_unwind(AssertUnwindSafe(|| fut(self, envelope)));
-                    match future_result {
-                        Ok(future) => {
-                            // Clone the envelope so the error handler retains the original
-                            // message and reply context, mirroring the `try_mutate_on` path.
-                            let envelope = envelope.clone();
-                            read_only_futures.push(Box::pin(async move {
-                                match AssertUnwindSafe(future).catch_unwind().await {
-                                    Ok(Ok(_)) => None, /* Handler succeeded */
-                                    Ok(Err((error, error_type_id))) => {
-                                        // Carry the error back to the actor loop so it can be
-                                        // dispatched to a registered error handler at the next
-                                        // flush point, where `&mut` access is available.
-                                        Some(ReadOnlyHandlerError {
-                                            envelope,
-                                            message_type_id,
-                                            error_type_id,
-                                            error,
-                                        })
-                                    }
-                                    Err(panic_payload) => {
-                                        let panic_msg = extract_panic_message(&panic_payload);
-                                        error!(
-                                            actor_id = %actor_id,
-                                            message_type = ?message_type_id,
-                                            panic_message = %panic_msg,
-                                            "Panic in read-only fallible message handler"
-                                        );
-                                        None
-                                    }
-                                }
-                            }));
-                        }
-                        Err(panic_payload) => {
-                            log_handler_panic(
-                                &actor_id,
-                                message_type_id,
-                                &panic_payload,
-                                "Panic in read-only fallible message handler (during closure invocation)",
-                            );
-                        }
-                    }
-                }
-                #[cfg(not(feature = "catch-handler-panics"))]
-                {
-                    let future = fut(self, envelope);
-                    // Clone the envelope so the error handler retains the original
-                    // message and reply context, mirroring the `try_mutate_on` path.
-                    let envelope = envelope.clone();
-                    read_only_futures.push(Box::pin(async move {
-                        match future.await {
-                            Ok(_) => None, /* Handler succeeded */
-                            Err((error, error_type_id)) => {
-                                // Carry the error back to the actor loop so it can be
-                                // dispatched to a registered error handler at the next
-                                // flush point, where `&mut` access is available.
-                                Some(ReadOnlyHandlerError {
-                                    envelope,
-                                    message_type_id,
-                                    error_type_id,
-                                    error,
-                                })
-                            }
-                        }
-                    }));
-                }
-            }
-            ReactorItem::ReadOnlySync(handler) => {
-                #[cfg(feature = "catch-handler-panics")]
-                {
-                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                        handler(self, envelope);
-                    }));
-                    if let Err(ref panic_payload) = result {
-                        log_handler_panic(
-                            &actor_id,
-                            message_type_id,
-                            panic_payload,
-                            "Panic in sync read-only message handler",
-                        );
-                    }
-                }
-                #[cfg(not(feature = "catch-handler-panics"))]
-                {
-                    let _ = (actor_id, message_type_id);
-                    handler(self, envelope);
-                }
-            }
-            _ => {
-                tracing::warn!("Found mutable handler in read_only_reactors map");
-            }
+        for failure in deferred_errors {
+            self.handle_fallible_error(failure).await;
         }
     }
 
@@ -575,7 +276,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         {
             Ok(reason) => reason,
             Err(panic_payload) => {
-                let panic_msg = extract_panic_message(&panic_payload);
+                let panic_msg = panic_helpers::extract_panic_message(&panic_payload);
                 error!(
                     actor_id = %self.id(),
                     panic_message = %panic_msg,
@@ -610,7 +311,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
         {
             Ok(()) => termination_reason,
             Err(panic_payload) => {
-                let panic_msg = extract_panic_message(&panic_payload);
+                let panic_msg = panic_helpers::extract_panic_message(&panic_payload);
                 error!(
                     actor_id = %self.id(),
                     panic_message = %panic_msg,

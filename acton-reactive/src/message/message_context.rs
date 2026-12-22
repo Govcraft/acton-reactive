@@ -14,11 +14,15 @@
  * limitations under that License.
  */
 
+use std::any::Any;
+use std::sync::Arc;
+
 use static_assertions::assert_impl_all;
 
 use crate::common::Envelope;
 use crate::message::{MessageAddress, OutboundEnvelope};
 use crate::runtime::sync::CancellationToken;
+use crate::traits::ActonMessage;
 
 /// Represents a record of an event within the actor system.
 /// This structure maintains the context of a message, including its content,
@@ -41,6 +45,31 @@ pub struct MessageContext<S> {
 }
 
 impl<S> MessageContext<S> {
+    /// An infallible handler owns its delivery. Move a unique payload into
+    /// the context, or clone just the value for a shared broadcast. Fallible
+    /// handlers keep the original envelope for error recovery.
+    pub(crate) fn from_owned(envelope: Envelope, token: &CancellationToken) -> Option<Self>
+    where
+        S: ActonMessage + Clone,
+    {
+        #[cfg(feature = "ipc")]
+        if crate::common::ipc::security::message_context(envelope.message.as_ref()).is_some() {
+            let payload = crate::common::ipc::security::message_payload(envelope.message.as_ref());
+            let value = payload.as_any().downcast_ref::<S>()?.clone();
+            return Some(Self::from_delivery(value, &envelope, token));
+        }
+
+        let payload: Arc<dyn Any + Send + Sync> = envelope.message;
+        Some(Self {
+            #[cfg(feature = "ipc")]
+            ipc_context: None,
+            message: Arc::unwrap_or_clone(payload.downcast::<S>().ok()?),
+            sender: envelope.reply_to,
+            recipient: envelope.recipient,
+            cancellation: token.clone(),
+        })
+    }
+
     pub(crate) fn from_delivery(
         message: S,
         envelope: &Envelope,

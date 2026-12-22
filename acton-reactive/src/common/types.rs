@@ -65,9 +65,9 @@ impl<ActorEntity: Default + Send + Debug + 'static> ReactorItem<ActorEntity> {
 /// Crate-internal: Type alias for the function signature of a message handler
 /// that returns a future.
 /// An infallible handler that returns `()`.
-pub type FutureHandler<ManagedEntity> = dyn for<'a, 'b> Fn(
+pub type FutureHandler<ManagedEntity> = dyn for<'a> Fn(
         &'a mut ManagedActor<Started, ManagedEntity>, // Takes mutable actor in Started state
-        &'b mut Envelope, // Takes mutable envelope containing the message
+        Envelope,
     ) -> FutureBox // Returns a pinned, boxed future
     + Send
     + Sync
@@ -83,9 +83,9 @@ pub type FutureHandlerResult<ManagedEntity> = dyn for<'a, 'b> Fn(
     + 'static;
 
 /// A read-only handler that processes a message immutably and returns a future.
-pub type FutureHandlerReadOnly<ManagedEntity> = dyn for<'a, 'b> Fn(
+pub type FutureHandlerReadOnly<ManagedEntity> = dyn for<'a> Fn(
         &'a ManagedActor<Started, ManagedEntity>, // Read-only reference
-        &'b mut Envelope,
+        Envelope,
     ) -> FutureBoxReadOnly
     + Send
     + Sync
@@ -101,16 +101,12 @@ pub type FutureHandlerReadOnlyResult<ManagedEntity> = dyn for<'a, 'b> Fn(
     + 'static;
 
 /// A synchronous mutable handler that processes a message without creating a future.
-pub type SyncHandler<ManagedEntity> = dyn for<'a, 'b> Fn(&'a mut ManagedActor<Started, ManagedEntity>, &'b mut Envelope)
-    + Send
-    + Sync
-    + 'static;
+pub type SyncHandler<ManagedEntity> =
+    dyn for<'a> Fn(&'a mut ManagedActor<Started, ManagedEntity>, Envelope) + Send + Sync + 'static;
 
 /// A synchronous read-only handler that processes a message without creating a future.
-pub type SyncHandlerReadOnly<ManagedEntity> = dyn for<'a, 'b> Fn(&'a ManagedActor<Started, ManagedEntity>, &'b mut Envelope)
-    + Send
-    + Sync
-    + 'static;
+pub type SyncHandlerReadOnly<ManagedEntity> =
+    dyn for<'a> Fn(&'a ManagedActor<Started, ManagedEntity>, Envelope) + Send + Sync + 'static;
 
 /// New: Handler for error types.
 pub type ErrorHandler<ManagedEntity> = dyn for<'a, 'b> Fn(
@@ -155,32 +151,6 @@ pub type FutureBoxReadOnlyResult = Pin<
             + 'static,
     >,
 >;
-
-/// Crate-internal: Error context carried back from a completed read-only fallible handler.
-///
-/// Read-only handler futures execute concurrently and therefore cannot access the
-/// actor mutably to invoke a registered error handler directly. When a `try_act_on`
-/// handler fails, its future yields this context so the actor loop can dispatch the
-/// error at the next flush point, where exclusive (`&mut`) access is available.
-pub struct ReadOnlyHandlerError {
-    /// The envelope the failing handler was invoked with, preserving the original
-    /// message and reply context for the error handler.
-    pub envelope: Envelope,
-    /// The `TypeId` of the concrete message type the failing handler was registered for.
-    pub message_type_id: TypeId,
-    /// The `TypeId` of the concrete error type returned by the handler.
-    pub error_type_id: TypeId,
-    /// The boxed error returned by the handler.
-    pub error: Box<dyn std::error::Error + Send + Sync>,
-}
-
-/// Crate-internal: Box for read-only handler futures executed concurrently by the
-/// actor's message loop.
-///
-/// Resolves to `Some(ReadOnlyHandlerError)` when a fallible read-only handler returns
-/// an error, and `None` when the handler succeeds or is infallible.
-pub type FutureBoxReadOnlyOutcome =
-    Pin<Box<dyn Future<Output = Option<ReadOnlyHandlerError>> + Send + 'static>>;
 
 /// Crate-internal: Type alias for the sender part of an actor's MPSC channel.
 pub type ActorSender = Sender<Envelope>;

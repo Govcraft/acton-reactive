@@ -36,6 +36,7 @@
 //! Handle equality is never asserted on: `ActorHandle`'s `PartialEq` compares only the
 //! `Ern`, so a stale handle pointing at a dead mailbox compares equal to a live one.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -204,6 +205,67 @@ async fn ask_returns_the_reply_the_handler_sent() -> anyhow::Result<()> {
     assert_eq!(count.value, 2, "the reply should carry the actor's state");
 
     runtime.shutdown_all().await?;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct OwnedPayload(Arc<AtomicUsize>);
+
+impl Clone for OwnedPayload {
+    fn clone(&self) -> Self {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl Request for OwnedPayload {
+    type Response = Self;
+}
+
+#[acton_test]
+async fn a_private_request_and_reply_move_both_payloads_without_cloning() -> anyhow::Result<()> {
+    let mut system = ActonApp::launch_async().await;
+    let mut actor = system.new_actor::<Counter>();
+    actor.mutate_on::<OwnedPayload>(|_, ctx| {
+        let copies = Arc::clone(&ctx.message().0);
+        let reply = ctx.reply_envelope();
+        Reply::pending(async move { reply.send(OwnedPayload(copies)).await })
+    });
+    let handle = actor.start().await;
+    let sent = OwnedPayload(Arc::default());
+    let received = runtime::time::timeout(PATIENCE, handle.ask(sent)).await??;
+    assert_eq!(received.0.load(Ordering::Relaxed), 0);
+    system.shutdown_all().await?;
+    Ok(())
+}
+
+#[acton_test(flavor = "current_thread")]
+async fn no_reply_waits_for_an_async_mutation_to_complete() -> anyhow::Result<()> {
+    let mut system = ActonApp::launch_async().await;
+    let mut actor = system.new_actor::<Counter>();
+    let entered = unused_signal();
+    let resume = unused_signal();
+    let started = entered.clone();
+    let gate = resume.clone();
+    actor.mutate_on::<Ignored>(move |_, _| {
+        let started = started.clone();
+        let gate = gate.clone();
+        Reply::pending(async move {
+            started.set(()).unwrap();
+            gate.wait().await;
+        })
+    });
+    let handle = actor.start().await;
+    let mut request = std::pin::pin!(handle.ask(Ignored));
+    assert!(futures_util::poll!(&mut request).is_pending());
+    runtime::time::timeout(PATIENCE, entered.wait()).await?;
+    assert!(futures_util::poll!(&mut request).is_pending());
+    resume.set(()).unwrap();
+    assert_eq!(
+        runtime::time::timeout(PATIENCE, request).await?,
+        Err(AskError::NoReply)
+    );
+    system.shutdown_all().await?;
     Ok(())
 }
 

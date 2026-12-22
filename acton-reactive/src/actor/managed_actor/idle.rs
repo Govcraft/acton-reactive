@@ -154,8 +154,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding mutable message handler");
         let handler_box = Box::new(
-            move |actor: &mut ManagedActor<Started, State>, envelope: &mut Envelope| -> FutureBox {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+            move |actor: &mut ManagedActor<Started, State>, envelope: Envelope| -> FutureBox {
+                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Message handler called with incompatible message type (downcast failed)"
@@ -166,8 +167,6 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     "Downcast successful for message type: {}",
                     std::any::type_name::<M>()
                 );
-                let mut msg_context =
-                    MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
                 message_processor(actor, &mut msg_context)
             },
         );
@@ -208,8 +207,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding sync mutable message handler");
         let handler_box = Box::new(
-            move |actor: &mut ManagedActor<Started, State>, envelope: &mut Envelope| {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+            move |actor: &mut ManagedActor<Started, State>, envelope: Envelope| {
+                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Sync message handler called with incompatible message type (downcast failed)"
@@ -220,8 +220,6 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     "Downcast successful for message type: {}",
                     std::any::type_name::<M>()
                 );
-                let mut msg_context =
-                    MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
                 message_processor(actor, &mut msg_context);
             },
         );
@@ -342,8 +340,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding read-only message handler");
         let handler_box = Box::new(
-            move |actor: &ManagedActor<Started, State>, envelope: &mut Envelope| -> FutureBox {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+            move |actor: &ManagedActor<Started, State>, envelope: Envelope| -> FutureBox {
+                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Read-only message handler called with incompatible message type (downcast failed)"
@@ -354,8 +353,6 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     "Downcast successful for message type: {}",
                     std::any::type_name::<M>()
                 );
-                let mut msg_context =
-                    MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
                 message_processor(actor, &mut msg_context)
             },
         );
@@ -395,8 +392,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding sync read-only message handler");
         let handler_box = Box::new(
-            move |actor: &ManagedActor<Started, State>, envelope: &mut Envelope| {
-                let Some(concrete_msg) = downcast_message::<M>(&*envelope.message) else {
+            move |actor: &ManagedActor<Started, State>, envelope: Envelope| {
+                let Some(mut msg_context) = MessageContext::<M>::from_owned(envelope, &NEVER)
+                else {
                     error!(
                         type_name = std::any::type_name::<M>(),
                         "Sync read-only message handler called with incompatible message type (downcast failed)"
@@ -407,8 +405,6 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     "Downcast successful for message type: {}",
                     std::any::type_name::<M>()
                 );
-                let mut msg_context =
-                    MessageContext::from_delivery(concrete_msg.clone(), envelope, &NEVER);
                 message_processor(actor, &mut msg_context);
             },
         );
