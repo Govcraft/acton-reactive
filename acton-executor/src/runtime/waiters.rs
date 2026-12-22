@@ -7,12 +7,14 @@ use std::collections::BTreeMap;
 
 pub(super) type Ticket = NonZeroU64;
 
+#[derive(Debug)]
 enum Entries {
     Open(Option<(Ticket, Waker)>),
     Contended(BTreeMap<Ticket, Waker>),
     Closed,
 }
 
+#[derive(Debug)]
 pub(super) struct Waiters {
     entries: Entries,
     last: u64,
@@ -94,6 +96,15 @@ impl Waiters {
                 next
             }
             Entries::Closed => None,
+        }
+    }
+
+    /// A group can admit more work before notified callers run. Keep the
+    /// ticket counter so that a new waiter never reuses an old caller's ID.
+    pub(super) const fn drain(&mut self) -> Self {
+        Self {
+            entries: core::mem::replace(&mut self.entries, Entries::Open(None)),
+            last: self.last,
         }
     }
 

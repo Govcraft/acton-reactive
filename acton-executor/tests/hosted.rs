@@ -532,6 +532,39 @@ impl Wake for Counter {
 }
 
 #[test]
+fn tracker_waits_survive_new_work_between_notification_and_poll() {
+    let rt = local();
+    let group = TaskTracker::new();
+    let first = Arc::new(Counter(AtomicUsize::new(0)));
+    let second = Arc::new(Counter(AtomicUsize::new(0)));
+    let old = Waker::from(first.clone());
+    let new = Waker::from(second.clone());
+    let mut first_wait = pin!(group.wait());
+    let mut cx = Context::from_waker(&old);
+    assert!(first_wait.as_mut().poll(&mut cx).is_pending());
+    group.close();
+    assert_eq!(first.0.load(Ordering::Relaxed), 1);
+
+    // Unlike try_spawn_on, spawn_on still accepts work after close.
+    let job = group.spawn_on(ready(()), rt.handle());
+    let mut second_wait = pin!(group.wait());
+    assert!(second_wait
+        .as_mut()
+        .poll(&mut Context::from_waker(&new))
+        .is_pending());
+    assert!(first_wait.as_mut().poll(&mut cx).is_pending());
+    {
+        let mut cancelled = pin!(group.wait());
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+    }
+    rt.block_on(job).unwrap();
+    assert_eq!(first.0.load(Ordering::Relaxed), 2);
+    assert_eq!(second.0.load(Ordering::Relaxed), 1);
+    assert!(first_wait.as_mut().poll(&mut cx).is_ready());
+    assert!(second_wait.as_mut().poll(&mut cx).is_ready());
+}
+
+#[test]
 fn joining_from_a_new_task_replaces_the_waiter_and_delivers_non_sync_output() {
     let rt = local();
     let first = Arc::new(Counter(AtomicUsize::new(0)));

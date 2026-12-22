@@ -3,21 +3,23 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use event_listener::Event;
 use pin_project_lite::pin_project;
 
+use super::waiters::{Ticket, Waiters};
 use super::{task::JoinHandle, Handle};
 
 #[derive(Default, Debug)]
 struct State {
     closed: bool,
     count: usize,
+    // A running actor usually has no one waiting for it to stop. Keep
+    // the first waker and its ticket together when a caller does wait.
+    waiters: Option<Box<Waiters>>,
 }
 
 #[derive(Default, Debug)]
 struct Group {
     state: Mutex<State>,
-    complete: Event,
 }
 
 impl Group {
@@ -28,10 +30,12 @@ impl Group {
     fn change(&self, update: impl FnOnce(&mut State) -> bool) -> bool {
         let mut state = self.lock();
         let changed = update(&mut state);
-        let done = state.closed && state.count == 0;
-        drop(state);
-        if done {
-            self.complete.notify(usize::MAX);
+        if state.closed && state.count == 0 {
+            if let Some(waiters) = state.waiters.as_deref_mut() {
+                let ready = waiters.drain();
+                drop(state);
+                ready.wake_all();
+            }
         }
         changed
     }
@@ -153,15 +157,52 @@ impl TaskTracker {
 
     /// Waits for all tasks to have left a closed group.
     pub async fn wait(&self) {
-        loop {
-            let listener = self.0.complete.listen();
-            {
-                let state = self.0.lock();
-                if state.closed && state.count == 0 {
-                    return;
-                }
-            }
-            listener.await;
+        Wait {
+            group: &self.0,
+            ticket: None,
+        }
+        .await;
+    }
+}
+
+struct Wait<'a> {
+    group: &'a Group,
+    ticket: Option<Ticket>,
+}
+
+impl Future for Wait<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let Self { group, ticket } = self.get_mut();
+        // Check and register under the same lock as the final completion.
+        // Foreign waker callbacks, including clone and drop, stay outside.
+        let wake = cx.waker().clone();
+        let mut state = group.lock();
+        if state.closed && state.count == 0 {
+            *ticket = None;
+            return Poll::Ready(());
+        }
+        let waiters = state
+            .waiters
+            .get_or_insert_with(|| Box::new(Waiters::new()));
+        let old = waiters.register(ticket, wake);
+        drop(state);
+        drop(old);
+        Poll::Pending
+    }
+}
+
+impl Drop for Wait<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            let old = self
+                .group
+                .lock()
+                .waiters
+                .as_mut()
+                .and_then(|w| w.remove(ticket));
+            drop(old);
         }
     }
 }
