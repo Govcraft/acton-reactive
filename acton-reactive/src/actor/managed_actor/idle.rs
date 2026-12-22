@@ -817,7 +817,7 @@ impl<State: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Idle, S
             runtime: runtime.cloned().unwrap_or_default(),
             halt_signal: AtomicBool::default(),
             start_tasks: OnceLock::new(),
-            cancellation_token: runtime.map(|app| app.0.cancellation_token.child_token()),
+            cancellation_token: runtime.map(ActorRuntime::actor_token),
             handlers: Arc::default(),
             turn_budget: config.map_or_else(TurnBudget::default, ActorConfig::turn_budget),
             restart_policy: config.map_or_else(RestartPolicy::default, ActorConfig::restart_policy),

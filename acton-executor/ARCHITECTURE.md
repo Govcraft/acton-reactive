@@ -83,6 +83,11 @@ broker subscriptions and owned IPC names. Runtime clones share a registry.
 An application handle can outlive that entry or be dropped while the
 actor is still running. Await `stop` to end a temporary actor.
 
+Each shard also owns a branch of the runtime's cancellation tree.
+Concurrent builders can attach and detach their tokens on separate
+branches. Cancelling one actor leaves its siblings running. Cancelling
+the runtime reaches every branch, even after the creating threads exit.
+
 The runtime can return storage after a burst even if a late arrival
 stays alive. Retiring a root fills its gap with the last registration
 in the same shard and updates that registration's index. When the ready

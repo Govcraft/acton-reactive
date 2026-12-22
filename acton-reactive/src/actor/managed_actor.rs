@@ -107,8 +107,8 @@ pub struct ManagedActor<ActorState, Model: Default + Send + Debug + 'static, R: 
     /// The message handlers, error handlers and lifecycle hooks this actor
     /// follows, possibly together with many others. See [`Behavior`].
     pub(crate) handlers: Arc<behavior::Handlers<Model, R>>,
-    /// Acton cancellation token for managing shutdown/cancellation.
-    /// This will be set to Some(token) when the actor is created, by cloning the root token.
+    /// Runtime-owned actors get a child of their creator shard's cancellation token.
+    /// Temporary actors used to declare handlers have no token.
     pub(crate) cancellation_token: Option<crate::runtime::sync::CancellationToken>,
     /// The restart policy for this actor when supervised.
     /// Determines whether and when the actor should be restarted after termination.

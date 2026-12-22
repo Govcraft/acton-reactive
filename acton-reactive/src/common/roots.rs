@@ -3,25 +3,31 @@
 
 use super::{broker::SubscriptionTable, ActorHandle, ActorRuntime};
 use crate::actor::{ActorRole, Idle, ManagedActor};
+use crate::runtime::sync::CancellationToken;
 #[cfg(feature = "ipc")]
 use dashmap::DashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 // Actors created on the same thread usually reuse the same slots. Allocate
-// storage only on that thread's first registration in this runtime. Multiple
+// storage on the first actor created in a shard of this runtime. Multiple
 // threads may share a shard and any thread can retire a registration.
 const SHARDS: usize = 16;
 
 #[derive(Default, Debug)]
 pub(super) struct Roots([OnceLock<Arc<Shard>>; SHARDS]);
 
-#[derive(Default, Debug)]
-struct Shard(Mutex<Vec<ActorHandle>>);
+#[derive(Debug)]
+struct Shard {
+    entries: Mutex<Vec<ActorHandle>>,
+    // Keep concurrent builders from all inserting and unlinking children
+    // under the same runtime token. The runtime still cancels this branch.
+    cancellation: CancellationToken,
+}
 
 impl Shard {
     fn entries(&self) -> MutexGuard<'_, Vec<ActorHandle>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn retire(&self, slot: &Slot) {
@@ -51,12 +57,12 @@ impl Shard {
 }
 
 impl Roots {
-    fn local(&self) -> &Arc<Shard> {
+    fn local(&self) -> &OnceLock<Arc<Shard>> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         thread_local! {
             static INDEX: usize = NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS;
         }
-        INDEX.with(|&index| self.0[index].get_or_init(Arc::default))
+        INDEX.with(|&index| &self.0[index])
     }
 
     pub(super) fn len(&self) -> usize {
@@ -108,11 +114,24 @@ impl Drop for RootRegistration {
 }
 
 impl ActorRuntime {
+    fn shard(&self) -> &Arc<Shard> {
+        self.0.roots.local().get_or_init(|| {
+            Arc::new(Shard {
+                entries: Mutex::default(),
+                cancellation: self.0.cancellation_token.child_token(),
+            })
+        })
+    }
+
+    pub(crate) fn actor_token(&self) -> CancellationToken {
+        self.shard().cancellation.child_token()
+    }
+
     pub(super) fn register_root<S: Default + Send + std::fmt::Debug + 'static, R: ActorRole>(
         &self,
         mut actor: ManagedActor<Idle, S, R>,
     ) -> ManagedActor<Idle, S, R> {
-        let shard = self.0.roots.local();
+        let shard = self.shard();
         let mut entries = shard.entries();
         let slot = Arc::new(Slot {
             registry: Arc::downgrade(shard),
@@ -217,6 +236,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelling_one_actor_leaves_its_sibling_and_runtime_active() {
+        let mut app = ActorRuntime::default();
+        let first = app.new_actor::<()>();
+        let second = app.new_actor::<()>();
+        let token = second.cancellation_token.as_ref().unwrap();
+        first.cancellation_token.as_ref().unwrap().cancel();
+        assert!(!token.is_cancelled());
+        assert!(!app.0.cancellation_token.is_cancelled());
+        app.0.cancellation_token.cancel();
+        assert!(token.is_cancelled());
+        assert!(app.actor_token().is_cancelled());
+    }
+
+    #[test]
     fn retiring_an_old_incarnation_cannot_remove_a_reused_slot() {
         let mut app = ActorRuntime::default();
         let original = app.new_actor::<()>();
@@ -224,7 +257,7 @@ mod tests {
         old.retire();
         let replacement = app.new_actor::<()>();
         let current = replacement.handle().root().unwrap();
-        let entries = app.0.roots.local().entries();
+        let entries = app.shard().entries();
         assert_eq!(
             current.index.load(Ordering::Relaxed),
             old.index.load(Ordering::Relaxed)
@@ -245,7 +278,7 @@ mod tests {
         let mut app = ActorRuntime::default();
         let actors: Vec<_> = (0..1023).map(|_| app.new_actor::<()>()).collect();
         let survivor = app.new_actor::<()>();
-        let shard = app.0.roots.local();
+        let shard = app.shard();
         assert_eq!(shard.entries().len(), actors.len() + 1);
         drop(actors);
         assert!(shard.entries().capacity() <= 512);
@@ -267,6 +300,14 @@ mod tests {
             joins.map(|join| join.join().unwrap())
         });
         assert_eq!(app.actor_count(), builders.len());
+        // The workers are gone, but every branch must still observe a
+        // forced shutdown, including actors sharing the same shard.
+        app.0.cancellation_token.cancel();
+        for actor in &builders {
+            assert!(actor.cancellation_token.as_ref().unwrap().is_cancelled());
+        }
+        let late = std::thread::scope(|scope| scope.spawn(|| app.actor_token()).join().unwrap());
+        assert!(late.is_cancelled());
         let snapshot = app.0.roots.handles();
         assert_eq!(snapshot.len(), builders.len());
         for handle in snapshot {
