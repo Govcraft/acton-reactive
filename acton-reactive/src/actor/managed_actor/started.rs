@@ -27,7 +27,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
 use tracing::{error, instrument, trace, Instrument};
 
-use crate::actor::{ManagedActor, TerminationReason};
+use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::{
     Envelope, FutureBoxReadOnlyOutcome, OutboundEnvelope, ReactorItem, ReadOnlyHandlerError,
@@ -156,7 +156,7 @@ macro_rules! run_lifecycle_hook {
 mod driver;
 
 /// Implements methods specific to a `ManagedActor` in the `Started` state.
-impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
+impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started, Actor, R> {
     /// Uses this actor's mailbox as the return address.
     ///
     /// With no explicit recipient, a send goes to this actor. Returns
@@ -187,7 +187,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
     /// processing subsequent messages. This provides fault isolation.
     async fn dispatch_mutable_handler(
         &mut self,
-        reactor: &ReactorItem<Actor>,
+        reactor: &ReactorItem<Actor, R>,
         envelope: &mut Envelope,
     ) {
         let message_type_id = dispatch_message_type(envelope.message.as_ref());
@@ -233,7 +233,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
     /// Dispatches an infallible mutable handler with optional panic protection.
     async fn dispatch_mutable_infallible(
         &mut self,
-        fut: &crate::common::FutureHandler<Actor>,
+        fut: &crate::common::FutureHandler<Actor, R>,
         envelope: &mut Envelope,
         message_type_id: TypeId,
     ) {
@@ -261,7 +261,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
     /// Dispatches a fallible mutable handler with optional panic protection and error handling.
     async fn dispatch_mutable_fallible(
         &mut self,
-        fut: &crate::common::FutureHandlerResult<Actor>,
+        fut: &crate::common::FutureHandlerResult<Actor, R>,
         envelope: &mut Envelope,
         message_type_id: TypeId,
     ) {
@@ -394,7 +394,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
     /// asynchronous execution of the future are protected from panics.
     fn enqueue_read_only_handler(
         &self,
-        reactor: &ReactorItem<Actor>,
+        reactor: &ReactorItem<Actor, R>,
         envelope: &mut Envelope,
         read_only_futures: &FuturesUnordered<FutureBoxReadOnlyOutcome>,
     ) {
@@ -544,7 +544,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
 
     // wake() and terminate() are internal implementation details (`pub(crate)` or private)
     // and do not require public documentation.
-    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + Send + use<'_, Actor> {
+    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + Send + use<'_, Actor, R> {
         // The attribute macro keeps room for a second copy of the span.
         self.live().instrument(tracing::info_span!("wake"))
     }

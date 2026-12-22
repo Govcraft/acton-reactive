@@ -225,11 +225,12 @@ pub mod prelude {
 
     // Core types
     pub use crate::actor::{
-        ActorConfig, BackoffDelay, Behavior, ChildIndex, ChildRestarted, ChildSupervised,
-        Escalation, Idle, ManagedActor, RestartGeneration, RestartLimitExceeded, RestartLimiter,
-        RestartLimiterConfig, RestartPolicy, RestartStats, Started, SupervisedChild,
-        SupervisionDecision, SupervisionError, SupervisionEscalated, SupervisionState,
-        SupervisionStatus, SupervisionStrategy, TerminationReason, MAX_SUPERVISION_DEPTH,
+        ActorConfig, ActorRole, BackoffDelay, Behavior, ChildIndex, ChildRestarted,
+        ChildSupervised, Escalation, Idle, ManagedActor, Plain, RestartGeneration,
+        RestartLimitExceeded, RestartLimiter, RestartLimiterConfig, RestartPolicy, RestartStats,
+        Started, SupervisedChild, Supervising, SupervisionDecision, SupervisionError,
+        SupervisionEscalated, SupervisionState, SupervisionStatus, SupervisionStrategy,
+        SupervisorConfig, SupervisorHandle, TerminationReason, MAX_SUPERVISION_DEPTH,
     };
     pub use crate::common::{
         ActonApp, ActorHandle, ActorRuntime, AskError, Broker, BrokerRef, Cadence, Clock, FireAt,

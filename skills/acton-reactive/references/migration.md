@@ -16,6 +16,18 @@ handles, since an `Arc<ActorHandle>` saves nothing.
 and is no longer a `const fn`. Share one `Arc` between many children. For
 thousands of actors of one kind, declare a [`Behavior`](api.md#handlers).
 
+Only an actor made with a strategy can restart children, and
+`SupervisionStrategy` has no default. Replace `new_actor::<Pool>()` with
+`new_supervisor::<Pool>(strategy)` where the handle calls `supervise_with`,
+and `new_actor_with_config` with `new_supervisor_with_config`. Choose the
+strategy from how the children depend on each other. An old supervisor that
+never set one ran as `OneForOne`. `with_escalation` needs a strategy first.
+Rename `handle.supervise(child)` to `start_child`, and write
+`supervise_with::<Worker, _>`. Name the types `SupervisorConfig`,
+`SupervisorHandle`, `ManagedActor<Idle, Pool, Supervising>` and
+`SupervisedChild<Supervising>` for supervisors only. Add
+`TerminationReason::Escalated` to exhaustive matches.
+
 ## From 11.0.x
 
 Existing host-initiated device streams keep their APIs. Pin a minimum of
@@ -102,7 +114,7 @@ nothing read, so many codebases hand-rolled a restart loop on top. In 9.0 the
 engine reads them. A child migrated to `supervise_with` plus a surviving
 hand-rolled restart comes back **twice**.
 
-The firewall: children adopted through the legacy `supervise()` have no
+The firewall: children adopted through `supervise()` (now `start_child`) have no
 blueprint and are never restarted by the engine, so nothing already shipped
 changes behaviour on its own. That protection ends the moment you migrate a
 child, at which point the old restart logic has to go.
@@ -167,7 +179,7 @@ policies, supervision strategies, the restart limiter, escalation. See
 2. Grep for `unsupervise` and decide, per call site, whether you meant
    `release`.
 3. Grep for hand-rolled restart logic and leave it alone for now. It still
-   works, because legacy `supervise()` children are not restarted by the
+   works, because `supervise()` (now `start_child`) children are not restarted by the
    engine.
 4. Migrate children to `supervise_with` **one at a time**, deleting that
    child's hand-rolled restart logic in the same change.

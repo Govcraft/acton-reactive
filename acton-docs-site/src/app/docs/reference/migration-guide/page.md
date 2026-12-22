@@ -29,6 +29,40 @@ anything over a plain `ActorHandle`.
 `Arc` of one, so that many children can share it. Existing calls compile
 unchanged, except in a `const` context.
 
+#### A supervisor names its strategy
+
+Only an actor made with a strategy can restart its children, and the
+compiler checks it. `SupervisionStrategy` no longer has a default, so a
+supervisor that never chose one stops compiling. It used to run as
+`OneForOne` without saying so.
+
+| Previously | Now |
+|---|---|
+| `runtime.new_actor::<Pool>()`, then `supervise_with` | `runtime.new_supervisor::<Pool>(SupervisionStrategy::OneForOne)` |
+| `runtime.new_actor_with_config::<Pool>(config.with_supervision_strategy(s))` | `runtime.new_supervisor_with_config::<Pool>(config.with_supervision_strategy(s))` |
+| `config.with_escalation(e)` | `config.with_supervision_strategy(s).with_escalation(e)` |
+| `handle.supervise(child)` | `handle.start_child(child)` |
+| `supervise_with::<Worker>(..)` | `supervise_with::<Worker, _>(..)` |
+| `supervise_deferred::<Worker>(..)` | `supervise_deferred::<Worker, _>(..)` |
+| `SupervisionStrategy::default()` | name the strategy |
+
+Types you wrote out for a supervisor change with it. Its configuration is a
+`SupervisorConfig`, its handle a `SupervisorHandle`, its builder a
+`ManagedActor<Idle, Pool, Supervising>`, and a child that supervises is a
+`SupervisedChild<Supervising>`, whose `current()` and `wait_running()` return
+`SupervisorHandle`s. A `SupervisorHandle` works wherever an
+`&ActorHandle` is expected, and `.into()` turns it into an `ActorHandle`.
+Types of actors that do not supervise stay as they were.
+
+`start_child` is the old `supervise` under a name that says what it does. The
+child stops with its parent and is never restarted.
+
+`Escalation::StopSupervisor` now reports `TerminationReason::Escalated`, and
+the supervisor's own supervisor starts it again. Add that reason to any
+`match` that names them all.
+
+#### Many actors of one kind
+
 To start thousands of actors of one kind, declare their handlers once in a
 [`Behavior`](/docs/advanced/performance#many-actors-of-one-kind).
 
@@ -504,7 +538,7 @@ builder.mutate_on::<Event>(|actor, envelope| {
 });
 ```
 
-Use `supervise_with` to give a parent a reusable child blueprint. The framework carries out eligible restarts under the configured strategy and restart limit. An existing child attached through `supervise` has no blueprint to replay. See [Supervision basics](/docs/core-concepts/supervision-basics).
+Use `supervise_with` to give a parent a reusable child blueprint. The framework carries out eligible restarts under the configured strategy and restart limit. A child started with `start_child` has no blueprint to replay. See [Supervision basics](/docs/core-concepts/supervision-basics).
 
 For request and reply, implement `Request` on the message. The caller awaits `handle.ask(request)`. The handler sends the declared response through `ctx.reply_envelope()`.
 

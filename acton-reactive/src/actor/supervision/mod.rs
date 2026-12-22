@@ -46,16 +46,6 @@ pub use status::{SupervisedChild, SupervisionState, SupervisionStatus};
 pub use strategy::{SupervisionDecision, SupervisionStrategy};
 
 /// Contains the supervising actor's side of registration.
-///
-/// `supervise_with` and `unsupervise` on `ManagedActor` have no caller yet: they
-/// need `&mut self` held across an `await`, which only the message loop can
-/// provide, and the loop does not drive them until the restart engine lands.
-/// `supervise_deferred` is the user-reachable path in the meantime — it hands
-/// the message loop the `await` instead of needing one itself.
-#[expect(
-    dead_code,
-    reason = "issue #7: the message loop drives these once the restart engine lands"
-)]
 mod engine;
 
 pub use engine::status_channel;

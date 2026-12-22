@@ -37,7 +37,7 @@
  */
 
 // Re-export key types for easier access within the crate and potentially the prelude.
-pub use actor_config::{ActorConfig, MAX_SUPERVISION_DEPTH};
+pub use actor_config::{ActorConfig, SupervisorConfig, MAX_SUPERVISION_DEPTH};
 pub use managed_actor::started::Started; // Note: `Started` is defined within a submodule
 pub use managed_actor::Behavior;
 pub use managed_actor::Idle;
@@ -46,6 +46,7 @@ pub use restart_limiter::{
     RestartLimitExceeded, RestartLimiter, RestartLimiterConfig, RestartStats,
 };
 pub use restart_policy::{RestartPolicy, TerminationReason};
+pub use role::{ActorRole, Plain, Supervises, Supervising, SupervisorHandle};
 pub use supervision::status_channel;
 pub use supervision::{
     BackoffDelay, ChildIndex, ChildRestarted, ChildSpawner, ChildSupervised, Escalation,
@@ -64,6 +65,9 @@ mod restart_limiter;
 
 /// Contains restart policies for supervised actors.
 mod restart_policy;
+
+/// Contains the roles that tell a supervisor from any other actor.
+mod role;
 
 /// Contains supervision strategies for managing child actor restarts.
 mod supervision;

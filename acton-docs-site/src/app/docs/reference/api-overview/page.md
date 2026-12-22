@@ -48,6 +48,9 @@ What `launch_async()` returns. This is where actor creation, the broker, shutdow
 | `new_actor::<T>()` | Create an actor builder (default name) |
 | `new_actor_with_name::<T>(name)` | Create a named actor builder |
 | `new_actor_with_config::<T>(config)` | Create a builder from an `ActorConfig` |
+| `new_supervisor::<T>(strategy)` | Create a builder for an actor that restarts its children |
+| `new_supervisor_with_name::<T>(name, strategy)` | Create a named supervisor builder |
+| `new_supervisor_with_config::<T>(config)` | Create a supervisor builder from a `SupervisorConfig` |
 | `spawn_actor::<T>(setup).await` | Use the default configuration and a closure returning a boxed future that starts the actor |
 | `spawn_actor_with_setup_fn::<T>(config, setup).await` | Supply an explicit configuration and the same kind of setup closure |
 | `broker()` | Access the message broker |
@@ -148,8 +151,8 @@ handle.stop().await.ok();
 | `unsubscribe_async::<M>().await` | Unsubscribe, awaiting delivery of the request to the broker |
 | `reply_address()` | Get this actor's address, for use as a return address |
 | `create_envelope(recipient)` | Create an envelope **from** this actor **to** `recipient` |
-| `supervise_with::<S>(&runtime, config, blueprint).await` | Register a child with a blueprint; returns `SupervisedChild`. **The framework restarts it** |
-| `supervise(child).await` | Adopt an already-built actor for cascading shutdown. No blueprint, so **never restarted** |
+| `supervise_with::<S, _>(&runtime, config, blueprint).await` | Only on a `SupervisorHandle`. Register a child with a blueprint; returns `SupervisedChild`. **The framework restarts it** |
+| `start_child(child).await` | Start an already-built actor that stops with this one. No blueprint, so **never restarted** |
 | `unsupervise(&ern).await` | Retire the record and **stop** the child, dropping its IPC names |
 | `release(&ern).await` | Retire the record and hand the child back **still running** |
 | `children()` | Children supervised through this actor's handles — every clone shares one map; handles go stale across a restart |
@@ -319,7 +322,7 @@ use acton_reactive::prelude::*;
 | Request/reply | `AskError`, `DEFAULT_ASK_TIMEOUT` |
 | Timing | `TurnBudget`, `Cadence`, `Clock`, `FireAt`, `Interval`, `ManualClock`, `ScheduledSend`, `ScheduledSendOutcome`, `SystemClock`, `Timer`, `ZeroInterval` |
 | Messages | `BrokerRequest`, `BrokerRequestEnvelope`, `MessageAddress`, `OutboundEnvelope`, `ChildTerminated`, `SystemSignal`, `FlushBroadcasts`, `BroadcastsFlushed` |
-| Supervision | `SupervisedChild`, `SupervisionStatus`, `SupervisionState`, `SupervisionError`, `Escalation`, `RestartPolicy`, `TerminationReason`, `SupervisionStrategy`, `SupervisionDecision`, `RestartLimiter`, `RestartLimiterConfig`, `RestartLimitExceeded`, `RestartStats`, `RestartGeneration`, `ChildIndex`, `BackoffDelay`, `MAX_SUPERVISION_DEPTH` |
+| Supervision | `Supervising`, `Plain`, `ActorRole`, `SupervisorConfig`, `SupervisorHandle`, `SupervisedChild`, `SupervisionStatus`, `SupervisionState`, `SupervisionError`, `Escalation`, `RestartPolicy`, `TerminationReason`, `SupervisionStrategy`, `SupervisionDecision`, `RestartLimiter`, `RestartLimiterConfig`, `RestartLimitExceeded`, `RestartStats`, `RestartGeneration`, `ChildIndex`, `BackoffDelay`, `MAX_SUPERVISION_DEPTH` |
 | Supervision events | `ChildSupervised`, `ChildRestarted`, `SupervisionEscalated` |
 | Traits | `ActonMessage`, `ActorHandleInterface`, `Broadcaster`, `Request`, `Subscribable`, `Subscriber` |
 | Re-exports | everything from `acton_ern`, plus `async_trait` and `runtime` |

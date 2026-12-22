@@ -52,7 +52,8 @@ use super::{
 };
 use crate::actor::managed_actor::started::Started;
 use crate::actor::{
-    ActorConfig, Idle, ManagedActor, RestartGeneration, RestartLimitExceeded, RestartLimiterConfig,
+    ActorConfig, ActorRole, Escalation, Idle, ManagedActor, RestartGeneration,
+    RestartLimitExceeded, RestartLimiterConfig, Supervises, Supervising,
 };
 use crate::common::config::CONFIG;
 use crate::common::ActorHandle;
@@ -210,7 +211,7 @@ async fn stop_group_member(handle: ActorHandle) {
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started, Model, R> {
     /// Builds the restart allowance one child will be held to.
     ///
     /// **A child's own setting wins; a child that set none inherits its
@@ -354,7 +355,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     ///
     /// - the registry, which is authoritative but only knows what this actor's
     ///   task has already processed;
-    /// - `handle.children()`, which is written synchronously by `supervise()`
+    /// - `handle.children()`, which is written synchronously by `start_child`
     ///   through any clone of this actor's handle, since all clones share one
     ///   map;
     /// - `late_arrivals`, children whose start landed in the inbox after this
@@ -409,79 +410,13 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         &mut self.supervision
     }
 
-    /// Starts a child under this actor's supervision, recording it directly.
-    ///
-    /// Records **synchronously** into this actor's own registry: no message, no
-    /// round trip, and nothing to wait on.
-    ///
-    /// # Not reachable from user code
-    ///
-    /// Crate-internal on purpose. Calling this needs `&mut self` held across an
-    /// `await`, and no user-facing context provides that. A `mutate_on` handler
-    /// returns a `'static` future that cannot borrow the actor, and all four
-    /// lifecycle hooks take `&ManagedActor<Started, _>` rather than `&mut`. Only
-    /// the framework's own message loop qualifies.
-    ///
-    /// It is kept because the restart engine will drive it from inside that
-    /// loop. Making it public would ship a method nothing could call.
-    /// [`supervise_deferred`](Self::supervise_deferred) is the public path: same
-    /// outcome, with the `await` moved into the message loop where one is
-    /// available.
-    ///
-    /// # Errors
-    ///
-    /// [`SupervisionError::DuplicateChild`] if this actor already supervises a
-    /// child with that identifier. The freshly started child is stopped before
-    /// returning, so a rejected registration leaves nothing running.
-    pub(crate) async fn supervise_with<C>(
-        &mut self,
-        config: ActorConfig,
-        configure: impl Fn(&mut ManagedActor<Idle, C>) + Send + Sync + 'static,
-    ) -> Result<SupervisedChild, SupervisionError>
-    where
-        C: Default + Send + Debug + 'static,
-    {
-        let spawner: Arc<dyn ChildSpawner> =
-            Arc::new(TypedSpawner::<C, _>::new(config.clone(), configure));
-
-        let child_id = config.id();
-        let restart_policy = spawner.restart_policy();
-        let limiter = self.resolve_limiter(config.restart_limiter_config());
-        let handle = spawner
-            .spawn(self.runtime.clone(), self.handle.clone())
-            .await?;
-        let (status, receiver) = status_channel(&child_id, Some(handle.clone()));
-
-        let slot = NewSlot {
-            ern: child_id.clone(),
-            handle: handle.clone(),
-            spawner: Some(spawner),
-            restart_policy,
-            limiter,
-            status,
-        };
-
-        // The borrow of the registry ends with this statement, so the stop below
-        // does not hold it across an await.
-        let registered = self.supervision.register(slot);
-        if let Err(error) = registered {
-            // Nothing is supervising this child, so it must not be left running.
-            let _ = handle.stop().await;
-            return Err(error);
-        }
-
-        Ok(SupervisedChild::new(child_id, self.id.clone(), receiver))
-    }
-
     /// Places a child under this actor's supervision from inside its own
     /// handler, starting it on the next turn of the message loop.
     ///
     /// This is the one registration path a supervisor can use on itself.
-    /// [`ActorHandle::supervise_with`] cannot be: it waits for an
+    /// [`SupervisorHandle::supervise_with`] cannot be: it waits for an
     /// acknowledgement this actor cannot produce while the handler asking for it
-    /// is still running. The crate-internal `ManagedActor::supervise_with`
-    /// cannot be either: it holds `&mut self` across an `await`, and no
-    /// user-facing context provides that.
+    /// is still running.
     ///
     /// So this one does not await at all. It records the child, queues the
     /// start, and returns. On its next turn the message loop hands the queued
@@ -507,7 +442,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// therefore depend on its supervisor making progress: it can send to it,
     /// and be answered.
     ///
-    /// That is not true of [`supervise`], which awaits `start()` on the
+    /// That is not true of [`start_child`], which awaits `start()` on the
     /// caller's task, so a handler that adopts a child does run that child's
     /// `before_start` on its own actor's task.
     ///
@@ -516,7 +451,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// next message is handled. What is settled by the time this returns is the
     /// child's name and its place in start order, not its existence.
     ///
-    /// [`supervise`]: crate::common::ActorHandle::supervise
+    /// [`start_child`]: crate::common::ActorHandle::start_child
     ///
     /// # Errors
     ///
@@ -529,23 +464,26 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// status channel instead, as a terminal state carrying the reason, which
     /// [`wait_running`] returns rather than waiting through.
     ///
-    /// [`ActorHandle::supervise_with`]: crate::common::ActorHandle::supervise_with
+    /// [`SupervisorHandle::supervise_with`]: crate::actor::SupervisorHandle::supervise_with
     /// [`mutate_on`]: crate::actor::ManagedActor::mutate_on
     /// [`mutate_on_sync`]: crate::actor::ManagedActor::mutate_on_sync
     /// [`wait_running`]: SupervisedChild::wait_running
-    pub fn supervise_deferred<C>(
+    pub fn supervise_deferred<C, ChildRole>(
         &mut self,
-        config: ActorConfig,
-        configure: impl Fn(&mut ManagedActor<Idle, C>) + Send + Sync + 'static,
-    ) -> Result<SupervisedChild, SupervisionError>
+        config: ActorConfig<ChildRole>,
+        configure: impl Fn(&mut ManagedActor<Idle, C, ChildRole>) + Send + Sync + 'static,
+    ) -> Result<SupervisedChild<ChildRole>, SupervisionError>
     where
         C: Default + Send + Debug + 'static,
+        ChildRole: ActorRole,
+        R: Supervises,
     {
         // Resolved before the configuration is consumed, and through the shared
         // helper rather than inline, so this path cannot drift from the other
         // two.
         let limiter = self.resolve_limiter(config.restart_limiter_config());
-        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::<C, _>::new(config, configure));
+        let spawner: Arc<dyn ChildSpawner> =
+            Arc::new(TypedSpawner::<C, _, _>::new(config, configure));
 
         let child_id = spawner.child_id().clone();
         let restart_policy = spawner.restart_policy();
@@ -643,7 +581,8 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         // `for_supervised_child` builds a child's configuration and a reader may
         // reasonably expect the strategy set there to govern; it does not. What
         // to do about a failure is the supervising actor's policy.
-        let strategy = self.supervision_strategy;
+        let supervising = self.role.supervision().copied();
+        let strategy = supervising.as_ref().map(Supervising::strategy);
         let now = crate::runtime::time::Instant::now();
 
         let Some(slot) = self.supervision.slot_mut(index) else {
@@ -666,7 +605,10 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
             }
             SupervisionOutcome::Forget => self.record_child_down(index, &notice.child_id),
             SupervisionOutcome::Escalate(exceeded) => {
-                self.record_child_escalated(index, &notice.child_id, exceeded);
+                if let Some(supervising) = supervising {
+                    let escalation = supervising.escalation();
+                    self.record_child_escalated(index, &notice.child_id, exceeded, escalation);
+                }
             }
             SupervisionOutcome::Restart { plan, backoff } => {
                 self.schedule_restart(&notice.child_id, &plan, backoff);
@@ -747,12 +689,13 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         index: ChildIndex,
         child: &acton_ern::Ern,
         exceeded: RestartLimitExceeded,
+        escalation: Escalation,
     ) {
         warn!(
             "Actor {} is giving up on child {} ({}): {}",
             self.id(),
             child,
-            self.escalation,
+            escalation,
             exceeded
         );
 
@@ -776,7 +719,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
         #[cfg(feature = "ipc")]
         self.forget_ipc_names(index, child);
 
-        self.apply_escalation(child, stats);
+        self.apply_escalation(escalation, child, stats);
     }
 
     /// Carries out this supervisor's escalation policy.
@@ -796,10 +739,15 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     ///
     /// Downstream crates matching on `Escalation` still need their own
     /// wildcard; the attribute is doing its job for them.
-    fn apply_escalation(&self, child: &acton_ern::Ern, stats: crate::actor::RestartStats) {
-        match self.escalation {
-            super::Escalation::NotifyParent => self.notify_parent_of_escalation(child, stats),
-            super::Escalation::StopSupervisor => self.stop_self_after_escalation(child),
+    fn apply_escalation(
+        &mut self,
+        escalation: Escalation,
+        child: &acton_ern::Ern,
+        stats: crate::actor::RestartStats,
+    ) {
+        match escalation {
+            Escalation::NotifyParent => self.notify_parent_of_escalation(child, stats),
+            Escalation::StopSupervisor => self.stop_self_after_escalation(child),
         }
     }
 
@@ -854,19 +802,22 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     /// remaining children go down with it through the ordinary cascading
     /// shutdown, and its parent is told through the ordinary `ChildTerminated`
     /// every stopping actor sends — so this does not also notify the parent
-    /// itself, which would report the same failure twice.
+    /// itself, which would report the same failure twice. The reason it gives is
+    /// [`TerminationReason::Escalated`](crate::actor::TerminationReason::Escalated),
+    /// so that its own supervisor starts it again.
     ///
     /// Cancellation rather than a stop message, because the two differ in a way
     /// that matters here: a `Terminate` in the inbox is read after everything
     /// queued ahead of it, including restart requests for children this
     /// supervisor has just decided it is no longer going to look after.
-    fn stop_self_after_escalation(&self, child: &acton_ern::Ern) {
+    fn stop_self_after_escalation(&mut self, child: &acton_ern::Ern) {
         warn!(
             "Actor {} is stopping itself because it could not keep child {} running",
             self.id(),
             child
         );
 
+        self.supervision.give_up();
         if let Some(token) = &self.cancellation_token {
             token.cancel();
         }
@@ -881,7 +832,7 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
     ///
     /// Restricted to children the supervisor holds a blueprint for — the ones
     /// registered through `supervise_with` and `supervise_deferred`. A child
-    /// adopted through the legacy `supervise()` path keeps its names exactly as
+    /// adopted through `start_child` keeps its names exactly as
     /// it does today.
     ///
     /// That asymmetry is the double-restart firewall wearing different clothes.
@@ -1312,29 +1263,6 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Started, Model> {
 
         handles
     }
-
-    /// Stops looking after a child, recording it directly. The child is stopped.
-    ///
-    /// Crate-internal for the same reason as
-    /// [`supervise_with`](Self::supervise_with).
-    ///
-    /// # Errors
-    ///
-    /// [`SupervisionError::UnknownChild`] if this actor does not supervise it.
-    pub(crate) async fn unsupervise(
-        &mut self,
-        child: &acton_ern::Ern,
-    ) -> Result<(), SupervisionError> {
-        let retired = self.supervision.retire(child);
-        match retired {
-            Ok(Some(handle)) => {
-                let _ = handle.stop().await;
-                Ok(())
-            }
-            Ok(None) => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1345,7 +1273,7 @@ mod tests {
     use acton_ern::Ern;
 
     use super::*;
-    use crate::actor::{ChildIndex, RestartPolicy};
+    use crate::actor::{ChildIndex, Plain, RestartPolicy, SupervisionStrategy};
     use crate::common::{ActonApp, ActorRuntime};
 
     /// Long enough to be decisive, short enough that a hang is not a break.
@@ -1443,12 +1371,14 @@ mod tests {
     /// The drain is normally driven by that loop, which owns the actor. Taking
     /// the transition without spawning the loop is what lets a test drive the
     /// drain a turn at a time and look at the registry afterwards.
-    fn supervisor(runtime: &mut ActorRuntime) -> ManagedActor<Started, Supervisor> {
-        runtime.new_actor::<Supervisor>().into()
+    fn supervisor(runtime: &mut ActorRuntime) -> ManagedActor<Started, Supervisor, Supervising> {
+        runtime
+            .new_supervisor::<Supervisor>(SupervisionStrategy::OneForOne)
+            .into()
     }
 
     fn queue_refusal(
-        actor: &mut ManagedActor<Started, Supervisor>,
+        actor: &mut ManagedActor<Started, Supervisor, Supervising>,
         attempts: &Arc<AtomicUsize>,
     ) -> SupervisedChild {
         let child = actor
@@ -1479,7 +1409,7 @@ mod tests {
     /// These tests hold a `Started` actor whose message loop is not running, so
     /// nothing is draining the inbox the start task delivers to. This is the
     /// loop's supervision arm, minus the loop.
-    async fn deliver_one_report(actor: &mut ManagedActor<Started, Supervisor>) {
+    async fn deliver_one_report(actor: &mut ManagedActor<Started, Supervisor, Supervising>) {
         let envelope = crate::runtime::time::timeout(PATIENCE, actor.inbox.recv())
             .await
             .expect("a start task must report back")
@@ -1648,7 +1578,8 @@ mod tests {
                 status,
             })
             .expect("the first registration of a name succeeds");
-        let mut waiting = SupervisedChild::new(child.clone(), actor.id().clone(), receiver);
+        let mut waiting =
+            SupervisedChild::<Plain>::new(child.clone(), actor.id().clone(), receiver);
 
         actor.launch_pending_starts();
         assert!(
@@ -1744,7 +1675,7 @@ mod tests {
     fn supervisor_allowing(
         runtime: &mut ActorRuntime,
         max_restarts: u32,
-    ) -> ManagedActor<Started, Supervisor> {
+    ) -> ManagedActor<Started, Supervisor, Supervising> {
         let config = ActorConfig::new(
             Ern::with_root("pool").expect("'pool' is a valid Ern root"),
             None,
@@ -1754,12 +1685,15 @@ mod tests {
             ..RestartLimiterConfig::default()
         });
 
-        runtime.new_actor_with_config::<Supervisor>(config).into()
+        let config = config.with_supervision_strategy(SupervisionStrategy::OneForOne);
+        runtime
+            .new_supervisor_with_config::<Supervisor>(config)
+            .into()
     }
 
     /// Records a child under `actor`, optionally with an allowance of its own.
     fn queue_child(
-        actor: &mut ManagedActor<Started, Supervisor>,
+        actor: &mut ManagedActor<Started, Supervisor, Supervising>,
         name: &str,
         max_restarts: Option<u32>,
     ) -> Ern {
@@ -1779,7 +1713,10 @@ mod tests {
     }
 
     /// The allowance the supervisor actually recorded for a child.
-    fn recorded_allowance(actor: &mut ManagedActor<Started, Supervisor>, child: &Ern) -> u32 {
+    fn recorded_allowance(
+        actor: &mut ManagedActor<Started, Supervisor, Supervising>,
+        child: &Ern,
+    ) -> u32 {
         actor
             .supervision
             .slot_of_mut(child)
@@ -1864,10 +1801,10 @@ mod tests {
 
     // ---- the double-restart firewall -------------------------------------
 
-    /// Registers a child the way the legacy `supervise()` path does: running,
+    /// Registers a child the way `start_child` does: running,
     /// with **no blueprint**, so its supervisor has no recipe for rebuilding it.
     fn adopt_legacy_child(
-        actor: &mut ManagedActor<Started, Supervisor>,
+        actor: &mut ManagedActor<Started, Supervisor, Supervising>,
         name: &str,
     ) -> (Ern, watch::Receiver<SupervisionStatus>) {
         let child = actor
@@ -1937,7 +1874,7 @@ mod tests {
     #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_with_no_blueprint_is_left_down_without_spending_an_allowance() {
         // The firewall that makes the whole engine safe to ship: a child adopted
-        // through the legacy `supervise()` path has no blueprint, so it is never
+        // through `start_child` has no blueprint, so it is never
         // restarted, and no program written against a released version can have
         // a child restarted twice.
         //
@@ -2036,9 +1973,9 @@ mod tests {
     /// the plan's `stop` list and not in its `restart` list, which is the only
     /// way that flag is ever `false`.
     fn group_of_one_managed_and_one_adopted(
-        actor: &mut ManagedActor<Started, Supervisor>,
+        actor: &mut ManagedActor<Started, Supervisor, Supervising>,
     ) -> (Ern, Ern) {
-        actor.supervision_strategy = super::super::SupervisionStrategy::OneForAll;
+        actor.role = Supervising::by(SupervisionStrategy::OneForAll);
 
         let managed = queue_child(actor, "worker", None);
         actor.launch_pending_starts();
@@ -2101,7 +2038,7 @@ mod tests {
         // a blueprint, so it is in both lists.
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = supervisor(&mut runtime);
-        actor.supervision_strategy = super::super::SupervisionStrategy::OneForAll;
+        actor.role = Supervising::by(SupervisionStrategy::OneForAll);
 
         let failed = queue_child(&mut actor, "worker", None);
         let sibling = queue_child(&mut actor, "sibling", None);

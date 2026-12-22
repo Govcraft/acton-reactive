@@ -194,11 +194,11 @@ fn supervising_parent(
     counters: &Counters,
     log: &EventLog,
     registered: runtime::mpsc::UnboundedSender<SupervisedChild>,
-) -> ManagedActor<Idle, Parent> {
+) -> ManagedActor<Idle, Parent, Supervising> {
     let config = ActorConfig::new_with_name("pool")
         .expect("'pool' is a valid root name")
         .with_supervision_strategy(strategy);
-    let mut parent = runtime.new_actor_with_config::<Parent>(config);
+    let mut parent = runtime.new_supervisor_with_config::<Parent>(config);
 
     let counters = counters.clone();
     let log = log.clone();
@@ -728,7 +728,7 @@ async fn a_group_restart_stops_a_child_it_cannot_bring_back_and_leaves_it_down(
             Reply::ready()
         });
     }
-    parent.supervise(adopted).await?;
+    parent.start_child(adopted).await?;
 
     let injected_at = log.len();
 

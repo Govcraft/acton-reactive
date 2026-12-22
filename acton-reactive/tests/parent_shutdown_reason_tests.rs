@@ -115,7 +115,7 @@ async fn a_child_stopped_by_its_parents_shutdown_reports_parent_shutdown() -> an
     let supervisor = runtime.new_actor::<Supervisor>().start().await;
 
     let worker = worker_reporting_to(&mut runtime, &observer, "cascade-worker")?;
-    let worker_handle = supervisor.supervise(worker).await?;
+    let worker_handle = supervisor.start_child(worker).await?;
 
     // Let the registration reach the supervisor's task.
     runtime::time::sleep(Duration::from_millis(50)).await;
@@ -147,7 +147,7 @@ async fn a_child_stopped_directly_still_reports_normal() -> anyhow::Result<()> {
     let supervisor = runtime.new_actor::<Supervisor>().start().await;
 
     let worker = worker_reporting_to(&mut runtime, &observer, "directly-stopped-worker")?;
-    let worker_handle = supervisor.supervise(worker).await?;
+    let worker_handle = supervisor.start_child(worker).await?;
 
     runtime::time::sleep(Duration::from_millis(50)).await;
 
@@ -180,10 +180,10 @@ async fn a_cascade_marks_every_generation_as_parent_shutdown() -> anyhow::Result
     let supervisor = runtime.new_actor::<Supervisor>().start().await;
 
     let middle = worker_reporting_to(&mut runtime, &observer, "middle-worker")?;
-    let middle_handle = supervisor.supervise(middle).await?;
+    let middle_handle = supervisor.start_child(middle).await?;
 
     let leaf = worker_reporting_to(&mut runtime, &observer, "leaf-worker")?;
-    let leaf_handle = middle_handle.supervise(leaf).await?;
+    let leaf_handle = middle_handle.start_child(leaf).await?;
 
     // Let both registrations reach their supervisors' tasks.
     runtime::time::sleep(Duration::from_millis(100)).await;
@@ -220,7 +220,7 @@ async fn a_permanent_child_is_not_restarted_after_a_parent_shutdown() -> anyhow:
     let supervisor = runtime.new_actor::<Supervisor>().start().await;
 
     let worker = worker_reporting_to(&mut runtime, &observer, "permanent-worker")?;
-    let worker_handle = supervisor.supervise(worker).await?;
+    let worker_handle = supervisor.start_child(worker).await?;
 
     runtime::time::sleep(Duration::from_millis(50)).await;
 

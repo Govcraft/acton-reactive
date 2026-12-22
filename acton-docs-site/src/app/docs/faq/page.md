@@ -80,12 +80,13 @@ That is delivery. For completion at a particular subscriber, `ask` that subscrib
 Register the child with a **blueprint**, which is what lets the framework restart it:
 
 ```rust
+let parent = runtime.new_supervisor::<ParentState>(SupervisionStrategy::OneForOne);
 let parent_handle = parent.start().await;
 
 let config = ActorConfig::for_supervised_child("worker", parent_handle.clone(), None)?;
 
 let mut child = parent_handle
-    .supervise_with::<ChildState>(&runtime, config, |actor| {
+    .supervise_with::<ChildState, _>(&runtime, config, |actor| {
         actor.mutate_on::<Task>(handle_task);
     })
     .await?;
@@ -98,7 +99,7 @@ child.wait_running().await?.send(Task).await;
 
 From inside a handler, use `supervise_deferred`, which queues the start instead of awaiting it.
 
-The older `supervise(child)` still works and still gives cascading shutdown, but the supervisor holds no blueprint, so **that child is never restarted**.
+Any actor can start a child with `start_child(child)`. The child stops with its parent, but there is no blueprint, so **it is never restarted**.
 
 ---
 

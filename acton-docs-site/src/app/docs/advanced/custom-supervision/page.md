@@ -31,7 +31,7 @@ For a child registered through `supervise_with` or `supervise_deferred`, the fra
 
 Your handler still runs, and it should: logging, metrics, alerting, and application-level bookkeeping all belong there. What it must not do any more is recreate the child.
 
-Children adopted through the older `supervise()` call have no blueprint and are never restarted by the framework. If you have hand-rolled restarts for those, they keep working unchanged, and there is no double-restart, until you migrate that child.
+Children started with `start_child` have no blueprint and are never restarted by the framework. If you have hand-rolled restarts for those, they keep working unchanged, and there is no double-restart, until you migrate that child.
 {% /callout %}
 
 ---
@@ -91,7 +91,7 @@ let blueprint = {
 };
 
 let worker = supervisor_handle
-    .supervise_with::<Worker>(&runtime, config, blueprint)
+    .supervise_with::<Worker, _>(&runtime, config, blueprint)
     .await?;
 ```
 
@@ -136,7 +136,7 @@ supervisor.mutate_on::<ChildTerminated>(|actor, ctx| {
 The payload is reached with `ctx.message()`, which returns `&ChildTerminated`. There is no public `ctx.message` field.
 
 {% callout type="warning" title="The child must know its parent" %}
-`ChildTerminated` is only sent if the child was built with a parent reference. `ActorConfig::for_supervised_child(name, parent_handle, broker)` establishes that; a child built with `ActorConfig::new` and then handed to `supervise()` will stop with its parent but never notify anyone.
+`ChildTerminated` is only sent if the child was built with a parent reference. `ActorConfig::for_supervised_child(name, parent_handle, broker)` establishes that; a child built with `ActorConfig::new` and then handed to `start_child` will stop with its parent but never notify anyone.
 {% /callout %}
 
 ---
@@ -153,6 +153,9 @@ pub enum TerminationReason {
 
     /// Actor inbox closed unexpectedly (all handles dropped)
     InboxClosed,
+
+    /// A supervisor stopped itself after giving up on a child
+    Escalated,
 
     /// Stopped because its supervisor is stopping
     ParentShutdown,
@@ -176,6 +179,9 @@ supervisor.mutate_on::<ChildTerminated>(|actor, ctx| {
         }
         TerminationReason::Panic(msg) => {
             tracing::error!("child panicked: {msg}");
+        }
+        TerminationReason::Escalated => {
+            tracing::error!("child gave up on a child of its own");
         }
     }
     Reply::ready()
@@ -323,7 +329,7 @@ let supervisor_config = ActorConfig::new(Ern::with_root("pool-supervisor")?, Non
     .with_supervision_strategy(SupervisionStrategy::OneForOne);
 
 let supervisor = runtime
-    .new_actor_with_config::<PoolSupervisor>(supervisor_config)
+    .new_supervisor_with_config::<PoolSupervisor>(supervisor_config)
     .start()
     .await;
 
@@ -338,7 +344,7 @@ for i in 0..4 {
 
     workers.push(
         supervisor
-            .supervise_with::<Worker>(&runtime, config, |actor| {
+            .supervise_with::<Worker, _>(&runtime, config, |actor| {
                 actor.mutate_on::<Task>(handle_task);
             })
             .await?,
@@ -349,7 +355,7 @@ for i in 0..4 {
 workers[0].wait_running().await?.send(Task).await;
 ```
 
-`OneForOne` is the default, and the right choice here: one worker dying says nothing about the others.
+`OneForOne` is the right choice here: one worker dying says nothing about the others.
 
 ### Pipeline with RestForOne
 
@@ -360,7 +366,7 @@ let pipeline_config = ActorConfig::new(Ern::with_root("pipeline")?, None)
     .with_supervision_strategy(SupervisionStrategy::RestForOne);
 
 let pipeline = runtime
-    .new_actor_with_config::<Pipeline>(pipeline_config)
+    .new_supervisor_with_config::<Pipeline>(pipeline_config)
     .start()
     .await;
 

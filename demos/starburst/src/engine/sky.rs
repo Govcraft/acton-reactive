@@ -38,8 +38,10 @@ async fn begin(
         watch: watch.clone(),
         habits: habits(watch),
     };
-    let config = regional(ActorConfig::new_with_name("sky")?);
-    let mut sky = app.new_actor_with_config::<Region>(config);
+    // The stars of the open sky have nothing to do with each other.
+    let config = regional(ActorConfig::new_with_name("sky")?)
+        .with_supervision_strategy(SupervisionStrategy::OneForOne);
+    let mut sky = app.new_supervisor_with_config::<Region>(config);
     sky.model.first = Some(First::default());
     sky.model.fabric = Some(Sender::new(Fabric::default()));
     sky.model.extent = dawn.extent;
@@ -66,7 +68,7 @@ async fn begin(
     let mut stars = 0;
     for (index, at) in dawn.stars.iter().enumerate() {
         if orders.is_closed() {
-            return Ok(sky);
+            return Ok(sky.into());
         }
         let star = u32::try_from(index)?;
         let matter = Matter::pristine(laws.appetite(dice.roll()));
@@ -94,7 +96,7 @@ async fn begin(
     sky.ask_with_timeout(FirstLight(stars), Duration::from_secs(60))
         .await?;
     watch.report(Sighting::Ready(stars));
-    Ok(sky)
+    Ok(sky.into())
 }
 
 /// Asks the sky and every cluster for their books and adds them up.

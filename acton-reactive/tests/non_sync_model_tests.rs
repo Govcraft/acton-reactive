@@ -142,7 +142,7 @@ async fn a_non_sync_supervisor_can_supervise_and_restart_a_non_sync_child() -> a
     let mut runtime = ActonApp::launch_async().await;
     let (registered, mut registrations) = runtime::mpsc::unbounded_channel();
 
-    let mut parent = runtime.new_actor::<NotSync>();
+    let mut parent = runtime.new_supervisor::<NotSync>(SupervisionStrategy::OneForOne);
     parent.mutate_on::<HireWorker>(move |actor, _ctx| {
         let config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
             .expect("a name plus a live parent is a valid child configuration")

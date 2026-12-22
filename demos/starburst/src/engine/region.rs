@@ -843,7 +843,7 @@ impl Making {
     fn blueprint(
         self,
         founding: Founding,
-    ) -> impl Fn(&mut ManagedActor<Idle, Region>) + Send + Sync + 'static {
+    ) -> impl Fn(&mut ManagedActor<Idle, Region, Supervising>) + Send + Sync + 'static {
         move |region| {
             let cluster = founding.cluster;
             let model = &mut region.model;
@@ -887,7 +887,7 @@ impl Making {
     }
 
     /// Everything a region can do.
-    pub fn equip(&self, region: &mut ManagedActor<Idle, Region>) {
+    pub fn equip(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         self.track(region);
         self.chime(region);
         self.part(region);
@@ -901,7 +901,7 @@ impl Making {
     }
 
     /// Rings for the stars whose feelers have ended.
-    fn chime(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn chime(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Chime>(move |actor, ctx| {
             count.count();
@@ -934,7 +934,7 @@ impl Making {
     }
 
     /// Takes the mark a star leaves, and the gas it gave off on its way.
-    fn track(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn track(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Where>(move |actor, ctx| {
             count.count();
@@ -984,7 +984,12 @@ impl Making {
     }
 
     /// Founds a cluster wherever enough free stars are close to each other.
-    fn gather(&self, actor: &mut ManagedActor<Started, Region>, fabric: &Fabric, now: Instant) {
+    fn gather(
+        &self,
+        actor: &mut ManagedActor<Started, Region, Supervising>,
+        fabric: &Fabric,
+        now: Instant,
+    ) {
         // A singularity gathers stars from further away the heavier it
         // is, and next to another cluster too as long as that would not
         // swallow the new one at once.
@@ -1015,7 +1020,7 @@ impl Making {
     /// every other cluster.
     fn found(
         &self,
-        actor: &mut ManagedActor<Started, Region>,
+        actor: &mut ManagedActor<Started, Region, Supervising>,
         mut crowd: Vec<Mark>,
         reach: f64,
         room: f64,
@@ -1086,7 +1091,7 @@ impl Making {
 
     /// Hears of stars that leave: for another region, for good, or to be
     /// started again.
-    fn part(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn part(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Left>(move |actor, ctx| {
             count.count();
@@ -1140,7 +1145,7 @@ impl Making {
 
     /// Passes a supernova on to the stars that are near, and keeps the
     /// rest of what it threw off as gas.
-    fn scatter(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn scatter(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Burst>(move |actor, ctx| {
             count.count();
@@ -1215,7 +1220,7 @@ impl Making {
     /// Keeps the gas: takes back what falls back, hands it to stars that
     /// form, and lets some of a cluster's fall on the stars that are
     /// there.
-    fn keep(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn keep(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Fallback>(move |actor, ctx| {
             count.count();
@@ -1271,7 +1276,7 @@ impl Making {
 
     /// Takes stars in: one that joins, one that started, and one formed
     /// of its own gas under a number it was given.
-    fn adopt(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn adopt(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let making = self.clone();
         region.mutate_on::<Enrol>(move |actor, ctx| {
             making.watch.count();
@@ -1354,7 +1359,7 @@ impl Making {
     /// so does what forms of it.
     fn form(
         &self,
-        actor: &mut ManagedActor<Started, Region>,
+        actor: &mut ManagedActor<Started, Region, Supervising>,
         grant: Grant,
     ) -> Option<(ActorHandle, Gone)> {
         let Grant { star, life } = grant;
@@ -1395,7 +1400,7 @@ impl Making {
     /// matter stays as gas and the number goes back.
     fn enrol(
         &self,
-        actor: &mut ManagedActor<Started, Region>,
+        actor: &mut ManagedActor<Started, Region, Supervising>,
         enrol: Enrol,
     ) -> Option<(ActorHandle, Gone)> {
         let me = actor.handle().clone();
@@ -1444,7 +1449,7 @@ impl Making {
     /// Hears from the clusters in it: one has started and can take in the
     /// stars that wait for it, one says what it adds up to, one has gas
     /// for a new star, and one has dissolved.
-    fn surround(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn surround(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Opened>(move |actor, ctx| {
             count.count();
@@ -1536,7 +1541,7 @@ impl Making {
 
     /// Hears of the singularities of its clusters as soon as they turn, and
     /// of the stars of other patches that become part of one here.
-    fn swallow(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn swallow(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Looms>(move |actor, ctx| {
             count.count();
@@ -1575,7 +1580,7 @@ impl Making {
 
     /// Looks now and then at the marks of its stars: who meets whom, what
     /// they add up to, and what its gas has gathered into.
-    fn survey(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn survey(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let making = self.clone();
         region.mutate_on::<Survey>(move |actor, _| {
             making.watch.count();
@@ -1596,7 +1601,11 @@ impl Making {
     /// region around it. A cluster that has too few left, or whose middle
     /// is inside a heavier one, lets go of its stars, and stops when the
     /// last of them has left.
-    fn add_up(&self, actor: &mut ManagedActor<Started, Region>, around: ActorHandle) -> Work {
+    fn add_up(
+        &self,
+        actor: &mut ManagedActor<Started, Region, Supervising>,
+        around: ActorHandle,
+    ) -> Work {
         let me = actor.handle().clone();
         let model = &mut actor.model;
         let now = Instant::now();
@@ -1695,7 +1704,7 @@ impl Making {
     /// stars that became part of others. The more gas there is, the more
     /// of them at once. Then sees which stars meet, which are inside a cluster
     /// and which are close enough to found one.
-    fn condense(&self, actor: &mut ManagedActor<Started, Region>) -> Work {
+    fn condense(&self, actor: &mut ManagedActor<Started, Region, Supervising>) -> Work {
         let me = actor.handle().clone();
         let model = &mut actor.model;
         let mass = model.gas.mass();
@@ -1727,7 +1736,7 @@ impl Making {
     /// Adds up the marks of the sky, and finds out what comes of them.
     fn sort(
         &self,
-        actor: &mut ManagedActor<Started, Region>,
+        actor: &mut ManagedActor<Started, Region, Supervising>,
     ) -> (Errands, Vec<(ActorHandle, News)>) {
         let model = &mut actor.model;
         if model.first.is_some() {
@@ -1783,7 +1792,7 @@ impl Making {
 
     /// Answers the onlooker: passes heat on, says where a star is, takes
     /// new laws and opens its books.
-    fn serve(&self, region: &mut ManagedActor<Idle, Region>) {
+    fn serve(&self, region: &mut ManagedActor<Idle, Region, Supervising>) {
         let count = self.watch.clone();
         region.mutate_on::<Pour>(move |actor, ctx| {
             count.count();

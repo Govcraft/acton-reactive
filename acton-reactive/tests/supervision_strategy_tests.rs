@@ -18,15 +18,6 @@
 
 use acton_reactive::prelude::*;
 
-/// Tests that the default supervision strategy is `OneForOne`.
-#[acton_test::prelude::acton_test(flavor = "current_thread")]
-async fn test_default_supervision_strategy() {
-    assert_eq!(
-        SupervisionStrategy::default(),
-        SupervisionStrategy::OneForOne
-    );
-}
-
 /// Tests supervision strategy decision logic for `OneForOne`.
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn test_one_for_one_restarts_single_child() {
@@ -153,20 +144,4 @@ async fn test_requires_group_restart() {
         SupervisionStrategy::RestForOne.requires_group_restart(),
         "RestForOne should require group restart"
     );
-}
-
-/// Tests that `ActorConfig` still accepts a supervision strategy.
-///
-/// `with_supervision_strategy` is deprecated (it records intent only and has no
-/// runtime effect; see <https://github.com/govcraft/acton-reactive/issues/7>),
-/// but it must keep compiling and running for existing callers.
-#[acton_test::prelude::acton_test(flavor = "current_thread")]
-#[allow(deprecated)] // Intentionally exercises the deprecated builder method
-async fn test_actor_config_with_supervision_strategy() -> anyhow::Result<()> {
-    // Test that the builder method works (we can't check the value since it's pub(crate),
-    // but we verify the builder pattern compiles and runs without error)
-    let _config = ActorConfig::new(Ern::with_root("supervisor")?, None)
-        .with_supervision_strategy(SupervisionStrategy::OneForAll);
-
-    Ok(())
 }

@@ -133,7 +133,7 @@ impl fmt::Display for SupervisionError {
             ),
             Self::UnknownChild { child } => write!(
                 f,
-                "no supervised child '{child}'; it may have been removed, or it was started with supervise() instead of supervise_with()"
+                "no supervised child '{child}'; it may have been removed, or it was started with start_child() instead of supervise_with()"
             ),
             Self::ConfigRejected { child, reason } => {
                 write!(f, "cannot create supervised child '{child}': {reason}")

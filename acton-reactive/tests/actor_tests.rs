@@ -275,7 +275,7 @@ async fn test_child_actor() -> anyhow::Result<()> {
     // Tell the parent actor to supervise the child actor.
     // This transfers ownership of the child builder, starts the child actor,
     // and registers the child's handle within the parent's `children` map.
-    parent_handle.supervise(child_actor_builder).await?;
+    parent_handle.start_child(child_actor_builder).await?;
 
     // Verify the parent now knows about the child.
     assert_eq!(
@@ -343,7 +343,7 @@ async fn test_find_child_actor() -> anyhow::Result<()> {
     let child_id = child_actor_builder.id().clone();
 
     // Supervise the child actor.
-    parent_handle.supervise(child_actor_builder).await?;
+    parent_handle.start_child(child_actor_builder).await?;
 
     // Verify parent knows about the child.
     assert_eq!(
@@ -553,7 +553,7 @@ async fn test_child_count_in_reactor() -> anyhow::Result<()> {
     // as the parent actor hasn't been started yet. Supervision can happen during the Idle state.
     parent_actor_builder
         .handle()
-        .supervise(child_actor_builder)
+        .start_child(child_actor_builder)
         .await?;
     // Verify the builder's handle reflects the supervised child immediately.
     assert_eq!(

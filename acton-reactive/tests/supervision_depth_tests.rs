@@ -7,6 +7,7 @@ use acton_reactive::prelude::*;
 use acton_test::prelude::*;
 
 const DEEPEST: usize = 14;
+const STRATEGY: SupervisionStrategy = SupervisionStrategy::OneForOne;
 
 #[acton_actor]
 struct Link;
@@ -21,7 +22,7 @@ impl Request for Ping {
     type Response = Pong;
 }
 
-fn answer(actor: &mut ManagedActor<Idle, Link>) {
+fn answer(actor: &mut ManagedActor<Idle, Link, Supervising>) {
     actor.act_on::<Ping>(|_, ctx| {
         let reply = ctx.reply_envelope();
         Reply::pending(async move { reply.send(Pong).await })
@@ -45,12 +46,13 @@ async fn children_nest_as_deep_as_the_configuration_allows() -> anyhow::Result<(
     }
 
     let mut app = ActonApp::launch_async().await;
-    let mut root = app.new_actor::<Link>();
+    let mut root = app.new_supervisor::<Link>(STRATEGY);
     answer(&mut root);
     let mut last = root.start().await;
     for level in 0..DEEPEST {
         let config =
-            ActorConfig::for_supervised_child(format!("level-{level}"), last.clone(), None)?;
+            ActorConfig::for_supervised_child(format!("level-{level}"), last.clone(), None)?
+                .with_supervision_strategy(STRATEGY);
         let child = last.supervise_with(&app, config, answer).await?;
         last = child.current().expect("it has just started");
     }

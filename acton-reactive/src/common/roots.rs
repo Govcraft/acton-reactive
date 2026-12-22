@@ -2,7 +2,7 @@
 //! Handles can stop it early, but never prolong its ownership.
 
 use super::{broker::SubscriptionTable, ActorHandle, ActorRuntime};
-use crate::actor::{Idle, ManagedActor};
+use crate::actor::{ActorRole, Idle, ManagedActor};
 use dashmap::DashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -36,10 +36,10 @@ impl Drop for RootRegistration {
 }
 
 impl ActorRuntime {
-    pub(super) fn register_root<S: Default + Send + std::fmt::Debug + 'static>(
+    pub(super) fn register_root<S: Default + Send + std::fmt::Debug + 'static, R: ActorRole>(
         &self,
-        mut actor: ManagedActor<Idle, S>,
-    ) -> ManagedActor<Idle, S> {
+        mut actor: ManagedActor<Idle, S, R>,
+    ) -> ManagedActor<Idle, S, R> {
         let slot = Arc::new(Slot {
             registry: Arc::downgrade(&self.0.roots),
             // Supervisors own child name retention across restarts.

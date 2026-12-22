@@ -380,7 +380,7 @@ pub struct NewSlot {
 
     /// How to recreate the child, or `None` when the supervisor cannot.
     ///
-    /// `None` is the legacy `supervise()` path: the supervisor is told when the
+    /// `None` is `start_child`: the supervisor is told when the
     /// child terminates but has no recipe for building another one.
     pub spawner: Option<Arc<dyn ChildSpawner>>,
 
@@ -751,6 +751,10 @@ pub struct SupervisionRegistry {
 
     /// Set before children are terminated, to suppress every restart decision.
     shutting_down: bool,
+
+    /// Set when this supervisor stops itself because of a child it could not
+    /// keep running.
+    gave_up: bool,
 }
 
 impl SupervisionRegistry {
@@ -1088,7 +1092,7 @@ impl SupervisionRegistry {
 
     /// Points an existing registration at a new handle for the same child.
     ///
-    /// The legacy `supervise()` path can be called more than once for the same
+    /// `start_child` can be called more than once for the same
     /// child; this refreshes the recorded handle instead of rejecting it.
     ///
     /// # Errors
@@ -1227,7 +1231,7 @@ impl SupervisionRegistry {
     ///
     /// "Engine-managed" in one predicate: holding a blueprint is exactly what
     /// distinguishes a child registered through `supervise_with` or
-    /// `supervise_deferred` from one adopted through the legacy `supervise()`
+    /// `supervise_deferred` from one adopted through `start_child`
     /// path, and it is the same test the restart decision itself turns on.
     ///
     /// Retired children are not among them: a released child may still be running,
@@ -1258,6 +1262,17 @@ impl SupervisionRegistry {
     /// shutdown causes are not mistaken for failures worth restarting.
     pub const fn begin_shutdown(&mut self) {
         self.shutting_down = true;
+    }
+
+    /// Records that this supervisor is about to stop itself over a child it
+    /// could not keep running.
+    pub const fn give_up(&mut self) {
+        self.gave_up = true;
+    }
+
+    /// Whether this supervisor is stopping itself over a child.
+    pub const fn has_given_up(&self) -> bool {
+        self.gave_up
     }
 
     /// Whether this supervisor has begun shutting down.
