@@ -80,6 +80,36 @@ fn a_competing_send_can_take_a_slot_before_the_selected_writer_resumes() {
 }
 
 #[test]
+fn an_earlier_writer_keeps_its_place_when_a_second_one_arrives() {
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(1).unwrap();
+    let first = Arc::new(Probe::default());
+    let next = Arc::new(Probe::default());
+    let first_wake = Waker::from(first.clone());
+    let next_wake = Waker::from(next.clone());
+    let mut early = Context::from_waker(&first_wake);
+    let mut late = Context::from_waker(&next_wake);
+    let mut a = pin!(tx.send(2));
+    let mut b = pin!(tx.send(3));
+    assert!(a.as_mut().poll(&mut early).is_pending());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(first.count(), 1);
+
+    // A third producer fills the slot before the chosen writer resumes.
+    tx.try_send(4).unwrap();
+    assert!(b.as_mut().poll(&mut late).is_pending());
+    assert!(a.as_mut().poll(&mut early).is_pending());
+    assert_eq!(rx.try_recv(), Ok(4));
+    assert_eq!(first.count(), 2);
+    assert_eq!(next.count(), 0);
+    assert_eq!(a.as_mut().poll(&mut early), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(2));
+    assert_eq!(next.count(), 1);
+    assert_eq!(b.as_mut().poll(&mut late), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(3));
+}
+
+#[test]
 fn dropping_a_read_releases_the_replacement_waker_without_accepting_mail() {
     let (tx, mut rx) = mpsc::channel(1);
     let first = Arc::new(Probe::default());

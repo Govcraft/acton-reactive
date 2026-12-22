@@ -8,22 +8,23 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use event_listener::Event;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+mod admission;
 /// Delivery errors preserve ownership of an unsent message.
 pub mod error;
 
+use admission::Admission;
 use error::{SendError, TryRecvError, TrySendError};
 
 struct State<T> {
     messages: VecDeque<T>,
     reader: Option<Waker>,
-    writers: BTreeMap<u64, Waker>,
+    admission: Admission,
     next_writer: u64,
-    closed: bool,
 }
 
 struct Mailbox<T> {
@@ -49,7 +50,7 @@ impl<T> Mailbox<T> {
     #[inline]
     fn push(&self, value: T) -> Result<(), TrySendError<T>> {
         let mut queue = self.lock();
-        if queue.closed {
+        if queue.admission.is_closed() {
             return Err(TrySendError::Closed(value));
         }
         if queue.messages.len() == self.capacity {
@@ -74,16 +75,16 @@ impl<T> Mailbox<T> {
     #[inline]
     fn pop(mut queue: MutexGuard<'_, State<T>>) -> Result<T, TryRecvError> {
         if let Some(message) = queue.messages.pop_front() {
-            if queue.writers.is_empty() {
+            if matches!(queue.admission, Admission::Open(None) | Admission::Closed) {
                 return Ok(message);
             }
-            let writer = queue.writers.pop_first();
+            let writer = queue.admission.pop();
             drop(queue);
-            if let Some((_, wake)) = writer {
+            if let Some(wake) = writer {
                 wake.wake();
             }
             Ok(message)
-        } else if queue.closed {
+        } else if queue.admission.is_closed() {
             Err(TryRecvError::Closed)
         } else {
             Err(TryRecvError::Empty)
@@ -92,19 +93,16 @@ impl<T> Mailbox<T> {
 
     fn close(&self) -> bool {
         let mut queue = self.lock();
-        if queue.closed {
+        if queue.admission.is_closed() {
             return false;
         }
-        queue.closed = true;
         let reader = queue.reader.take();
-        let writers = core::mem::take(&mut queue.writers);
+        let writers = core::mem::replace(&mut queue.admission, Admission::Closed);
         drop(queue);
         if self.closed.total_listeners() > 0 {
             self.closed.notify(usize::MAX);
         }
-        for wake in writers.into_values() {
-            wake.wake();
-        }
+        writers.wake_all();
         if let Some(wake) = reader {
             wake.wake();
         }
@@ -126,11 +124,11 @@ impl<T> Future for Space<'_, T> {
         let mailbox = self.mailbox;
         let wake = cx.waker().clone();
         let mut queue = mailbox.lock();
-        if queue.closed || queue.messages.len() < mailbox.capacity {
+        if queue.admission.is_closed() || queue.messages.len() < mailbox.capacity {
             let old = self
                 .ticket
                 .take()
-                .and_then(|key| queue.writers.remove(&key));
+                .and_then(|key| queue.admission.remove(key));
             drop(queue);
             drop(old);
             return Poll::Ready(());
@@ -140,7 +138,7 @@ impl<T> Future for Space<'_, T> {
             queue.next_writer = key.checked_add(1).expect("mailbox ticket overflow");
             key
         });
-        let old = queue.writers.insert(key, wake);
+        let old = queue.admission.register(key, wake);
         drop(queue);
         drop(old);
         Poll::Pending
@@ -153,17 +151,17 @@ impl<T> Drop for Space<'_, T> {
             return;
         };
         let mut queue = self.mailbox.lock();
-        let old = queue.writers.remove(&key);
+        let old = queue.admission.remove(key);
         // If the reader already selected this writer, cancellation must
         // transfer the unused notification to another blocked producer.
         let next = if old.is_none() && queue.messages.len() < self.mailbox.capacity {
-            queue.writers.pop_first()
+            queue.admission.pop()
         } else {
             None
         };
         drop(queue);
         drop(old);
-        if let Some((_, wake)) = next {
+        if let Some(wake) = next {
             wake.wake();
         }
     }
@@ -199,9 +197,8 @@ fn pair<T>(capacity: usize) -> (Producer<T>, Receiver<T>) {
         queue: Mutex::new(State {
             messages: VecDeque::new(),
             reader: None,
-            writers: BTreeMap::new(),
+            admission: Admission::Open(None),
             next_writer: 0,
-            closed: false,
         }),
         closed: Event::new(),
     });
@@ -266,7 +263,7 @@ impl<T> Sender<T> {
 
     /// Whether admission has stopped.
     pub fn is_closed(&self) -> bool {
-        self.0.mailbox.lock().closed
+        self.0.mailbox.lock().admission.is_closed()
     }
 
     /// Completes once new sends are impossible.
@@ -321,7 +318,7 @@ impl<T> Receiver<T> {
 
     /// Whether further messages are rejected.
     pub fn is_closed(&self) -> bool {
-        self.0.lock().closed
+        self.0.lock().admission.is_closed()
     }
 
     /// The number of queued messages.
@@ -358,7 +355,7 @@ impl<T> Future for Receive<'_, T> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mailbox = self.mailbox;
         let queue = mailbox.lock();
-        if !queue.messages.is_empty() || queue.closed {
+        if !queue.messages.is_empty() || queue.admission.is_closed() {
             self.registered = false;
             return Poll::Ready(Mailbox::pop(queue).ok());
         }
@@ -375,7 +372,7 @@ impl<T> Future for Receive<'_, T> {
         drop(queue);
         let wake = cx.waker().clone();
         let mut queue = mailbox.lock();
-        if queue.messages.is_empty() && !queue.closed {
+        if queue.messages.is_empty() && !queue.admission.is_closed() {
             self.registered = true;
             let previous = queue.reader.replace(wake);
             drop(queue);
@@ -421,7 +418,7 @@ impl<T> UnboundedSender<T> {
 
     /// Whether admission has stopped.
     pub fn is_closed(&self) -> bool {
-        self.0.mailbox.lock().closed
+        self.0.mailbox.lock().admission.is_closed()
     }
 }
 
