@@ -326,7 +326,7 @@ ${TINT}void main() {
   gl_FragColor = vec4(colour, 0.65 * max(colour.r, max(colour.g, colour.b)));
 }`;
 
-// Lays what was drawn aside over the whole sky.
+// Lays what was painted aside over the whole sky.
 const SHEET_VERTEX = `
 attribute vec2 corner;
 varying vec2 at;
@@ -338,13 +338,23 @@ void main() {
 const SHEET_FRAGMENT = `
 precision mediump float;
 uniform sampler2D sheet;
-uniform float thick;
+varying vec2 at;
+void main() {
+  gl_FragColor = texture2D(sheet, at);
+}`;
+
+// Shows the gas on its way from one painting of it to the next.
+const VIEW_FRAGMENT = `
+precision mediump float;
+uniform sampler2D sheet;
+uniform sampler2D later;
+uniform float share;
 varying vec2 at;
 void main() {
   // Where it is thickest the stars in front of it still have to show.
-  vec3 gas = texture2D(sheet, at).rgb;
+  vec3 gas = mix(texture2D(sheet, at).rgb, texture2D(later, at).rgb, share);
   float light = max(gas.r, max(gas.g, gas.b));
-  gas /= 1.0 + thick * light * light;
+  gas /= 1.0 + 0.3 * light * light;
   gl_FragColor = vec4(gas, max(gas.r, max(gas.g, gas.b)));
 }`;
 
@@ -363,9 +373,16 @@ const SHEET_LEAST = 64;
 const LATE_MS = 18.2;
 const EARLY_MS = 17.2;
 
+// Gas changes slowly, so it is painted over several frames, at least and at
+// most this many, and the page shows how one painting turns into the next.
+const ROUNDS = [4, 14];
+// How many pixels of gas are painted in one frame, at least and at most. How
+// many it is depends on how quick the graphics card turns out to be.
+const STROKES = [3e5, 6e6];
+
 /** Which sheet suits a cloud with this radius on the finest, and how much of
  * it is to be drawn on the next one already, so that it changes unseen. The
- * coarsest is only for when there is too much gas to draw it all in time:
+ * coarsest is only for when there is too much gas to paint it all in time:
  * `haste` says by how many sheets every cloud moves on. */
 function sheetFor(radius, haste) {
   const level = Math.min(SHEETS - 1, Math.max(0, Math.min(SHEETS - 2, Math.log2(radius / SHEET_LEAST)) + haste));
@@ -429,6 +446,16 @@ const percent = (share) => `${Math.round(share * 100)}%`;
 
 /** A number as people say it: two figures that count, and no more. */
 const about = (number) => Number(number.toPrecision(2)).toLocaleString("en", { maximumSignificantDigits: 2 });
+
+/** How hard a star blew up. The heavier it was, the brighter and larger its
+ * end, and a supernova outshines everything around it. */
+const violence = ({ mass, supernova }) => (supernova ? Math.min(3.6, Math.max(2.8, Math.sqrt(mass))) : Math.min(1.8, Math.sqrt(mass)));
+
+/** Where its gas has drifted to in this many milliseconds. */
+function drift(blast, since, across, down) {
+  const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
+  return [blast.x + blast.vx * across * gone, blast.y + blast.vy * down * gone];
+}
 
 /**
  * How bright a star is drawn that gives off this much light, which is told
@@ -526,6 +553,7 @@ async function open() {
   let glowProgram;
   let gasProgram;
   let sheetProgram;
+  let viewProgram;
   let holeProgram;
   let lensProgram;
   try {
@@ -533,6 +561,7 @@ async function open() {
     glowProgram = painter(gl, GLOW_VERTEX, GLOW_FRAGMENT);
     gasProgram = painter(gl, GAS_VERTEX, GAS_FRAGMENT);
     sheetProgram = painter(gl, SHEET_VERTEX, SHEET_FRAGMENT);
+    viewProgram = painter(gl, SHEET_VERTEX, VIEW_FRAGMENT);
     holeProgram = painter(gl, HOLE_VERTEX, HOLE_FRAGMENT);
     lensProgram = painter(gl, LENS_VERTEX, LENS_FRAGMENT);
   } catch (error) {
@@ -565,13 +594,16 @@ async function open() {
   };
   // Gas is soft and covers a lot of sky, so it is drawn at half the size
   // or less, on sheets of its own.
-  const sheets = Array.from({ length: SHEETS }, () => ({ paint: gl.createTexture(), easel: gl.createFramebuffer(), clouds: new Float32Array(NOVAE * 6 * CLOUD_WIDTH), count: 0, wide: 1, high: 1 }));
+  const sheets = Array.from({ length: SHEETS }, () => ({ paint: gl.createTexture(), easel: gl.createFramebuffer(), clouds: new Float32Array(NOVAE * 6 * CLOUD_WIDTH), count: 0, costs: new Float32Array(NOVAE), wide: 1, high: 1 }));
+  // Finished paintings of the gas: the one before, the last one, and the
+  // one that is being painted now, on the finest sheet.
+  const album = [0, 1].map(() => ({ paint: gl.createTexture(), easel: gl.createFramebuffer() }));
   const pits = new Float32Array(PITS * 6 * PIT_WIDTH);
   const square = new Float32Array(CORNERS);
   const [cloudBuffer, pitBuffer, squareBuffer] = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
   // What lies behind a singularity, copied from the screen as large as that.
   const behind = { paint: gl.createTexture(), wide: 0, high: 0 };
-  for (const { paint } of [...sheets, behind]) {
+  for (const { paint } of [...sheets, ...album, behind]) {
     gl.bindTexture(gl.TEXTURE_2D, paint);
     for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
       gl.texParameteri(gl.TEXTURE_2D, name, value);
@@ -592,11 +624,11 @@ async function open() {
     }
   };
   /** Draws this many squares of a list. */
-  const drawSquares = (program, buffer, list, parts, stride, count) => {
+  const drawSquares = (program, buffer, list, parts, stride, count, first = 0) => {
     if (count === 0) return;
     gl.useProgram(program);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, list.subarray(0, count * 6 * stride), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, list.subarray(first * 6 * stride, (first + count) * 6 * stride), gl.DYNAMIC_DRAW);
     let from = 0;
     for (const [name, size] of parts) {
       const at = gl.getAttribLocation(program, name);
@@ -608,27 +640,74 @@ async function open() {
     gl.drawArrays(gl.TRIANGLES, 0, count * 6);
   };
   /** Lays a sheet over all that is being drawn on. */
-  const laySheet = (paint, thick) => {
+  const laySheet = (paint) => {
     gl.useProgram(sheetProgram);
     gl.bindTexture(gl.TEXTURE_2D, paint);
-    gl.uniform1f(gl.getUniformLocation(sheetProgram, "thick"), thick);
     bind(sheetProgram, "corner", 2, squareBuffer, square);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   };
-  /** Draws all the gas, the largest clouds first, each sheet on the next. */
-  const drawGas = () => {
-    sheets.forEach(({ easel, clouds, count, wide, high }, index) => {
+  // The painting being made: which sheet and which cloud come next, how many
+  // pixels it takes and how many of them are done, and in which of how many
+  // frames it is.
+  let painting;
+  // How many pixels of gas there is time for in one frame.
+  let strokes = 2e6;
+  /** Goes on with the painting of the gas until this many pixels of it are
+   * done. The largest clouds come first, each sheet lies on the next. */
+  const paintGas = (until) => {
+    while (painting.sheet < SHEETS && (painting.done < until || painting.round === painting.rounds)) {
+      const { easel, clouds, count, costs, wide, high } = sheets[painting.sheet];
       gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
       gl.viewport(0, 0, wide, high);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      if (index > 0) laySheet(sheets[index - 1].paint, 0);
+      if (painting.cloud === 0) {
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (painting.sheet > 0) laySheet(sheets[painting.sheet - 1].paint);
+      }
+      const first = painting.cloud;
+      while (painting.cloud < count && (painting.done < until || painting.round === painting.rounds)) {
+        painting.done += costs[painting.cloud];
+        painting.cloud += 1;
+      }
       gl.bindTexture(gl.TEXTURE_2D, noise);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      drawSquares(gasProgram, cloudBuffer, clouds, CLOUD, CLOUD_WIDTH, count);
+      drawSquares(gasProgram, cloudBuffer, clouds, CLOUD, CLOUD_WIDTH, painting.cloud - first, first);
       gl.blendFunc(gl.ONE, gl.ONE);
-    });
+      if (painting.cloud < count) break;
+      painting.sheet += 1;
+      painting.cloud = 0;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
+  };
+  /** Shows the gas, and paints on. `gather` lists the clouds as they will
+   * look in so many milliseconds, and says how many pixels they are. */
+  const drawGas = (gather, pace) => {
+    if (!painting) {
+      const rounds = Math.min(ROUNDS[1], Math.max(ROUNDS[0], Math.ceil(gather.last / strokes)));
+      gather.last = gather(2 * rounds * pace);
+      painting = { sheet: 0, cloud: 0, done: 0, whole: gather.last, round: 0, rounds };
+    }
+    painting.round += 1;
+    const share = painting.round / painting.rounds;
+    paintGas(painting.whole * share);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(viewProgram);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, album[1].paint);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, album[0].paint);
+    gl.uniform1i(gl.getUniformLocation(viewProgram, "later"), 1);
+    gl.uniform1f(gl.getUniformLocation(viewProgram, "share"), share);
+    bind(viewProgram, "corner", 2, squareBuffer, square);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    if (painting.round < painting.rounds) return;
+    // It is done. The oldest is painted over next.
+    const finest = sheets[SHEETS - 1];
+    const { paint, easel } = finest;
+    [finest.paint, finest.easel] = [album[0].paint, album[0].easel];
+    album[0] = album[1];
+    album[1] = { paint, easel };
+    painting = undefined;
   };
   /** Bends what has been drawn around each of these singularities. One after
    * another, so that where two are close each bends what the other did. */
@@ -697,6 +776,7 @@ async function open() {
       shape = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
     }
     s = blank();
+    wipe();
     looks.fill(-1);
     hover(-1);
     shown = Math.min(WIDEST_VIEW, Math.sqrt(windowful() / stars));
@@ -766,12 +846,21 @@ async function open() {
       // The coarsest comes first.
       const part = 2 ** (SHEETS - index);
       [sheet.wide, sheet.high] = [Math.ceil(canvas.width / part), Math.ceil(canvas.height / part)];
+    });
+    wipe();
+  }
+
+  /** Starts over with clean sheets. */
+  function wipe() {
+    const { wide, high } = sheets[SHEETS - 1];
+    for (const sheet of [...sheets, ...album.map((page) => ({ ...page, wide, high }))]) {
       gl.bindTexture(gl.TEXTURE_2D, sheet.paint);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sheet.wide, sheet.high, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.easel);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet.paint, 0);
-    });
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    painting = undefined;
   }
 
   /** Two halves of a word, each a share of the most either way. */
@@ -1079,14 +1168,70 @@ async function open() {
   // How long a frame takes lately, and how much coarser gas is drawn for it.
   let pace = 1000 / 60;
   let haste = 0;
+  /** Lists all the clouds there are to paint as they will look so many
+   * milliseconds from now. Says how many pixels that is. */
+  function gather(ahead) {
+    const now = before + ahead;
+    const [across, down] = [width / wide, zoom()];
+    const unit = grain * down;
+    let pixels = 1;
+    for (const sheet of sheets) sheet.count = 0;
+    // The more gas there is in the sky, the less each cloud of it shines.
+    const glowing = s.blasts.filter((blast) => now - blast.at < GAS_MS).length;
+    const shine = Math.min(1, Math.sqrt(140 / Math.max(1, glowing)));
+    s.blasts.forEach((blast, index) => {
+      if (now - blast.at >= GAS_MS) return;
+      const since = Math.max(0, now - blast.at);
+      const force = violence(blast);
+      const [x, y] = drift(blast, since, across, down);
+      const age = since / GAS_MS;
+      if (age >= 0.94) return;
+      // When there are more than can be drawn, the oldest quarter fades
+      // before a new one takes its place.
+      const newer = (((s.blown - 1 - index) % NOVAE) + NOVAE) % NOVAE;
+      const room = Math.min(1, (4 * (NOVAE - 1 - newer)) / NOVAE);
+      // It bursts out, and from then on grows ever faster: an ease-in.
+      const burst = (2.5 + 3.5 * force) * (1 - Math.exp(-since / 350));
+      const spread = (14 + 52 * force) * (0.6 + 0.9 * blast.vigour ** 2);
+      // What a light star sheds drifts off evenly. Most of it stays small,
+      // but a strong wind from the core blows some shells up enormously.
+      const shell = 4 * force * (1 - Math.exp(-since / 1500)) + 13 * force * (1 + 8 * blast.vigour ** 4) * age ** 1.2;
+      const radius = unit * (blast.shed ? shell : burst + spread * age ** 2);
+      const rim = radius * 1.2;
+      if (x < -rim || x > width + rim || y < -rim || y > height + rim) return;
+      // The gas of a heavy star is hotter and takes longer to cool.
+      const hot = blast.shed ? blast.form : Math.min(1, Math.max(0, (force - 0.9) / 1.3));
+      const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
+      const light = room * shine * (0.7 + 0.35 * force);
+      const [on, over] = sheetFor((radius * ratio) / 2, haste);
+      for (const [level, part] of [[on, 1 - over], [on + 1, over]]) {
+        if (part === 0) continue;
+        const sheet = sheets[SHEETS - 1 - level];
+        lay(sheet.clouds, sheet.count, CLOUD_WIDTH, [x, y, radius, age, (index * 0.618) % 1, light * part, blast.hydrogen, blast.helium, sort, hot]);
+        // Only what is in the window takes time.
+        const side = (at, far) => Math.min(far, at + rim) - Math.max(0, at - rim);
+        const cost = 300 + (side(x, width) * side(y, height) * ratio * ratio) / 4 ** (level + 1);
+        sheet.costs[sheet.count] = cost;
+        pixels += cost;
+        sheet.count += 1;
+      }
+    });
+    return pixels;
+  }
+  gather.last = 1;
   function frame(now) {
     // This comes first, so that an error in one frame does not stop the sky.
     requestAnimationFrame(frame);
     const passed = Math.min(0.1, (now - before) / 1000);
     before = now;
     pace += (passed * 1000 - pace) * 0.1;
-    if (pace > LATE_MS && sheets.some((sheet) => sheet.count > 0)) haste = Math.min(2.5, haste + 0.03);
-    else if (pace < EARLY_MS) haste = Math.max(0, haste - 0.002);
+    // Too slow: less gas a frame, and if even the most frames are not
+    // enough for all of it then, a coarser look for it.
+    const [least, most] = STROKES;
+    if (pace > LATE_MS) strokes = Math.max(least, strokes * 0.97);
+    else if (pace < EARLY_MS) strokes = Math.min(most, strokes * 1.004);
+    if (gather.last > strokes * ROUNDS[1]) haste = Math.min(2, haste + 0.01);
+    else if (gather.last < strokes * ROUNDS[1] * 0.5) haste = Math.max(0, haste - 0.004);
 
     const ease = 1 - Math.exp(-passed * 7);
     const glide = 1 - Math.exp(-passed * 8);
@@ -1219,58 +1364,21 @@ async function open() {
         if ((x - left) ** 2 + (y - top) ** 2 < reach) s.inside[hole] += 1;
       }
     }
-    for (const sheet of sheets) sheet.count = 0;
     const unit = grain * down;
-    // The more gas there is in the sky, the less each cloud of it shines.
-    const glowing = s.blasts.filter((blast) => now - blast.at < GAS_MS).length;
-    const shine = Math.min(1, Math.sqrt(140 / Math.max(1, glowing)));
     inSight = points;
-    s.blasts.forEach((blast, index) => {
-      if (now - blast.at >= GAS_MS) return;
+    for (const blast of s.blasts) {
       // A frame is dated by when it began, which can be just before the
       // page heard of the explosion.
       const since = Math.max(0, now - blast.at);
       const flash = since / (blast.supernova ? 2.4 * FLASH_MS : FLASH_MS);
-      // The heavier the star was, the brighter and larger its end. A
-      // supernova outshines everything around it.
-      const force = blast.supernova ? Math.min(3.6, Math.max(2.8, Math.sqrt(blast.mass))) : Math.min(1.8, Math.sqrt(blast.mass));
-      const wide = (13 + 12 * force) * (blast.supernova ? 2 : 1);
-      const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
-      const x = blast.x + blast.vx * across * gone;
-      const y = blast.y + blast.vy * down * gone;
-      if (flash < 1 && !blast.shed) {
-        looks.set([0.55 + 0.35 * force, 0, wide, flash], points * 4);
-        spots[points * 2] = x;
-        spots[points * 2 + 1] = y;
-        points += 1;
-      }
-      const age = since / GAS_MS;
-      if (age >= 0.94) return;
-      // When there are more than can be drawn, the oldest quarter fades
-      // before a new one takes its place.
-      const newer = (((s.blown - 1 - index) % NOVAE) + NOVAE) % NOVAE;
-      const room = Math.min(1, (4 * (NOVAE - 1 - newer)) / NOVAE);
-      // It bursts out, and from then on grows ever faster: an ease-in.
-      const burst = (2.5 + 3.5 * force) * (1 - Math.exp(-since / 350));
-      const spread = (14 + 52 * force) * (0.6 + 0.9 * blast.vigour ** 2);
-      // What a light star sheds drifts off evenly. Most of it stays small,
-      // but a strong wind from the core blows some shells up enormously.
-      const shell = 4 * force * (1 - Math.exp(-since / 1500)) + 13 * force * (1 + 8 * blast.vigour ** 4) * age ** 1.2;
-      const radius = unit * (blast.shed ? shell : burst + spread * age ** 2);
-      const rim = radius * 1.2;
-      if (x < -rim || x > width + rim || y < -rim || y > height + rim) return;
-      // The gas of a heavy star is hotter and takes longer to cool.
-      const hot = blast.shed ? blast.form : Math.min(1, Math.max(0, (force - 0.9) / 1.3));
-      const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
-      const light = room * shine * (0.7 + 0.35 * force);
-      const [on, over] = sheetFor((radius * ratio) / 2, haste);
-      for (const [level, part] of [[on, 1 - over], [on + 1, over]]) {
-        if (part === 0) continue;
-        const sheet = sheets[SHEETS - 1 - level];
-        lay(sheet.clouds, sheet.count, CLOUD_WIDTH, [x, y, radius, age, (index * 0.618) % 1, light * part, blast.hydrogen, blast.helium, sort, hot]);
-        sheet.count += 1;
-      }
-    });
+      if (flash >= 1 || blast.shed) continue;
+      const force = violence(blast);
+      const [x, y] = drift(blast, since, across, down);
+      looks.set([0.55 + 0.35 * force, 0, (13 + 12 * force) * (blast.supernova ? 2 : 1), flash], points * 4);
+      spots[points * 2] = x;
+      spots[points * 2 + 1] = y;
+      points += 1;
+    }
 
     // The gas of each cluster: blue while it is as the universe made it,
     // rose once supernovae have enriched it.
@@ -1288,9 +1396,7 @@ async function open() {
       glows.set([amount * (0.25 + 0.95 * rich), amount * (0.5 - 0.3 * rich), amount * (1.25 - 0.6 * rich), 4 + (5 * cluster.radius) / grain], index * 4);
     }
 
-    drawGas();
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    laySheet(sheets[SHEETS - 1].paint, 0.3);
+    drawGas(gather, pace);
     // A point goes out as soon as its middle is off what is drawn on, with
     // all of its glow. So the stars are drawn on more than the screen shows.
     const spare = Math.ceil(largest / 2);
