@@ -1263,29 +1263,6 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
 
         handles
     }
-
-    /// Stops looking after a child, recording it directly. The child is stopped.
-    ///
-    /// Crate-internal for the same reason as
-    /// [`supervise_with`](Self::supervise_with).
-    ///
-    /// # Errors
-    ///
-    /// [`SupervisionError::UnknownChild`] if this actor does not supervise it.
-    pub(crate) async fn unsupervise(
-        &mut self,
-        child: &acton_ern::Ern,
-    ) -> Result<(), SupervisionError> {
-        let retired = self.supervision.retire(child);
-        match retired {
-            Ok(Some(handle)) => {
-                let _ = handle.stop().await;
-                Ok(())
-            }
-            Ok(None) => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
 }
 
 #[cfg(test)]
