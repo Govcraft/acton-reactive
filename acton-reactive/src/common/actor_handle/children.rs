@@ -2,12 +2,32 @@
 //! `children()` API promises a live `&DashMap`, so the first request for
 //! that view, overflow or concurrent access moves them into a permanent map.
 
+use std::borrow::Cow;
+use std::io::Write;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::{ActorHandle, DashMap, Ern};
 
 type Slots = [Option<ActorHandle>; 8];
 type Index = DashMap<String, ActorHandle>;
+
+// The public map uses the ERN's Display spelling. Format common keys once
+// into the caller's storage. Deep identifiers can still use the full string.
+const KEY_BYTES: usize = 128;
+
+fn key<'a>(id: &Ern, buffer: &'a mut [u8; KEY_BYTES]) -> Cow<'a, str> {
+    let mut remaining = buffer.as_mut_slice();
+    if write!(remaining, "{id}").is_err() {
+        return Cow::Owned(id.to_string());
+    }
+    let unused = remaining.len();
+    let written = &buffer[..buffer.len() - unused];
+    Cow::Borrowed(std::str::from_utf8(written).expect("Display writes UTF-8"))
+}
+
+fn owned_key(child: &ActorHandle) -> String {
+    key(child.0.address.id(), &mut [0; KEY_BYTES]).into_owned()
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Children {
@@ -26,7 +46,7 @@ impl Children {
         self.index.get_or_init(|| {
             let index = Index::new();
             for child in slots.iter_mut().filter_map(Option::take) {
-                index.insert(child.0.address.id().to_string(), child);
+                index.insert(owned_key(&child), child);
             }
             index
         })
@@ -46,7 +66,7 @@ impl Children {
                 return;
             }
         }
-        self.index().insert(child.0.address.id().to_string(), child);
+        self.index().insert(owned_key(&child), child);
     }
 
     fn compact(&self) -> Option<MutexGuard<'_, Slots>> {
@@ -67,8 +87,9 @@ impl Children {
                 .find(|child| child.0.address.id() == id)
                 .cloned();
         }
+        let mut buffer = [0; KEY_BYTES];
         self.index()
-            .get(&id.to_string())
+            .get(key(id, &mut buffer).as_ref())
             .map(|entry| entry.value().clone())
     }
 
@@ -120,6 +141,27 @@ mod tests {
         parent.children().remove(&id.to_string()).unwrap();
         assert!(timed.find_child(&id).is_none());
         parent.visit_children(|_| panic!("removed through a clone"));
+    }
+
+    #[test]
+    fn a_long_identifier_is_never_truncated_to_the_inline_buffer() {
+        let parent = handle("parent");
+        let prefix = parent
+            .id()
+            .add_part("a".repeat(60))
+            .unwrap()
+            .add_part("b".repeat(60))
+            .unwrap();
+        let _ = parent.children();
+        for name in ["first", "second"] {
+            let id = prefix.add_part(name).unwrap();
+            assert!(id.to_string().len() > 128);
+            let child = ActorHandle::new(id.clone(), mpsc::channel(1).0);
+            parent.adopted().insert(child.clone());
+            assert!(parent.children().contains_key(&id.to_string()));
+            assert_eq!(parent.find_child(&id), Some(child));
+        }
+        assert_eq!(parent.children().len(), 2);
     }
 
     #[test]
