@@ -2,6 +2,7 @@
 //! flushes pending work and carries the stop reason through a graceful drain.
 
 use crate::runtime::time::{sleep_until, Duration, Instant, Sleep};
+#[cfg(feature = "catch-handler-panics")]
 use futures_util::FutureExt;
 use std::any::TypeId;
 use std::fmt::Debug;
@@ -36,7 +37,8 @@ struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     /// Read-only work in flight. Most actors never have any, so the set is
     /// made by the first one that does.
     reads: Option<Reads>,
-    last_flush: Instant,
+    /// Only actors with asynchronous read handlers track the flush clock.
+    last_flush: Option<Instant>,
     /// When that work is flushed at the latest, set while there is any. On
     /// the heap, as most actors never need it.
     flush_due: Option<Pin<Box<Sleep>>>,
@@ -56,7 +58,7 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static>(
         actor,
         handlers: &handlers,
         reads: None,
-        last_flush: Instant::now(),
+        last_flush: handlers.may_queue_reads().then(Instant::now),
         flush_due: None,
         cancelled: pin!(token.cancelled_owned()),
     };
@@ -74,25 +76,16 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             self.actor.launch_pending_starts();
         }
 
-        if self.flush_due.is_none() && self.is_reading() {
-            let wait = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
-            self.flush_due = Some(Box::pin(sleep_until(self.last_flush + wait)));
-        }
-        let flush_due = &mut self.flush_due;
-        let flush = poll_fn(|cx| {
-            let due = flush_due.as_mut();
-            due.map_or(Poll::Pending, |due| due.as_mut().poll(cx))
-        });
-        let mut envelope = futures_util::select_biased! {
-            () = self.cancelled.as_mut().fuse() => {
-                trace!("Forceful cancellation triggered for actor: {}", self.actor.id());
-                return Turn::Stop(TerminationReason::ParentShutdown);
-            },
-            () = flush.fuse() => return Turn::Flush,
-            message = self.actor.inbox.recv().fuse() => match message {
-                Some(envelope) => envelope,
-                None => return Turn::Closed(TerminationReason::InboxClosed),
-            },
+        let mut envelope = match self.receive().await {
+            Ok(message) => message,
+            Err(turn @ Turn::Stop(_)) => {
+                trace!(
+                    "Forceful cancellation triggered for actor: {}",
+                    self.actor.id()
+                );
+                return turn;
+            }
+            Err(turn) => return turn,
         };
 
         // Preserve the routing addresses when unwrapping a broker message.
@@ -114,13 +107,13 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
 
         if let Some(reactor) = self.handlers.reactor(type_id) {
             let writes = reactor.is_mutable();
-            if writes {
+            if writes && self.last_flush.is_some() {
                 self.flush().await;
-                // A caller may have lost access while previous reads finished.
-                #[cfg(feature = "ipc")]
-                if revoked(&envelope) {
-                    return Turn::Continue;
-                }
+            }
+            // A caller may have lost access while previous reads finished.
+            #[cfg(feature = "ipc")]
+            if writes && revoked(&envelope) {
+                return Turn::Continue;
             }
             if let Some(pending) = Pending::start(self.actor, reactor, type_id, envelope) {
                 if writes {
@@ -160,7 +153,9 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             // On the heap, so that waiting for mail does not reserve room for it.
             Box::pin(self.actor.flush_read_only_handlers(reads)).await;
         }
-        self.last_flush = Instant::now();
+        if let Some(last_flush) = &mut self.last_flush {
+            *last_flush = Instant::now();
+        }
         self.flush_due = None;
     }
 
@@ -177,6 +172,44 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
 }
 
 impl<Model: Default + Send + Debug + 'static> ManagedDriver<'_, Model> {
+    /// Preserve cancellation, flush and mail priority, in that order. The
+    /// atomic flag suffices while mail is ready. Register a cancellation
+    /// waker only when parking. Registration rechecks the flag under lock.
+    async fn receive(&mut self) -> Result<Envelope, Turn<TerminationReason>> {
+        if let Some(last) = self.last_flush {
+            if self.flush_due.is_none() && self.is_reading() {
+                let wait = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
+                self.flush_due = Some(Box::pin(sleep_until(last + wait)));
+            }
+        }
+        let token = self
+            .actor
+            .cancellation_token
+            .as_ref()
+            .expect("started actor");
+        let cancelled = &mut self.cancelled;
+        let deadline = &mut self.flush_due;
+        let mut receive = pin!(self.actor.inbox.recv());
+        poll_fn(|cx| {
+            let stop = || Err(Turn::Stop(TerminationReason::ParentShutdown));
+            if token.is_cancelled() {
+                return Poll::Ready(stop());
+            }
+            if deadline
+                .as_mut()
+                .is_some_and(|due| due.as_mut().poll(cx).is_ready())
+            {
+                return Poll::Ready(Err(Turn::Flush));
+            }
+            match receive.as_mut().poll(cx) {
+                Poll::Ready(Some(envelope)) => Poll::Ready(Ok(envelope)),
+                Poll::Ready(None) => Poll::Ready(Err(Turn::Closed(TerminationReason::InboxClosed))),
+                Poll::Pending => cancelled.as_mut().poll(cx).map(|()| stop()),
+            }
+        })
+        .await
+    }
+
     /// Whether read-only work is still in flight.
     fn is_reading(&self) -> bool {
         self.reads.as_ref().is_some_and(|reads| !reads.is_empty())
@@ -229,6 +262,54 @@ mod tests {
     use crate::actor::{ActorConfig, Idle};
     use crate::message::SystemSignal;
     use crate::prelude::{ActorHandleInterface, ActorRuntime, Reply, TurnBudget};
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn cancellation_wins_even_when_mail_is_already_ready() {
+        let runtime = ActorRuntime::default();
+        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), None);
+        idle.mutate_on_sync::<u8>(|actor, _| actor.model += 1);
+        let sender = idle.handle().clone();
+        sender.send(1_u8).await;
+        sender.send(SystemSignal::Terminate).await;
+        let mut actor: ManagedActor<Started, usize> = idle.into();
+        actor.cancellation_token.as_ref().unwrap().cancel();
+        assert_eq!(run(&mut actor).await, TerminationReason::ParentShutdown);
+        assert_eq!(actor.model, 0);
+    }
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn cancellation_wakes_an_actor_parked_after_draining_ready_mail() {
+        #[derive(Default)]
+        struct WakeCount(AtomicUsize);
+
+        impl std::task::Wake for WakeCount {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let runtime = ActorRuntime::default();
+        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), None);
+        idle.mutate_on_sync::<u8>(|actor, _| actor.model += 1);
+        idle.handle().send(1_u8).await;
+        let mut actor: ManagedActor<Started, usize> = idle.into();
+        let token = actor.cancellation_token.clone().unwrap();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        {
+            let mut task = pin!(run(&mut actor));
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+            token.cancel();
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                task.as_mut().poll(&mut cx),
+                Poll::Ready(TerminationReason::ParentShutdown)
+            );
+        }
+        assert_eq!(actor.model, 1);
+    }
 
     // Poll the real driver against a pre-filled inbox. No thread timing or
     // specific scheduling order is needed to observe the boundaries.

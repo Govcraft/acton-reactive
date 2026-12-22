@@ -90,6 +90,19 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
         self.layers().find_map(|layer| layer.reactors.get(&message))
     }
 
+    /// No read deadline is needed unless a handler can queue asynchronous
+    /// work. An overridden base handler can only cause an extra clock read.
+    pub(super) fn may_queue_reads(&self) -> bool {
+        self.layers().any(|layer| {
+            layer.reactors.values().any(|reactor| {
+                matches!(
+                    reactor,
+                    ReactorItem::ReadOnly(_) | ReactorItem::ReadOnlyFallible(_)
+                )
+            })
+        })
+    }
+
     pub(super) fn recovery(&self, key: ErrorKey) -> Option<&ErrorHandler<Model>> {
         self.layers()
             .find_map(|layer| layer.errors.get(&key).map(AsRef::as_ref))
