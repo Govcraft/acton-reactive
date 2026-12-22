@@ -28,7 +28,7 @@ const FEAST = 7;
 const NOVAE = 1024;
 const POINTS = MOST + NOVAE;
 // What a star has become, as the actors number it.
-const [DWARF, NEUTRON, HOLE] = [1, 2, 3];
+const [DWARF, NEUTRON, HOLE, GIANT] = [1, 2, 3, 4];
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("lights");
@@ -61,15 +61,13 @@ const STAR_FRAGMENT = `
 precision mediump float;
 varying vec4 seen;
 vec3 tint(float t) {
-  vec3 ember = vec3(1.0, 0.27, 0.12);
-  vec3 amber = vec3(1.0, 0.55, 0.22);
-  vec3 sun = vec3(1.0, 0.84, 0.52);
-  vec3 white = vec3(0.96, 0.96, 1.0);
-  vec3 rigel = vec3(0.5, 0.68, 1.0);
-  vec3 c = mix(ember, amber, smoothstep(0.05, 0.28, t));
-  c = mix(c, sun, smoothstep(0.26, 0.46, t));
-  c = mix(c, white, smoothstep(0.44, 0.62, t));
-  return mix(c, rigel, smoothstep(0.6, 0.9, t));
+  // The colours of glowing bodies, a little stronger than they are, from
+  // 2,000 kelvin over 3,700, 5,700, 8,000 and 11,000 to 25,000.
+  vec3 c = mix(vec3(0.95, 0.15, 0.05), vec3(1.0, 0.47, 0.18), smoothstep(0.18, 0.34, t));
+  c = mix(c, vec3(1.0, 0.84, 0.5), smoothstep(0.34, 0.445, t));
+  c = mix(c, vec3(1.0, 0.97, 0.94), smoothstep(0.445, 0.53, t));
+  c = mix(c, vec3(0.72, 0.84, 1.0), smoothstep(0.53, 0.62, t));
+  return mix(c, vec3(0.42, 0.6, 1.0), smoothstep(0.62, 0.82, t));
 }
 void main() {
   float d = length(gl_PointCoord - 0.5) * 2.0;
@@ -86,14 +84,22 @@ void main() {
   } else if (seen.w < -1.5) {
     float core = exp(-d * d * 26.0);
     float halo = exp(-d * d * 5.0);
-    vec3 c = seen.w < -2.5 ? vec3(0.45, 0.8, 1.0) : vec3(0.82, 0.88, 1.0);
+    vec3 c = tint(seen.y);
     colour = c * (core * 1.1 + halo * 0.24) * seen.x;
   } else {
+    // A star, and from -1 up to 0 a red giant, the closer to 0 the nearer
+    // its end. That glows a deep red, with no white in the middle.
+    float swell = clamp((seen.w + 1.0) / 0.9, 0.0, 1.0);
+    float red = smoothstep(0.0, 0.35, swell);
     float light = seen.x;
     float core = exp(-d * d * 30.0);
     float halo = exp(-d * d * 6.0);
     vec3 c = tint(seen.y);
-    colour = c * (halo * 0.28 * light + core * (0.35 + 0.75 * light)) + vec3(1.0) * core * core * light * 0.3;
+    // It is never drawn brighter than its colour allows: that would turn
+    // it white. Only its very middle is.
+    colour = c * min(1.0, halo * 0.3 * light + core * (0.16 + 0.94 * light)) + vec3(1.0) * core * core * core * min(light, 1.0) * 0.4;
+    vec3 giant = vec3(0.46, 0.012, 0.01) * exp(-d * d * 8.0) + vec3(0.24, 0.03, 0.012) * exp(-d * d * 30.0);
+    colour = mix(colour, giant * min(1.0, 0.5 + 0.5 * light), red);
   }
   colour *= edge;
   gl_FragColor = vec4(colour, max(colour.r, max(colour.g, colour.b)));
@@ -300,6 +306,16 @@ function ordinal(n) {
 
 const percent = (share) => `${Math.round(share * 100)}%`;
 
+/** A number as people say it: two figures that count, and no more. */
+const about = (number) => Number(number.toPrecision(2)).toLocaleString("en", { maximumSignificantDigits: 2 });
+
+/**
+ * How bright a star is drawn that gives off this much light, which is told
+ * by factors from a hundred thousandth of the Sun to ten million suns. The
+ * eye sees by factors too, or nothing but the brightest would show.
+ */
+const bright = (light) => Math.min(1.6, 0.05 + 1.05 * Math.max(0, light * 2 - 1 / 6) ** 2.4);
+
 function explain(problem) {
   notice.hidden = false;
   notice.classList.add("trouble");
@@ -325,8 +341,8 @@ function blank() {
     feast: floats(),
     // The star it has become part of.
     into: new Int32Array(MOST).fill(-1),
-    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), heat: floats(), warmth: floats(), mass: floats() },
-    drawn: { heat: floats(), warmth: floats(), mass: floats() },
+    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), light: floats(), warmth: floats(), mass: floats(), swell: floats() },
+    drawn: { light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     // Where and when stars exploded, the newest over the oldest.
     blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, hydrogen: 0, helium: 0 })),
     clusters: [],
@@ -534,13 +550,15 @@ async function open() {
         s.told.ax[who] = ((e & 0xffff) / 65535) * 2 - 1;
         s.told.ay[who] = ((e >>> 16) / 65535) * 2 - 1;
         s.seenAt[who] = now;
-        s.told.heat[who] = (d & 255) / 255;
+        // How much light it gives off and how hot it is, both by factors.
+        s.told.light[who] = (d & 255) / 255;
         s.told.warmth[who] = ((d >>> 8) & 255) / 255;
         s.told.mass[who] = (((d >>> 16) & 255) / 255) ** 2 * 100;
-        s.kind[who] = d >>> 24;
+        s.kind[who] = (d >>> 24) & 7;
+        s.told.swell[who] = (d >>> 27) / 31;
         if (s.kind[who] === HOLE) {
           // It gives off no light, and tells its mass more exactly.
-          s.told.heat[who] = 0;
+          s.told.light[who] = 0;
           s.told.warmth[who] = 0;
           s.told.mass[who] = (d & 0xffff) / 16;
         }
@@ -548,7 +566,8 @@ async function open() {
           // It starts dark where it is.
           s.alive[who] = 1;
           s.placed[who] = 0;
-          s.drawn.heat[who] = 0;
+          s.drawn.light[who] = 0;
+          s.drawn.swell[who] = 0;
         }
       } else if (kind === 3) {
         s.alive[who] = 0;
@@ -668,7 +687,7 @@ async function open() {
     if (portrait.star !== hovered) return;
     const mass = Math.max(portrait.mass, 1e-9);
     const bound = portrait.cluster !== undefined;
-    const what = ["", "A white dwarf. ", "A neutron star. ", "A singularity. "][portrait.kind];
+    const what = ["", "A white dwarf. ", "A neutron star. ", "A singularity. ", "A red giant. "][portrait.kind];
     $("label-name").textContent = `star-${portrait.star}`;
     const keeper = bound ? `Cluster ${portrait.cluster} supervises it` : "The sky supervises it";
     const again = portrait.life > 0 ? ` It is the ${ordinal(portrait.life + 1)} star with this number.` : "";
@@ -676,7 +695,12 @@ async function open() {
     const pulls = portrait.ghost > 0.005 ? ` It has radiated ${portrait.ghost.toFixed(2)} more away and still pulls with them.` : "";
     $("label-matter").textContent = `${portrait.mass.toFixed(2)} suns: ${percent(portrait.hydrogen / mass)} hydrogen, ${percent(portrait.helium / mass)} helium, ${percent(portrait.metals / mass)} heavier.${pulls}`;
     const heavy = portrait.mass >= massive ? "Heavy enough to explode when its hydrogen is gone." : "Too light to explode by itself: it will end as a white dwarf.";
-    const fate = [heavy, "It has burned out and only cools.", "What is left of a star that exploded.", "Nothing that gets close gets away."][portrait.kind];
+    const swollen = `Its hydrogen is gone and it has swollen up. ${portrait.mass >= massive ? "It is about to explode." : "It is about to shrink to a white dwarf."}`;
+    const fate = [heavy, "It has burned out and only cools.", "What is left of a star that exploded.", "Nothing that gets close gets away.", swollen][portrait.kind];
+    const surface = portrait.luminosity > 0
+      ? `It is ${about(portrait.radius)} times as wide as the Sun, gives off ${about(portrait.luminosity)} times the light and is ${about(portrait.temperature)} K at the surface.`
+      : "No light gets out of it.";
+    $("label-light").textContent = surface;
     $("label-heat").textContent = `At ${percent(portrait.heat)} of the heat it can take. ${fate}`;
     const others = kinOf(portrait.star).length - 1;
     const along = others === 0 ? "only this star starts again" : `${whole.format(others)} more start again with it`;
@@ -780,7 +804,7 @@ async function open() {
         places[px] += (places[s.into[star] * 2] - places[px]) * glide * 2;
         places[py] += (places[s.into[star] * 2 + 1] - places[py]) * glide * 2;
       }
-      for (const part of ["heat", "warmth", "mass"]) {
+      for (const part of ["light", "warmth", "mass", "swell"]) {
         // A singularity swells for a while when it takes in another.
         const pace = part === "mass" && s.kind[star] === HOLE ? swell : ease;
         s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * pace;
@@ -799,16 +823,19 @@ async function open() {
       } else if (kind === NEUTRON) {
         // It turns, and its beam sweeps past.
         looks[look] = fade * (0.75 + 0.45 * Math.sin(now / 90 + star));
+        looks[look + 1] = s.drawn.warmth[star];
         looks[look + 2] = 2.2;
       } else if (kind === DWARF) {
-        looks[look] = fade * (0.3 + 0.5 * s.drawn.heat[star]);
+        looks[look] = fade * (0.2 + bright(s.drawn.light[star]));
+        looks[look + 1] = s.drawn.warmth[star];
         looks[look + 2] = 1.7;
       } else {
-        looks[look] = fade * (0.1 + 1.1 * s.drawn.heat[star] ** 1.6);
+        looks[look] = fade * bright(s.drawn.light[star]);
         looks[look + 1] = s.drawn.warmth[star];
-        looks[look + 2] = 0.55 + 0.75 * size;
+        // A red giant swells ever faster until it ends.
+        looks[look + 2] = (0.55 + 0.75 * size) * (1 + 1.5 * s.drawn.swell[star] ** 2);
       }
-      looks[look + 3] = -1 - kind;
+      looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
     let puffs = 0;
     const unit = grain * height;
@@ -840,7 +867,7 @@ async function open() {
       const [hydrogen, helium, metals] = [blast.hydrogen, blast.helium, 2.5 * heavier].map(Math.sqrt);
       const all = Math.max(0.01, hydrogen + helium + metals);
       const hot = Math.min(1, Math.max(0, (force - 0.45) / 0.8));
-      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
+      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), hydrogen / all, helium / all, blast.kind === DWARF ? 1 : 0, hot];
       lay(clouds, puffs, CLOUD_WIDTH, cloud);
       puffs += 1;
     });

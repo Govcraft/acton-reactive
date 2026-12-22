@@ -34,8 +34,15 @@ A cluster begins where eight stars have fallen together. The sky starts
 an actor for it and the stars move in under its supervision. A star that
 gets away from its cluster is the sky's again.
 
-A star ends by its mass. A light one cools as a white dwarf. A heavy one
-explodes when its hydrogen is gone, and may leave a neutron star or a
+Every star keeps its own radius, luminosity and temperature, and works
+them out anew when its mass or its heat changes. Its light grows with the
+power of 3.5 of its mass, so a light star is a dim red one and a heavy
+star a bright blue one that burns out first. Point at a star to read them.
+
+A star whose hydrogen is gone swells up as a red giant. Its surface cools
+to a deep red, and yet it gives off far more light than before, because
+it is so large. How it ends depends on its mass. A light one shrinks to a
+white dwarf. A heavy one explodes and may leave a neutron star or a
 singularity. A singularity is as wide on the page as the Schwarzschild
 radius of its mass, so one of twice the mass is twice as wide. It gives
 off no light. Its disc shines only while it swallows stars, and the more

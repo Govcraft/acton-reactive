@@ -13,8 +13,19 @@ pub const LIMIT: f64 = 1.0;
 /// The heat above which a star blows a wind.
 pub const WINDY: f64 = 0.5;
 
-/// The mass from which a star collapses and goes supernova once its
-/// hydrogen is burned. A lighter star just goes dark.
+/// For how many beats a star whose hydrogen is gone swells up as a red
+/// giant before it ends.
+pub const SWELLING: f64 = 6.0;
+
+/// How many times as wide as before a red giant is at its end.
+const GIRTH: f64 = 40.0;
+
+/// A red giant that is hydrogen again to this share burns on as an
+/// ordinary star. A newborn is three quarters hydrogen.
+const REVIVED: f64 = 0.25;
+
+/// The mass from which a red giant collapses and goes supernova in the
+/// end. A lighter one just goes dark.
 pub const MASSIVE: f64 = 1.0;
 
 /// The mass from which what a supernova leaves is a singularity. Below
@@ -46,8 +57,13 @@ pub const FORGED: f64 = 0.12;
 /// neighbours. The rest falls back into the cluster's cloud.
 pub const EJECTED: f64 = 0.25;
 
-/// How much cooler than its heat a star of nothing but heavy elements
-/// looks.
+/// How hot the surface of the Sun is, in kelvin.
+const SUNNY: f64 = 5772.0;
+
+/// How hot the surface of a red giant is at its end, in kelvin.
+const RED: f64 = 3300.0;
+
+/// How much cooler than another a star of nothing but heavy elements is.
 const DIMMED: f64 = 0.5;
 
 /// The least gas between the stars that gathers into a new star.
@@ -188,6 +204,9 @@ pub enum Kind {
     /// A star that burns hydrogen.
     #[default]
     Star,
+    /// A red giant: what a star becomes when its hydrogen is gone. It
+    /// burns what is left and swells until it ends.
+    Giant,
     /// A white dwarf: what a light star is once it has burned out. It
     /// only cools, unless it gathers enough to explode after all.
     Dwarf,
@@ -205,24 +224,49 @@ impl Kind {
             Self::Dwarf => 1,
             Self::Neutron => 2,
             Self::Hole => 3,
+            Self::Giant => 4,
         }
+    }
+
+    /// Whether it still burns, and so shines on others.
+    pub const fn burns(self) -> bool {
+        matches!(self, Self::Star | Self::Giant)
+    }
+
+    /// Whether heat from outside gets into it, and enough of it makes it
+    /// explode.
+    pub const fn heats(self) -> bool {
+        matches!(self, Self::Star | Self::Giant | Self::Dwarf)
     }
 }
 
-/// What becomes of a star of this mass that runs out of hydrogen.
+/// What becomes of a red giant of this mass, which has gone this share of
+/// the way to its end.
 ///
-/// It `burnt` this much of it on a beat, and `wanted` is what it needs to
-/// hold itself up. `None` while it has enough. A light star settles as a
-/// white dwarf. A massive one collapses, which [`remnant`] tells the end
-/// of.
-pub fn ending(mass: f64, wanted: f64, burnt: f64) -> Option<Kind> {
-    if burnt >= wanted {
+/// `None` while it is on its way. A light one settles as a white dwarf. A
+/// massive one collapses, which [`remnant`] tells the end of.
+pub fn ending(mass: f64, swell: f64) -> Option<Kind> {
+    // Steps that make up the whole way may add up to a hair less.
+    if swell < 0.999 {
         None
     } else if mass < MASSIVE {
         Some(Kind::Dwarf)
     } else {
-        Some(remnant(Kind::Star, mass).map_or(Kind::Star, |(kind, _)| kind))
+        Some(remnant(Kind::Giant, mass).map_or(Kind::Star, |(kind, _)| kind))
     }
+}
+
+/// Whether a red giant has taken in so much hydrogen that it burns on as
+/// an ordinary star.
+pub fn revived(mass: f64, hydrogen: f64) -> bool {
+    hydrogen >= REVIVED * mass
+}
+
+/// How many times as wide as before a red giant is that has gone this
+/// share of the way to its end. It swells ever faster.
+pub fn girth(swell: f64) -> f64 {
+    let swell = swell.clamp(0.0, 1.0);
+    (GIRTH - 1.0).mul_add(swell * swell, 1.0)
 }
 
 /// What the supernova of a body of this kind and mass leaves behind, and
@@ -230,8 +274,8 @@ pub fn ending(mass: f64, wanted: f64, burnt: f64) -> Option<Kind> {
 /// dwarf leave nothing.
 pub fn remnant(kind: Kind, mass: f64) -> Option<(Kind, f64)> {
     match kind {
-        Kind::Star if mass >= HEAVIEST => Some((Kind::Hole, 0.6)),
-        Kind::Star if mass >= HEAVY => Some((Kind::Neutron, 0.45)),
+        Kind::Star | Kind::Giant if mass >= HEAVIEST => Some((Kind::Hole, 0.6)),
+        Kind::Star | Kind::Giant if mass >= HEAVY => Some((Kind::Neutron, 0.45)),
         _ => None,
     }
 }
@@ -255,7 +299,7 @@ pub fn overgrown(kind: Kind, mass: f64) -> bool {
     match kind {
         Kind::Dwarf => mass >= MASSIVE,
         Kind::Neutron => mass >= HEAVIEST,
-        Kind::Star | Kind::Hole => false,
+        Kind::Star | Kind::Giant | Kind::Hole => false,
     }
 }
 
@@ -266,11 +310,88 @@ pub fn faded(amount: f64, elapsed: Duration, span: Duration) -> f64 {
     amount * (-spans).exp()
 }
 
-/// The surface temperature that gives a star its colour. Heavy elements
-/// let a star shed heat more easily, so of two stars equally hot inside
-/// the one richer in them looks cooler.
-pub fn temperature(heat: f64, metal_share: f64) -> f64 {
-    heat * DIMMED.mul_add(-metal_share.clamp(0.0, 1.0), 1.0)
+/// How a body shines. Every star keeps its own and works it out anew
+/// whenever its mass or its heat changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Light {
+    /// How wide it is, in widths of the Sun.
+    pub radius: f64,
+    /// How much light it gives off, in suns.
+    pub luminosity: f64,
+    /// How hot its surface is, in kelvin.
+    pub temperature: f64,
+}
+
+impl Light {
+    /// The light of a body with this much heat in it, `metal_share` of
+    /// which is heavy elements and which is `swell` of the way to its end
+    /// if it is a red giant.
+    pub fn of(kind: Kind, mass: f64, heat: f64, metal_share: f64, swell: f64) -> Self {
+        let (mass, heat) = (mass.max(1e-3), heat.max(0.0));
+        match kind {
+            Kind::Star => Self::burning(mass, heat, metal_share),
+            Kind::Giant => {
+                let young = Self::burning(mass, heat, metal_share);
+                let swell = swell.clamp(0.0, 1.0);
+                // It cools first and does most of its swelling after that.
+                let cooler = (young.temperature - RED).max(0.0) * swell * (2.0 - swell);
+                Self::shining(young.radius * girth(swell), young.temperature - cooler)
+            }
+            // The heavier a white dwarf, the smaller it is.
+            Kind::Dwarf => Self::shining(0.009 / mass.cbrt(), 40_000.0 * heat),
+            Kind::Neutron => Self::shining(1.7e-5, 1e6 * heat),
+            // What there is of a singularity ends at its horizon.
+            Kind::Hole => Self::shining(4.2e-6 * mass, 0.0),
+        }
+    }
+
+    /// A star that burns hydrogen. Its light grows with the power of 3.5
+    /// of its mass and its width with that of 0.8. One with more heat in
+    /// it than it makes by itself shines that much brighter.
+    fn burning(mass: f64, heat: f64, metal_share: f64) -> Self {
+        let excess = heat / rest(mass);
+        let luminosity = mass.powf(3.5) * excess;
+        let bare = SUNNY * (luminosity / mass.powf(1.6)).powf(0.25);
+        // Heavy elements hold the light back, so it leaves from further
+        // out, where the star is cooler.
+        let temperature = bare * DIMMED.mul_add(-metal_share.clamp(0.0, 1.0), 1.0);
+        let radius = if temperature > 0.0 {
+            luminosity.sqrt() / (temperature / SUNNY).powi(2)
+        } else {
+            mass.powf(0.8)
+        };
+        Self {
+            radius,
+            luminosity,
+            temperature,
+        }
+    }
+
+    /// A body this wide and this hot. It gives off light by its surface
+    /// and by the fourth power of its temperature.
+    fn shining(radius: f64, temperature: f64) -> Self {
+        Self {
+            radius,
+            luminosity: radius.powi(2) * (temperature / SUNNY).powi(4),
+            temperature,
+        }
+    }
+
+    /// Its luminosity and its temperature as shares from 0 to 1, for a
+    /// page to draw.
+    ///
+    /// Both go up by factors, not by steps: the first from a hundred
+    /// thousandth of the Sun to ten million suns, and the second from
+    /// 1,000 to 50,000 kelvin.
+    pub fn shares(self) -> (f64, f64) {
+        let share = |value: f64, least: f64, most: f64| {
+            (value.max(least) / least).log(most / least).min(1.0)
+        };
+        (
+            share(self.luminosity, 1e-5, 1e7),
+            share(self.temperature, 1e3, 5e4),
+        )
+    }
 }
 
 /// How much of the gas that falls on a cluster's stars a star of this
@@ -310,8 +431,9 @@ pub fn level(share: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ending, faded, level, overgrown, overloaded, remnant, rest, spilt, steps, temperature,
-        thirst, Dice, Duration, Kind, Laws, HEAVIEST, HEAVY, LIMIT, MASSIVE, THIRST,
+        ending, faded, girth, level, overgrown, overloaded, remnant, rest, revived, spilt, steps,
+        thirst, Dice, Duration, Kind, Laws, Light, GIRTH, HEAVIEST, HEAVY, LIMIT, MASSIVE, RED,
+        SUNNY, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -346,18 +468,17 @@ mod tests {
     #[test]
     fn a_star_out_of_hydrogen_ends_by_its_mass() {
         // A light one settles as a white dwarf.
-        assert_eq!(ending(0.99, 0.01, 0.0), Some(Kind::Dwarf));
-        assert_eq!(ending(0.2, 0.001, 0.0005), Some(Kind::Dwarf));
+        assert_eq!(ending(0.99, 1.0), Some(Kind::Dwarf));
+        assert_eq!(ending(0.2, 1.0), Some(Kind::Dwarf));
         // A massive one explodes. What is left of a heavy one is a neutron
         // star, and of the heaviest a singularity.
-        assert_eq!(ending(MASSIVE, 0.01, 0.009), Some(Kind::Star));
-        assert_eq!(ending(HEAVY, 0.01, 0.0), Some(Kind::Neutron));
-        assert_eq!(ending(HEAVIEST - 0.01, 0.01, 0.0), Some(Kind::Neutron));
-        assert_eq!(ending(HEAVIEST, 0.01, 0.0), Some(Kind::Hole));
+        assert_eq!(ending(MASSIVE, 1.0), Some(Kind::Star));
+        assert_eq!(ending(HEAVY, 1.0), Some(Kind::Neutron));
+        assert_eq!(ending(HEAVIEST - 0.01, 1.0), Some(Kind::Neutron));
+        assert_eq!(ending(HEAVIEST, 1.0), Some(Kind::Hole));
         // None of it while there is enough.
-        assert_eq!(ending(2.0, 0.01, 0.01), None);
-        assert_eq!(ending(0.4, 0.001, 0.001), None);
-        assert_eq!(ending(2.0, 0.0, 0.0), None);
+        assert_eq!(ending(2.0, 0.99), None);
+        assert_eq!(ending(0.4, 0.99), None);
     }
 
     #[test]
@@ -365,6 +486,7 @@ mod tests {
         assert_eq!(remnant(Kind::Star, HEAVY - 0.01), None);
         assert_eq!(remnant(Kind::Star, HEAVY), Some((Kind::Neutron, 0.45)));
         assert_eq!(remnant(Kind::Star, HEAVIEST), Some((Kind::Hole, 0.6)));
+        assert_eq!(remnant(Kind::Giant, HEAVY), remnant(Kind::Star, HEAVY));
         // A white dwarf that explodes is gone, however heavy.
         assert_eq!(remnant(Kind::Dwarf, 1.2), None);
         assert_eq!(remnant(Kind::Neutron, 9.0), None);
@@ -373,8 +495,15 @@ mod tests {
         assert!(overgrown(Kind::Neutron, HEAVIEST) && !overgrown(Kind::Neutron, 1.5));
         assert!(!overgrown(Kind::Star, 9.0) && !overgrown(Kind::Hole, 9.0));
         assert_eq!(
-            [Kind::Star, Kind::Dwarf, Kind::Neutron, Kind::Hole].map(Kind::code),
-            [0, 1, 2, 3]
+            [
+                Kind::Star,
+                Kind::Dwarf,
+                Kind::Neutron,
+                Kind::Hole,
+                Kind::Giant
+            ]
+            .map(Kind::code),
+            [0, 1, 2, 3, 4]
         );
     }
 
@@ -433,6 +562,8 @@ mod tests {
     #[test]
     fn a_heavy_star_burns_through_its_hydrogen_first() {
         assert!(close(thirst(1.0), THIRST) && close(thirst(0.0), 0.0) && close(thirst(-1.0), 0.0));
+        // A little hydrogen that falls on a red giant changes nothing.
+        assert!(!revived(2.0, 0.49) && revived(2.0, 0.51));
         // The beats a newborn of three quarters hydrogen lasts.
         let beats = |mass: f64| 0.75 * mass / thirst(mass);
         assert!((25.0..45.0).contains(&beats(1.3)), "{}", beats(1.3));
@@ -473,16 +604,78 @@ mod tests {
     }
 
     #[test]
-    fn only_a_hot_star_blows_a_wind_and_a_metal_rich_one_looks_cooler() {
+    fn the_mass_of_a_star_sets_its_light_and_its_colour() {
+        let star = |mass: f64| Light::of(Kind::Star, mass, rest(mass), 0.0, 0.0);
+        // One like the Sun is one.
+        let sun = star(1.0);
+        assert!(close(sun.luminosity, 1.0) && close(sun.radius, 1.0));
+        assert!(close(sun.temperature, SUNNY));
+        // A light one is a dim red one, a heavy one a bright blue one.
+        let (red, blue) = (star(0.2), star(10.0));
+        assert!((2500.0..3000.0).contains(&red.temperature) && red.luminosity < 0.01);
+        assert!((17_000.0..18_000.0).contains(&blue.temperature));
+        assert!((3100.0..3200.0).contains(&blue.luminosity));
+        assert!((6.0..7.0).contains(&blue.radius));
+        // Heat from outside makes it brighter and hotter, and heavy
+        // elements make it cooler and wider but no less bright.
+        let hot = Light::of(Kind::Star, 1.0, 1.5 * rest(1.0), 0.0, 0.0);
+        assert!(close(hot.luminosity, 1.5) && hot.temperature > sun.temperature);
+        let rich = Light::of(Kind::Star, 1.0, rest(1.0), 0.5, 0.0);
+        assert!(close(rich.luminosity, 1.0) && close(rich.temperature, 0.75 * SUNNY));
+        assert!(rich.radius > sun.radius);
+    }
+
+    #[test]
+    fn what_a_star_turns_into_shines_by_its_size_and_its_heat() {
+        // A red giant is cool, and yet far brighter than the star it was,
+        // because it is so wide.
+        let giant = |swell: f64| Light::of(Kind::Giant, 2.0, rest(2.0), 0.0, swell);
+        assert_eq!(giant(0.0).temperature, giant(-1.0).temperature);
+        let (young, old) = (giant(0.0), giant(1.0));
+        assert!(close(old.temperature, RED) && close(old.radius, GIRTH * young.radius));
+        assert!(old.luminosity > 30.0 * young.luminosity);
+        for step in 0..10 {
+            let (now, then) = (
+                giant(f64::from(step) / 10.0),
+                giant(f64::from(step + 1) / 10.0),
+            );
+            assert!(then.luminosity > now.luminosity && then.temperature < now.temperature);
+        }
+        // A white dwarf is hot, tiny and dim, and fades as it cools.
+        let dwarf = |heat: f64| Light::of(Kind::Dwarf, 0.6, heat, 0.0, 0.0);
+        assert!(close(dwarf(0.5).temperature, 20_000.0) && dwarf(0.5).luminosity < 0.05);
+        assert!(dwarf(0.1).luminosity < 0.01 * dwarf(0.5).luminosity);
+        // Nothing gets out of a singularity.
+        let hole = Light::of(Kind::Hole, 9.0, 0.7, 0.0, 0.0);
+        assert!(close(hole.luminosity, 0.0) && close(hole.temperature, 0.0));
+    }
+
+    #[test]
+    fn light_is_told_to_a_page_by_factors() {
+        let told = |luminosity: f64, temperature: f64| {
+            Light {
+                luminosity,
+                temperature,
+                radius: 1.0,
+            }
+            .shares()
+        };
+        assert_eq!(told(0.0, 0.0), (0.0, 0.0));
+        assert_eq!(told(1e9, 1e6), (1.0, 1.0));
+        let (bright, hot) = told(10.0, 1e3 * 50f64.sqrt());
+        assert!(close(bright, 0.5) && close(hot, 0.5));
+    }
+
+    #[test]
+    fn only_a_hot_star_blows_a_wind() {
         let laws = Laws::from_dials(40, 4000, 5, 20);
         assert!(close(laws.shed(0.8, 0.5), 0.0) && close(laws.shed(0.8, 0.2), 0.0));
         assert!(close(laws.shed(0.8, 0.75), 0.02 * 0.8 * 0.5));
         assert!(close(laws.shed(0.8, 1.0), 0.02 * 0.8));
         assert!(close(laws.shed(0.8, 3.0), 0.02 * 0.8));
         assert!(close(laws.shed(-1.0, 1.0), 0.0));
-        assert!(close(temperature(0.8, 0.0), 0.8));
-        assert!(close(temperature(0.8, 0.5), 0.6));
-        assert!(close(temperature(0.8, 4.0), 0.4));
+        assert!(close(girth(0.0), 1.0) && close(girth(1.0), GIRTH) && close(girth(7.0), GIRTH));
+        assert!(girth(0.5) - girth(0.0) < girth(1.0) - girth(0.5));
     }
 
     #[test]

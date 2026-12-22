@@ -185,7 +185,7 @@ async fn main() -> Result<(), Trouble> {
     let tending = runtime::spawn(tend(dawn, laws, watch.clone(), desk, reporter));
 
     println!("{stars} stars, clusters restart {care:?}, {laws:?}");
-    println!("  time  messages/s   free  bound  clusters  founded  ended  joined  thrown  met  burst  largest  radius  middle       dwarfs  neutron  holes  heaviest  fastest  matter: free  bound  clouds  between  all");
+    println!("  time  messages/s   free  bound  clusters  founded  ended  joined  thrown  met  burst  largest  radius  middle       giants  dwarfs  neutron  holes  heaviest  fastest  matter: free  bound  clouds  between  all");
     let mut handled = watch.handled();
     let mut chart = Chart::default();
     for round in 1..=rounds {
@@ -214,7 +214,7 @@ async fn main() -> Result<(), Trouble> {
             .fold(0.0, f64::max);
         let (clouds, between) = (books.clouds.mass(), books.medium.mass());
         println!(
-            "{:5}s  {rate:10.0}  {:5}  {:5}  {:8}  {:7}  {:5}  {:6}  {:6}  {:3}  {:5}  {:7}  {:6.3}  {:4.2}, {:4.2}  {:7}  {:7}  {:5}  {heaviest:8.1}  {fastest:7.3}  {:12.1}  {:5.1}  {clouds:6.1}  {between:7.1}  {:5.1}",
+            "{:5}s  {rate:10.0}  {:5}  {:5}  {:8}  {:7}  {:5}  {:6}  {:6}  {:3}  {:5}  {:7}  {:6.3}  {:4.2}, {:4.2}  {:7}  {:7}  {:7}  {:5}  {heaviest:8.1}  {fastest:7.3}  {:12.1}  {:5.1}  {clouds:6.1}  {between:7.1}  {:5.1}",
             round * 2,
             books.free,
             books.bound,
@@ -229,6 +229,7 @@ async fn main() -> Result<(), Trouble> {
             largest.radius,
             largest.at.0,
             largest.at.1,
+            chart.kind(Kind::Giant),
             chart.kind(Kind::Dwarf),
             chart.kind(Kind::Neutron),
             chart.kind(Kind::Hole),

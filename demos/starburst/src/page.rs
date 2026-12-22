@@ -136,7 +136,7 @@ pub struct Likeness {
     #[wasm_bindgen(readonly)]
     pub life: u32,
     /// What it is: 0 a star, 1 a white dwarf, 2 a neutron star, 3 a
-    /// singularity.
+    /// singularity, 4 a red giant.
     #[wasm_bindgen(readonly)]
     pub kind: u32,
     /// Its mass.
@@ -161,9 +161,15 @@ pub struct Likeness {
     /// Its heat, as a share of the limit.
     #[wasm_bindgen(readonly)]
     pub heat: f64,
-    /// Its surface temperature.
+    /// How wide it is, in widths of the Sun.
     #[wasm_bindgen(readonly)]
-    pub warmth: f64,
+    pub radius: f64,
+    /// How much light it gives off, in suns.
+    #[wasm_bindgen(readonly)]
+    pub luminosity: f64,
+    /// How hot its surface is, in kelvin.
+    #[wasm_bindgen(readonly)]
+    pub temperature: f64,
     /// How often it has burned and shone.
     #[wasm_bindgen(readonly)]
     pub beats: u32,
@@ -192,7 +198,9 @@ impl From<Portrait> for Likeness {
             helium: portrait.matter.helium,
             metals: portrait.matter.metals,
             heat: portrait.heat,
-            warmth: portrait.warmth,
+            radius: portrait.light.radius,
+            luminosity: portrait.light.luminosity,
+            temperature: portrait.light.temperature,
             beats: portrait.beats,
             shocks: portrait.shocks,
             neighbours: portrait.neighbours,

@@ -41,8 +41,8 @@ use crate::space::{
     GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
-    ending, level, overgrown, overloaded, remnant, spilt, steps, sweep, temperature, thirst, Kind,
-    Laws, EJECTED, FORGED, HAWKING, HEAVY, NURSERY, RAIN, SEED,
+    ending, level, overgrown, overloaded, remnant, revived, spilt, steps, sweep, thirst, Kind,
+    Laws, Light, EJECTED, FORGED, HAWKING, HEAVY, NURSERY, RAIN, SEED, SWELLING,
 };
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -76,14 +76,14 @@ pub enum Sighting {
         speed: Point,
         /// How much that changes in a second, by what pulls on it.
         bend: Point,
-        /// Its heat as a share of the limit.
-        heat: f64,
-        /// Its surface temperature, from 0 for the coolest to 1.
-        warmth: f64,
+        /// How it shines.
+        light: Light,
         /// Its mass in suns.
         mass: f64,
         /// What it is.
         kind: Kind,
+        /// How far a red giant is on its way to its end, from 0 to 1.
+        swell: f64,
     },
     /// A star went supernova.
     Burst {
@@ -182,10 +182,10 @@ impl Sighting {
                 star,
                 at,
                 speed,
-                heat,
-                warmth,
+                light,
                 mass,
                 kind,
+                swell,
                 ..
             } => [
                 1 << 28 | star & WHO,
@@ -196,9 +196,11 @@ impl Sighting {
                 if kind == Kind::Hole {
                     steps(mass * 16.0, 16)
                 } else {
-                    level(heat) | level(warmth) << 8
+                    let (bright, hot) = light.shares();
+                    level(bright) | level(hot) << 8
                 } | level((mass / MOST).sqrt()) << 16
-                    | kind.code() << 24,
+                    | kind.code() << 24
+                    | steps(swell * 31.0, 5) << 27,
             ],
             Self::Burst { star, matter, kind } => {
                 let mass = matter.mass();
@@ -348,8 +350,8 @@ pub struct Portrait {
     pub speed: f64,
     /// Its heat now, as a share of the limit.
     pub heat: f64,
-    /// Its surface temperature.
-    pub warmth: f64,
+    /// How it shines.
+    pub light: Light,
     /// The heat its supernova would throw at each neighbour now.
     pub blast: f64,
     /// How often it has burned and shone.
@@ -431,8 +433,13 @@ struct Star {
     matter: Matter,
     heat: f64,
     heated_at: Option<Instant>,
+    // How it shines: how wide it is, how bright and how hot outside. That
+    // follows from all the above, so it changes whenever they do.
+    light: Light,
     // The mass it has radiated away as a singularity, which still pulls.
     ghost: f64,
+    // How far it is on its way to its end as a red giant, from 0 to 1.
+    swell: f64,
     // Its two vectors: where it is and how fast it moves. Only the second
     // changes the first, and only messages change the second.
     at: Point,
@@ -469,10 +476,13 @@ impl Star {
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         self.heat = self.laws.cooled(self.heat, since) + heat;
         self.heated_at = Some(now);
+        self.relight();
     }
 
-    fn warmth(&self) -> f64 {
-        temperature(self.heat, self.matter.metal_share())
+    /// Works out anew how it shines, now that it is another star.
+    fn relight(&mut self) {
+        let metals = self.matter.metal_share();
+        self.light = Light::of(self.kind, self.weight(), self.heat, metals, self.swell);
     }
 
     /// How hard it pulls.
@@ -487,6 +497,7 @@ impl Star {
             at: self.at,
             speed: self.speed,
             ghost: self.ghost,
+            swell: self.swell,
         }
     }
 
@@ -496,10 +507,10 @@ impl Star {
             at: self.at,
             speed: self.speed,
             bend: self.bend,
-            heat: self.heat,
-            warmth: self.warmth(),
+            light: self.light,
             mass: self.weight(),
             kind: self.kind,
+            swell: self.swell,
         }
     }
 
@@ -521,12 +532,13 @@ impl Star {
     }
 
     /// Begins its life and says so.
-    fn light(&mut self, watch: &Watch) {
+    fn appear(&mut self, watch: &Watch) {
         let now = Instant::now();
         self.stage = Stage::Alive;
         self.heated_at = Some(now);
         self.moved_at = Some(now);
         self.beat_at = Some(now);
+        self.relight();
         watch.report(Sighting::Formed {
             star: self.id,
             life: self.life,
@@ -535,8 +547,9 @@ impl Star {
     }
 
     /// Lives through `share` of a beat by what it is. A star burns
-    /// hydrogen and settles as a white dwarf when it has none left,
-    /// unless it is massive. What does not burn cools. A singularity
+    /// hydrogen and swells up as a red giant when it has none left. At
+    /// the end of that a massive one collapses and a light one settles
+    /// as a white dwarf. What does not burn cools. A singularity
     /// radiates matter away and keeps its pull. Says whether it
     /// collapses now and hands back the gas it gave off.
     fn age(&mut self, share: f64, now: Instant) -> (bool, Matter) {
@@ -549,11 +562,28 @@ impl Star {
                 // A star short of hydrogen gives that much less heat.
                 let fed = if wanted > 0.0 { burnt / wanted } else { 0.0 };
                 self.warm(self.laws.burn(mass) * share * fed, now);
-                let end = ending(mass, wanted, burnt);
-                if end == Some(Kind::Dwarf) {
+                self.swell = 0.0;
+                if burnt < wanted {
+                    self.kind = Kind::Giant;
+                }
+                false
+            }
+            Kind::Giant => {
+                let revived = revived(mass, self.matter.hydrogen);
+                // It burns heavier fuel, and what hydrogen falls on it.
+                self.matter.burn(thirst(mass) * share);
+                self.warm(self.laws.burn(mass) * share, now);
+                self.swell = (self.swell + share / SWELLING).min(1.0);
+                let end = ending(mass, self.swell);
+                if revived {
+                    self.kind = Kind::Star;
+                } else if end == Some(Kind::Dwarf) {
                     self.kind = Kind::Dwarf;
                 }
-                end.is_some_and(|kind| kind != Kind::Dwarf)
+                if self.kind != Kind::Giant {
+                    self.swell = 0.0;
+                }
+                self.kind == Kind::Giant && end.is_some()
             }
             Kind::Dwarf => {
                 self.warm(0.0, now);
@@ -574,6 +604,7 @@ impl Star {
                 false
             }
         };
+        self.relight();
         (collapses, gas)
     }
 
@@ -582,7 +613,7 @@ impl Star {
     /// It always sends its pull. A star of a cluster also sends its light
     /// and a share of its wind, most of that to whoever pulls hardest.
     fn shine(&mut self, share: f64) -> (Shine, Vec<Matter>) {
-        let lit = self.kind == Kind::Star && self.bound.is_some();
+        let lit = self.kind.burns() && self.bound.is_some();
         let heat = if lit {
             self.laws.radiance(self.heat) * share
         } else {
@@ -628,6 +659,8 @@ impl AddAssign<Bulk> for Star {
         self.at = both.at;
         self.speed = both.speed;
         self.ghost = both.ghost;
+        self.swell = both.swell;
+        self.relight();
     }
 }
 
@@ -1050,7 +1083,7 @@ fn ignite(actor: &mut ManagedActor<Started, Star>) {
 /// limit. Nothing else explodes of heat.
 fn kindle(actor: &mut ManagedActor<Started, Star>) {
     let model = &actor.model;
-    if overloaded(model.heat) && matches!(model.kind, Kind::Star | Kind::Dwarf) {
+    if overloaded(model.heat) && model.kind.heats() {
         ignite(actor);
     }
 }
@@ -1153,7 +1186,7 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         if model.stage.lives() {
             let since = model.moved(Instant::now());
             model.pulls.hear(shine.star, shine.pull.later(-since));
-            if shine.heat > 0.0 && matches!(model.kind, Kind::Star | Kind::Dwarf) {
+            if shine.heat > 0.0 && model.kind.heats() {
                 model.warm(shine.heat, Instant::now());
                 kindle(actor);
             }
@@ -1176,7 +1209,7 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             model.shocks = model.shocks.saturating_add(1);
             model.coast(Instant::now());
             model.speed = (model.speed.0 + shock.kick.0, model.speed.1 + shock.kick.1);
-            if matches!(model.kind, Kind::Star | Kind::Dwarf) {
+            if model.kind.heats() {
                 model.warm(shock.heat, Instant::now());
             }
             report.report(model.looks());
@@ -1292,7 +1325,7 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             ghost: model.ghost,
             speed: strength(model.speed),
             heat: model.heat,
-            warmth: model.warmth(),
+            light: model.light,
             blast: model.laws.blast(model.matter.mass()),
             beats: model.beats,
             shocks: model.shocks,
@@ -1474,6 +1507,7 @@ impl Place {
                 model.matter = bulk.matter;
                 model.heat = bulk.heat;
                 model.ghost = bulk.ghost;
+                model.swell = bulk.swell;
                 model.at = bulk.at;
                 model.speed = bulk.speed;
             }
@@ -1561,7 +1595,7 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
 /// Lights a star and sets off its beat.
 fn awake(actor: &mut ManagedActor<Started, Star>, watch: &Watch) {
     let model = &mut actor.model;
-    model.light(watch);
+    model.appear(watch);
     let first = model.laws.beat_of(model.pace).mul_f64(model.dice.roll());
     drop(actor.handle().send_after(Beat, first));
     kindle(actor);
@@ -1796,7 +1830,7 @@ impl Chart {
     /// a neutron star any star, and otherwise the heavier the lighter.
     fn met(&self, here: &Where, near: &[Passer], now: Instant) -> Option<Meeting> {
         let rank = |kind: Kind| match kind {
-            Kind::Star | Kind::Dwarf => 0,
+            Kind::Star | Kind::Giant | Kind::Dwarf => 0,
             Kind::Neutron => 1,
             Kind::Hole => 2,
         };
@@ -2580,6 +2614,7 @@ impl Making {
                 at,
                 speed,
                 ghost: 0.0,
+                swell: 0.0,
             },
         };
         self.enrol(actor, enrol)
@@ -3035,6 +3070,7 @@ async fn begin(
                 at: *at,
                 speed: currents.at(*at),
                 ghost: 0.0,
+                swell: 0.0,
             },
         };
         tell(&sky, enrol).await;
@@ -3125,7 +3161,7 @@ pub async fn tend(
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Chart, Instant, Kind, Matter, Sighting, Where, NEARBY};
+    use super::{Body, Bulk, Chart, Instant, Kind, Light, Matter, Sighting, Star, Where, NEARBY};
 
     #[test]
     fn a_heavy_star_that_moved_leaves_no_weight_behind() {
@@ -3153,6 +3189,56 @@ mod tests {
         // Once the region has counted again it knows of both.
         let hub = chart.count().body;
         assert!((chart.rest(hub, &[1, 2, 3]).mass - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_star_without_hydrogen_swells_up_before_it_ends() {
+        let burnt_out = |mass: f64| Star {
+            matter: Matter {
+                hydrogen: 0.0,
+                helium: mass,
+                metals: 0.0,
+            },
+            heat: 0.8,
+            ..Star::default()
+        };
+        let now = Instant::now();
+        // What it is after each beat, until it collapses or goes dark.
+        let life = |star: &mut Star| -> (Vec<Kind>, bool) {
+            let mut was = Vec::new();
+            for _ in 0..20 {
+                let (collapses, _) = star.age(1.0, now);
+                was.push(star.kind);
+                if collapses || !star.kind.burns() {
+                    return (was, collapses);
+                }
+            }
+            (was, false)
+        };
+        let mut heavy = burnt_out(2.0);
+        let (was, collapses) = life(&mut heavy);
+        assert!(collapses && was == [Kind::Giant; 7], "{was:?}");
+        assert!((heavy.swell - 1.0).abs() < 1e-9);
+        // It gives off no less light, but its surface has cooled.
+        assert!(heavy.heat > 0.8 && heavy.light.temperature < 3500.0);
+        assert!(heavy.light.luminosity > 100.0 && heavy.light.radius > 50.0);
+        let mut light = burnt_out(0.6);
+        let (was, collapses) = life(&mut light);
+        assert!(!collapses && was.len() == 7, "{was:?}");
+        assert_eq!((light.kind, was[5]), (Kind::Dwarf, Kind::Giant));
+        assert!(light.light.temperature > 10_000.0 && light.light.radius < 0.02);
+        // One that takes in a star full of hydrogen burns on, and shrinks.
+        let mut fed = burnt_out(1.2);
+        for _ in 0..4 {
+            fed.age(1.0, now);
+        }
+        assert!(fed.kind == Kind::Giant && fed.swell > 0.4);
+        fed += Bulk {
+            matter: Matter::pristine(0.8),
+            ..Bulk::default()
+        };
+        assert!(!fed.age(1.0, now).0);
+        assert_eq!((fed.kind, fed.swell), (Kind::Star, 0.0));
     }
 
     #[test]
@@ -3235,10 +3321,14 @@ mod tests {
             at: (1.6, 0.0),
             speed: (-0.25, 0.25),
             bend: (1.0, -1.0),
-            heat: 1.0,
-            warmth: 0.4,
+            light: Light {
+                radius: 1.0,
+                luminosity: 1e7,
+                temperature: 1e3 * 50f64.powf(0.4),
+            },
             mass: 25.0,
             kind: Kind::Dwarf,
+            swell: 0.0,
         };
         // The right edge of a sky 1.6 wide, going down and left as fast as
         // the field holds, and pulled up and right as hard. The root of 25 is half that of the most.
@@ -3258,12 +3348,28 @@ mod tests {
             at: (0.0, 0.0),
             speed: (0.0, 0.0),
             bend: (0.0, 0.0),
-            heat: 0.0,
-            warmth: 0.0,
+            light: Light::default(),
             mass: 412.5,
             kind: Kind::Hole,
+            swell: 0.0,
         };
         assert_eq!(hole.packed(1.6)[3], 0x03ff_19c8);
+        // A red giant tells how far it has swollen, above what it is.
+        let giant = Sighting::Seen {
+            star: 9,
+            at: (0.0, 0.0),
+            speed: (0.0, 0.0),
+            bend: (0.0, 0.0),
+            light: Light {
+                radius: 1.0,
+                luminosity: 1e7,
+                temperature: 1e3 * 50f64.powf(0.4),
+            },
+            mass: 25.0,
+            kind: Kind::Giant,
+            swell: 1.0,
+        };
+        assert_eq!(giant.packed(1.6)[3], 0xfc80_66ff);
         let founded = Sighting::Founded {
             cluster: 3,
             at: (0.8, 1.0),
