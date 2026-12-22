@@ -15,9 +15,8 @@
 }
 
 :root {
-  /* A photographic plate of the night sky, and three classes of star. */
+  /* An empty sky, and three classes of star. */
   --void: #000;
-  --plate: #0c1026;
   --starlight: #ece6d6;
   --dust: #8d93ab;
   --ember: #ff8a55;
