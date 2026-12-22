@@ -36,8 +36,8 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    captures, fly, force, gathered, huddle, shove, span, spirals, stride, tears, Body, Bulk, Care,
-    Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE,
+    apart, captures, fly, force, gathered, huddle, shove, span, spirals, stride, tears, Body, Bulk,
+    Care, Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE,
     NEARBY, QUORUM, TOUCH,
 };
 use crate::stellar::{
@@ -1828,8 +1828,11 @@ impl Region {
                 .map(|(_, body)| Well::of(body, (0.0, 0.0)));
             light.fold((0.0, 0.0), |sum, well| well.adds(sum, at))
         };
+        let around = apart(at, self.wide, wells.iter().map(|well| well.body.mass).sum());
         let mut pulls = Pulls::of(at, wells);
-        pulls.steady = (pulls.steady.0 + steady.0, pulls.steady.1 + steady.1);
+        for (x, y) in [steady, around] {
+            pulls.steady = (pulls.steady.0 + x, pulls.steady.1 + y);
+        }
         (pulls, names)
     }
 

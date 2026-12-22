@@ -409,6 +409,25 @@ impl Pulls {
     }
 }
 
+/// How the expansion of space carries a body away from the others, given
+/// all the mass that pulls on it in a sky `wide` wide.
+///
+/// The real sky does not fall together into one heap, because it expands.
+/// Mass spread evenly over it moves nobody anywhere, and only where there
+/// is more than elsewhere do things fall together. A sky with edges has a
+/// middle though, towards which everything in it would pull. This is
+/// what the same mass, spread evenly, would pull there, the other way. It
+/// fades close to the edges, so that nothing is pressed against them.
+pub fn apart(at: Point, wide: f64, mass: f64) -> Point {
+    let half = (wide.max(0.01) / 2.0, 0.5);
+    let push = GRAVITY * mass.max(0.0) / dot(half, half).sqrt();
+    let along = |at: f64, half: f64| {
+        let off = ((at - half) / half).clamp(-1.0, 1.0);
+        push / half * off * (1.0 - off.powi(6))
+    };
+    (along(at.0, half.0), along(at.1, half.1))
+}
+
 /// Where a star is after some time, how fast it moves, and how much that
 /// changes in a second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -827,15 +846,42 @@ impl Add for Bulk {
 #[cfg(test)]
 mod tests {
     use super::{
-        captures, drift, fly, force, gathered, horizon, huddle, middle, pull, scatter, shove,
-        sinks, span, spiral, spirals, stride, tears, Body, Bulk, Currents, Dice, Duration, Flight,
-        Gathering, Matter, Point, Pulls, Swarm, Well, BLAST, CLOSE, COMMON, GRAVITY, HEFT, HUDDLE,
-        KICK, LIGHT, NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
+        apart, captures, dot, drift, fly, force, gathered, horizon, huddle, middle, plus, pull,
+        scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, Body, Bulk, Currents,
+        Dice, Duration, Flight, Gathering, Matter, Point, Pulls, Swarm, Well, BLAST, CLOSE, COMMON,
+        GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
     };
     use crate::stellar::steps;
 
     fn close(left: f64, right: f64) -> bool {
         (left - right).abs() < 1e-9
+    }
+
+    #[test]
+    fn expansion_makes_up_for_the_pull_of_a_sky_filled_evenly() {
+        let (wide, across) = (1.6, 160);
+        let each = 2000.0 / f64::from(across * 100);
+        let pulled = |at: Point| {
+            (0..across * 100).fold((0.0, 0.0), |sum, one| {
+                let place = (
+                    (f64::from(one % across) + 0.5) / 100.0,
+                    (f64::from(one / across) + 0.5) / 100.0,
+                );
+                plus(sum, scaled(pull(at, place, each, 0.01), GRAVITY))
+            })
+        };
+        for at in [(0.95, 0.5), (0.8, 0.6), (0.65, 0.42)] {
+            let (pulled, pushed) = (pulled(at), apart(at, wide, 2000.0));
+            let left = plus(pulled, pushed);
+            let share = (dot(left, left) / dot(pulled, pulled)).sqrt();
+            assert!(share < 0.2, "{share} of the pull is left at {at:?}");
+        }
+        // It presses nothing against the edges, and moves nothing in the
+        // very middle.
+        for still in [(0.8, 0.5), (0.0, 0.5), (1.6, 0.5), (0.8, 0.0), (0.8, 1.0)] {
+            let push = apart(still, wide, 2000.0);
+            assert!(dot(push, push) < 1e-20, "{push:?} at {still:?}");
+        }
     }
 
     #[test]
