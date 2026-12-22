@@ -1,10 +1,10 @@
 [package]
-name = "fireflies"
+name = "starburst"
 version = "0.0.0"
 edition = "2021"
 publish = false
 license = "Apache-2.0 OR MIT"
-description = "A meadow of supervised Acton actors that synchronize their flashes in a browser tab."
+description = "Galaxies of supervised Acton actors: stars that heat each other with messages and go supernova, in a browser tab."
 
 [lib]
 crate-type = ["cdylib", "rlib"]

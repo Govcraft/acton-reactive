@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Starburst: Erlang-style actors in a browser tab</title>
+  <meta name="description" content="Three galaxies of supervised Acton actors in one browser tab. Every star is an actor, starlight and supernova shocks are messages, and clusters form new stars where old ones exploded.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2306070f'/%3E%3Ccircle cx='8' cy='8' r='2.6' fill='%23ffe3a8'/%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='%23a8c5ff' stroke-width='.8'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/bodoni-moda-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <section class="sky" id="sky">
+      <header class="intro">
+        <h1>Starburst</h1>
+        <div class="words">
+          <p class="lede">Every star is an actor running in this tab. Its light, its wind and the shock of its supernova are messages to the stars around it. Hold the pointer on a star to pour heat into it.</p>
+          <ul class="note" id="note" hidden>
+            <li><span class="figure" id="stars">0</span> stars in <span class="figure" id="clusters">0</span> clusters</li>
+            <li><span class="figure" id="rate">0</span> messages handled a second</li>
+            <li><span class="figure" id="novae">0</span> supernovae, <span class="figure" id="formed">0</span> stars formed again</li>
+          </ul>
+          <p class="notice" id="notice" role="status">Loading the actor runtime.</p>
+        </div>
+      </header>
+      <canvas id="lights" role="img" aria-label="Three galaxies of a few thousand stars. Stars brighten, change colour and now and then explode in a ring of light."></canvas>
+      <canvas id="marks" aria-hidden="true"></canvas>
+      <div class="galaxy" id="galaxy-0" hidden>
+        <h2>One for one</h2>
+        <p>A star that explodes is replaced. Its cluster carries on.</p>
+        <p class="count" id="count-0"></p>
+      </div>
+      <div class="galaxy" id="galaxy-1" hidden>
+        <h2>One for all</h2>
+        <p>One supernova collapses its whole cluster, and all of it forms again.</p>
+        <p class="count" id="count-1"></p>
+      </div>
+      <div class="galaxy" id="galaxy-2" hidden>
+        <h2>Rest for one</h2>
+        <p>A supernova takes along every star its cluster formed after it.</p>
+        <p class="count" id="count-2"></p>
+      </div>
+      <aside class="label" id="label" hidden>
+        <p class="label-name" id="label-name"></p>
+        <p id="label-life"></p>
+        <p id="label-matter"></p>
+        <p id="label-heat"></p>
+        <p id="label-care"></p>
+        <p class="label-ern" id="label-ern"></p>
+      </aside>
+    </section>
+
+    <section class="laws" aria-labelledby="laws-lead">
+      <p class="lead" id="laws-lead">Move a slider and one broadcast changes the laws for every star.</p>
+      <form class="dials" id="dials">
+        <label class="dial">
+          <span class="dial-name">Shock of a supernova</span>
+          <output for="shock" id="shock-out"></output>
+          <input type="range" id="shock" min="5" max="100" step="1" value="30">
+        </label>
+        <label class="dial">
+          <span class="dial-name">Time to cool down</span>
+          <output for="cooling" id="cooling-out"></output>
+          <input type="range" id="cooling" min="500" max="20000" step="100" value="4000">
+        </label>
+        <label class="dial">
+          <span class="dial-name">Newborn giants</span>
+          <output for="giants" id="giants-out"></output>
+          <input type="range" id="giants" min="0" max="30" step="1" value="3">
+        </label>
+        <label class="dial">
+          <span class="dial-name">Stellar wind</span>
+          <output for="wind" id="wind-out"></output>
+          <input type="range" id="wind" min="0" max="100" step="1" value="4">
+        </label>
+        <button type="button" id="flare-all">Flare all three cores</button>
+      </form>
+    </section>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
