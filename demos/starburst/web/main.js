@@ -36,7 +36,7 @@ const DISC = 0.8;
 // root of the mass, and the horizon with the mass itself. The second
 // number is how far behind it the sky is, in the unit of every length.
 const LENS_REACH = 5;
-const LENS_DEPTH = 0.6;
+const LENS_DEPTH = 0.12;
 // Supernovae that can be drawn at once, after the stars. A busy sky has
 // more than a thousand clouds of gas at a time.
 const NOVAE = 2048;
