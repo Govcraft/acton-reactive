@@ -97,6 +97,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_mismatch_keeps_the_original_allocation_for_the_recipient() {
+        let original = Arc::new(vec![5_u8; 48]);
+        let mail = Payload::Shared(original.clone());
+        let mail = mail.into_value::<u16>().unwrap_err();
+        assert_eq!(Arc::strong_count(&original), 2);
+        let copy = mail.into_value::<Vec<u8>>().unwrap();
+        assert_eq!(copy, *original);
+        assert_ne!(copy.as_ptr(), original.as_ptr());
+        assert_eq!(Arc::strong_count(&original), 1);
+    }
+
+    #[test]
     fn large_and_overaligned_messages_keep_their_original_values() {
         #[derive(Debug, Clone)]
         #[repr(align(64))]
