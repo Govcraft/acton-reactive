@@ -78,9 +78,9 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             self.flush_due = Some(Box::pin(sleep_until(self.last_flush + wait)));
         }
         let flush_due = &mut self.flush_due;
-        let flush = poll_fn(|cx| match flush_due {
-            Some(due) => due.as_mut().poll(cx),
-            None => Poll::Pending,
+        let flush = poll_fn(|cx| {
+            let due = flush_due.as_mut();
+            due.map_or(Poll::Pending, |due| due.as_mut().poll(cx))
         });
         let mut envelope = futures_util::select_biased! {
             () = self.cancelled.as_mut().fuse() => {
