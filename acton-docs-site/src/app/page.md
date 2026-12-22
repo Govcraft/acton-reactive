@@ -22,6 +22,11 @@ with the state change.
 [deploy a Wasm module](/docs/distributed/wasm-actors), or run the
 [ESP32 Wi-Fi monitor](/docs/distributed/esp32-monitor) through a gateway.
 
+See it work before you install it. Hurt a cell in
+[Regrowth](/docs/demos/regrowth) to watch supervisors restart actors, or fill a
+sky with up to 500,000 of them in [Starburst](/docs/demos/starburst). Both run
+in your browser.
+
 {% quick-links %}
 
 {% quick-link title="Quick Start" icon="installation" href="/docs/quick-start/installation" description="Get running in 5 minutes." /%}

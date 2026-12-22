@@ -147,7 +147,7 @@ h1 {
   pointer-events: none;
 }
 
-/* What each galaxy does when a star explodes, written under it. */
+/* What a star says of itself, beside the pointer. */
 
 .label {
   position: absolute;
@@ -181,96 +181,43 @@ h1 {
   color: #4a4f68;
 }
 
+.docs {
+  position: absolute;
+  top: var(--gutter);
+  right: var(--gutter);
+  z-index: 2;
+  color: var(--starlight);
+  text-underline-offset: 0.2em;
+  text-shadow: 0 0 0.35em #000, 0 0 1.1em #000;
+}
+
+.docs:hover {
+  color: #fff;
+}
+
+.docs:focus-visible {
+  outline: 2px solid var(--rigel);
+  outline-offset: 3px;
+}
+
 /* The laws. */
 
 .laws {
   position: relative;
   z-index: 2;
-  padding: 0.7rem 0 0.9rem;
+  display: grid;
+  grid-template-columns: minmax(12rem, 26rem) 1fr auto;
+  gap: 0.6rem clamp(1rem, 2.2vw, 2rem);
+  align-items: center;
+  padding: 0.7rem var(--gutter) 0.9rem;
   background: rgb(0 0 0 / 0.86);
   border-top: 1px solid rgb(236 230 214 / 0.14);
-}
-
-.care {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem clamp(1rem, 2.2vw, 2rem);
-  align-items: center;
-  padding: 0 var(--gutter) 0.7rem;
-}
-
-.care fieldset {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 0.75rem;
-  align-items: center;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.care legend {
-  float: left;
-  padding: 0;
-  font-size: 0.9375rem;
-}
-
-/* Three ways to restart, one of them lit. */
-.care label {
-  cursor: pointer;
-}
-
-.care input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.care label span {
-  display: block;
-  padding: 0.3rem 0.75rem 0.35rem;
-  border: 1px solid rgb(236 230 214 / 0.4);
-  border-radius: 2px;
-  font: 600 0.875rem/1.2 var(--text);
-  color: var(--dust);
-}
-
-.care label:hover span {
-  border-color: var(--starlight);
-  color: var(--starlight);
-}
-
-.care input:checked + span {
-  border-color: var(--sun);
-  background: var(--sun);
-  color: #0b0e20;
-}
-
-.care input:focus-visible + span {
-  outline: 2px solid var(--rigel);
-  outline-offset: 3px;
-}
-
-.care-says {
-  flex: 1 1 18rem;
-  font-size: 0.8125rem;
-  color: var(--dust);
-  text-wrap: pretty;
 }
 
 .lead {
   font-size: 0.8125rem;
   color: var(--dust);
   text-wrap: pretty;
-}
-
-.dials {
-  display: grid;
-  grid-template-columns: minmax(12rem, 26rem) auto;
-  gap: 0.6rem clamp(1rem, 2.2vw, 2rem);
-  align-items: center;
-  padding: 0 var(--gutter);
 }
 
 .dial {
@@ -386,7 +333,12 @@ input[type="range"]:focus-visible {
     margin-top: -130vw;
   }
 
-  .dials {
+  .laws {
     grid-template-columns: 1fr;
+    justify-items: start;
+  }
+
+  .dial {
+    width: 100%;
   }
 }

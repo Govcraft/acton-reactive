@@ -1,3 +1,5 @@
 node_modules/
 out/
 .next/
+# Built from /demos by scripts/build-demos.py
+/public/demos/

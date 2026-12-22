@@ -1,5 +1,5 @@
 .PHONY: prepare-release package-release check-scheduler check-distributed check-edge check-esp32c6 emulate-esp32c6
-.PHONY: check-wasi check-web starburst regrowth
+.PHONY: check-wasi check-web starburst regrowth docs-demos
 .PHONY: publish-all publish-test publish-macro publish-reactive publish-force
 
 # The default target only builds and verifies local release artifacts.
@@ -80,6 +80,11 @@ regrowth:
 	wasm-pack build demos/regrowth --target web --release --no-pack --out-dir web/pkg -- --locked
 	@echo "The tissues are at http://localhost:8789. Ctrl-C stops the server."
 	python3 -m http.server 8789 --bind 127.0.0.1 --directory demos/regrowth/web
+
+# Builds both demos into the docs site, which serves them under /demos.
+# Requires the same tools as the sky.
+docs-demos:
+	python3 -B acton-docs-site/scripts/build-demos.py
 
 # Host-only checks never access a serial port or Wi-Fi credentials.
 check-edge:

@@ -1,4 +1,5 @@
 import { Callout } from '@/components/Callout'
+import { Demo } from '@/components/DemoLink'
 import { QuickLink, QuickLinks } from '@/components/QuickLinks'
 
 const tags = {
@@ -13,6 +14,15 @@ const tags = {
       },
     },
     render: Callout,
+  },
+  demo: {
+    selfClosing: true,
+    attributes: {
+      name: { type: String, required: true },
+      title: { type: String, required: true },
+      alt: { type: String, required: true },
+    },
+    render: Demo,
   },
   figure: {
     selfClosing: true,
