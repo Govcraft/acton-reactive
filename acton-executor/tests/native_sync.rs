@@ -285,6 +285,28 @@ fn concurrent_modifications_are_serialized_and_the_final_state_survives_close() 
 }
 
 #[test]
+fn cancellation_follows_the_live_children_after_sibling_churn() {
+    let root = CancellationToken::new();
+    let branch = root.child_token();
+    let mut keep = Vec::new();
+    for _ in 0..4 {
+        let children: Vec<_> = (0..2048).map(|_| branch.child_token()).collect();
+        // Leave holes in the first slots and in the index, retain a few
+        // descendants, and let every intermediate handle go.
+        for child in children.iter().skip(1).step_by(257) {
+            keep.push(child.child_token());
+        }
+        drop(children);
+    }
+    let sibling = root.child_token();
+    drop(branch);
+    assert!(keep.iter().all(|token| !token.is_cancelled()));
+    root.cancel();
+    assert!(keep.iter().all(CancellationToken::is_cancelled));
+    assert!(sibling.is_cancelled());
+}
+
+#[test]
 fn children_cancel_independently_and_survive_intermediate_drops() {
     let root = CancellationToken::new();
     let branch = root.child_token();

@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     future::Future,
+    panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,13 +15,107 @@ use super::super::waiters::{Ticket, Waiters};
 
 // Registration keys are private to a parent. The weak reference keeps its
 // allocation's address unique until the entry is removed.
-type Children = BTreeMap<usize, Weak<Node>>;
+#[derive(Default)]
+enum Children {
+    #[default]
+    Empty,
+    One(Weak<Node>),
+    Branch(Box<Siblings>),
+}
+
+// Keep a handful of siblings in one allocation. A busy root also needs
+// efficient removal in any order as actors stop and are replaced.
+#[derive(Default)]
+struct Siblings {
+    first: [Option<Weak<Node>>; 4],
+    overflow: BTreeMap<usize, Weak<Node>>,
+}
+
+impl Siblings {
+    fn insert(&mut self, child: Weak<Node>) {
+        if let Some(slot) = self.first.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(child);
+        } else {
+            self.overflow.insert(child.as_ptr().addr(), child);
+        }
+    }
+
+    fn remove(&mut self, key: usize) {
+        for slot in &mut self.first {
+            if slot.as_ref().is_some_and(|c| c.as_ptr().addr() == key) {
+                *slot = None;
+                return;
+            }
+        }
+        self.overflow.remove(&key);
+        if self.overflow.is_empty() {
+            // BTreeMap retains its last node after removal.
+            self.overflow = BTreeMap::new();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.overflow.is_empty() && self.first.iter().all(Option::is_none)
+    }
+}
+
+impl Children {
+    fn insert(&mut self, node: &Arc<Node>) {
+        let child = Arc::downgrade(node);
+        match self {
+            Self::Empty => *self = Self::One(child),
+            Self::One(first) => {
+                let mut branch = Box::<Siblings>::default();
+                branch.first[0] = Some(std::mem::take(first));
+                branch.first[1] = Some(child);
+                *self = Self::Branch(branch);
+            }
+            Self::Branch(index) => index.insert(child),
+        }
+    }
+
+    fn remove(&mut self, key: usize) {
+        match self {
+            Self::One(child) if child.as_ptr().addr() == key => *self = Self::Empty,
+            Self::Branch(index) => {
+                index.remove(key);
+                if index.is_empty() {
+                    *self = Self::Empty;
+                }
+            }
+            Self::Empty | Self::One(_) => {}
+        }
+    }
+
+    fn append_live(self, pending: &mut Vec<Arc<Node>>) {
+        match self {
+            Self::Empty => {}
+            Self::One(child) => {
+                if let Some(node) = child.upgrade() {
+                    pending.push(node);
+                }
+            }
+            Self::Branch(index) => {
+                let Siblings { first, overflow } = *index;
+                pending.reserve(overflow.len() + first.iter().flatten().count());
+                let all = first.into_iter().flatten().chain(overflow.into_values());
+                pending.extend(all.filter_map(|child| child.upgrade()));
+            }
+        }
+    }
+}
+
+struct State {
+    waiters: Waiters,
+    children: Children,
+}
 
 struct Node {
     cancelled: AtomicBool,
-    waiters: Mutex<Waiters>,
-    children: Mutex<Children>,
-    propagation: Mutex<()>,
+    state: Mutex<State>,
+    // This gate serializes tree walks. It protects no user data, and no
+    // waker runs until the walk has released it.
+    propagation: AssertUnwindSafe<parking_lot::Mutex<()>>,
     // Keep the path to the root alive even when an intermediate handle is
     // dropped. The reverse edges are weak so descendants can leave at once.
     parent: Option<Arc<Self>>,
@@ -30,32 +125,30 @@ impl Node {
     const fn new(parent: Option<Arc<Self>>, cancelled: bool) -> Self {
         Self {
             cancelled: AtomicBool::new(cancelled),
-            waiters: Mutex::new(Waiters::new()),
-            children: Mutex::new(BTreeMap::new()),
-            propagation: Mutex::new(()),
+            state: Mutex::new(State {
+                waiters: Waiters::new(),
+                children: Children::Empty,
+            }),
+            propagation: AssertUnwindSafe(parking_lot::Mutex::new(())),
             parent,
         }
     }
 
-    fn children(&self) -> MutexGuard<'_, Children> {
-        self.children.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn waiters(&self) -> MutexGuard<'_, Waiters> {
-        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wakes everybody who waits. The signal is already set, and a waiter
     /// checks it under the same lock before it registers, so none is missed.
     fn announce(&self) {
-        let waiters = self.waiters().close();
+        let waiters = self.lock().waiters.close();
         waiters.wake_all();
     }
 
     fn mark(&self) -> Children {
-        let mut children = self.children();
+        let mut state = self.lock();
         self.cancelled.store(true, Ordering::Release);
-        std::mem::take(&mut *children)
+        std::mem::take(&mut state.children)
     }
 
     fn mark_subtree(&self) -> Option<Vec<Arc<Self>>> {
@@ -66,23 +159,16 @@ impl Node {
         while let Some(parent) = &root.parent {
             root = parent;
         }
-        let _propagation = root
-            .propagation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _propagation = root.propagation.lock();
         if self.cancelled.load(Ordering::Acquire) {
             return None;
         }
         // Iterate rather than recurse through deep supervision trees.
-        let mut pending = self
-            .mark()
-            .into_values()
-            .filter_map(|child| child.upgrade())
-            .collect::<Vec<_>>();
+        let mut pending = Vec::new();
+        self.mark().append_live(&mut pending);
         let mut cursor = 0;
         while cursor < pending.len() {
-            let children = pending[cursor].mark();
-            pending.extend(children.into_values().filter_map(|child| child.upgrade()));
+            pending[cursor].mark().append_live(&mut pending);
             cursor += 1;
         }
         Some(pending)
@@ -96,7 +182,7 @@ impl Drop for Node {
         let mut key = std::ptr::from_ref(self).addr();
         let mut ancestor = self.parent.take();
         while let Some(parent) = ancestor {
-            parent.children().remove(&key);
+            parent.lock().children.remove(key);
             key = Arc::as_ptr(&parent).addr();
             ancestor = Arc::into_inner(parent).and_then(|mut node| node.parent.take());
         }
@@ -140,15 +226,15 @@ impl CancellationToken {
             return Self::new();
         };
         // Linearize registration with the parent's detach in Node::mark.
-        let mut children = parent.children();
+        let mut state = parent.lock();
         if self.is_cancelled() {
-            drop(children);
+            drop(state);
             return Self(Some(Arc::new(Node::new(None, true))));
         }
 
         let node = Arc::new(Node::new(Some(Arc::clone(parent)), false));
-        children.insert(Arc::as_ptr(&node).addr(), Arc::downgrade(&node));
-        drop(children);
+        state.children.insert(&node);
+        drop(state);
         Self(Some(node))
     }
 
@@ -214,11 +300,11 @@ impl Future for WaitForCancellationFutureOwned {
             return Poll::Pending;
         };
         if let Some(id) = *key {
-            let waiters = node.waiters();
+            let state = node.lock();
             if token.is_cancelled() {
                 return Poll::Ready(());
             }
-            if waiters.will_wake(id, cx.waker()) {
+            if state.waiters.will_wake(id, cx.waker()) {
                 return Poll::Pending;
             }
         } else if token.is_cancelled() {
@@ -227,13 +313,13 @@ impl Future for WaitForCancellationFutureOwned {
         // A foreign waker's clone or drop may reenter this token. Neither
         // runs under its lock, including on the early return below.
         let wake = cx.waker().clone();
-        let mut waiters = node.waiters();
+        let mut state = node.lock();
         // Checked under the lock that announce takes after setting the signal.
         if token.is_cancelled() {
             return Poll::Ready(());
         }
-        let old = waiters.register(key, wake);
-        drop(waiters);
+        let old = state.waiters.register(key, wake);
+        drop(state);
         drop(old);
         Poll::Pending
     }
@@ -242,7 +328,7 @@ impl Future for WaitForCancellationFutureOwned {
 impl Drop for WaitForCancellationFutureOwned {
     fn drop(&mut self) {
         if let (Some(node), Some(key)) = (&self.token.0, self.key) {
-            let old = node.waiters().remove(key);
+            let old = node.lock().waiters.remove(key);
             drop(old);
         }
     }
