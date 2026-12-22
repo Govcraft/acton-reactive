@@ -13,6 +13,9 @@ const CARE = [
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
 const MOST = 12000;
+// How many stars one worker looks after, and how the sky can be divided.
+const STARS_A_WORKER = 12500;
+const GRIDS = [[1, 1], [2, 1], [2, 2], [3, 2], [4, 2]];
 // How many words the actors say one thing in.
 const WORDS = 7;
 // How many stars fill a window. A sky of more is drawn no smaller: it goes
@@ -429,6 +432,16 @@ function explain(problem) {
 }
 
 /** Everything the actors have reported about one sky, and what is drawn of it. */
+/**
+ * How many workers look after a sky of so many stars, in columns and rows.
+ * Some cores are left for the page and for whatever else is running.
+ */
+function grid(stars) {
+  const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
+  const wanted = Math.min(cores, stars / STARS_A_WORKER);
+  return GRIDS.find(([across, down]) => across * down >= wanted) ?? GRIDS.at(-1);
+}
+
 function blank() {
   const floats = () => new Float32Array(MOST);
   return {
@@ -444,6 +457,8 @@ function blank() {
     kind: new Uint8Array(MOST),
     // The cluster that supervises it, or -1 for the sky.
     cluster: new Int32Array(MOST).fill(-1),
+    // The worker that told of it last.
+    host: new Uint8Array(MOST),
     turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
     // The way it said it would take, from where it is told to be: how the
@@ -460,7 +475,7 @@ function blank() {
     drawn: { light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     // Where and when stars exploded, the newest over the oldest.
     blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, supernova: false, vigour: 0, form: 0, hydrogen: 0, helium: 0 })),
-    clusters: [],
+    clusters: new Map(),
     // How many clouds of gas stars have left, and how many of them in a
     // supernova.
     blown: 0,
@@ -468,9 +483,6 @@ function blank() {
     supernovae: 0,
     reformed: 0,
     met: 0,
-    medium: 0,
-    started: 0,
-    ready: false,
   };
 }
 
@@ -479,8 +491,10 @@ async function open() {
     explain("A browser will not load WebAssembly from a file. Run “make starburst” in the repository and open the address it prints.");
     return;
   }
+  let module;
   try {
-    await init();
+    module = await WebAssembly.compile(await (await fetch(new URL("./pkg/starburst_bg.wasm", import.meta.url))).arrayBuffer());
+    await init({ module_or_path: module });
   } catch (error) {
     explain(`The actor runtime did not load: ${error.message}. Run “make starburst” to build it, then reload.`);
     return;
@@ -634,7 +648,8 @@ async function open() {
   // The sky that is running, and what was asked of it.
   const crowd = $("stars");
   crowd.max = MOST;
-  let field = null;
+  // The workers that look after it, each a patch.
+  let hosts = [];
   let s = blank();
   let stars = 0;
   // How large it is, in the unit the actors measure in.
@@ -654,7 +669,7 @@ async function open() {
 
   /** Starts a sky. The same seed scatters the same stars. */
   function dawn(fresh) {
-    if (field) field.free();
+    for (const host of hosts) host.worker.terminate();
     if (fresh || stars === 0) {
       seed = fresh ? crypto.getRandomValues(new Uint32Array(1))[0] : seed;
       stars = Number(crowd.value);
@@ -663,14 +678,61 @@ async function open() {
     s = blank();
     looks.fill(-1);
     hover(-1);
-    field = new Field(stars, shape, care, seed);
     shown = Math.min(WIDEST_VIEW, Math.sqrt(windowful() / stars));
-    [wide, tall] = Array.from(field.extent(), (side) => side * shown);
-    handledBefore = field.handled();
+    [wide, tall] = Array.from(Field.extent(stars, shape), (side) => side * shown);
+    hosts = staff(...grid(stars));
+    handledBefore = 0;
     rate = 0;
     notice.hidden = false;
     $("note").hidden = true;
   }
+
+  /** Starts a worker for each patch of the sky. */
+  function staff(across, down) {
+    const all = Array.from({ length: across * down }, (_, nth) => {
+      const worker = new Worker(new URL("./patch.js", import.meta.url), { type: "module" });
+      const host = { worker, handled: 0, punctuality: [0, 0, 0], memory: 0, medium: 0, started: 0, ready: false, trouble: undefined, portrait: undefined };
+      worker.addEventListener("message", ({ data }) => {
+        // What a sky that was given up still had to say.
+        if (hosts !== all) return;
+        if (data.words) listen(data.words, nth, performance.now());
+        Object.assign(host, { ...data, words: undefined, letters: undefined, trouble: host.trouble ?? data.trouble });
+        if (data.portrait) describe(data.portrait);
+        // Only now, so that whatever a star does in its next patch is told
+        // of after what it did in this one.
+        pass(all, data.letters ?? []);
+      });
+      worker.addEventListener("error", (event) => {
+        host.trouble ??= event.message || "a worker did not start";
+      });
+      worker.postMessage({ module, open: [stars, shape, care, seed, nth, across, down] });
+      return host;
+    });
+    return all;
+  }
+
+  /** Gives every letter to the worker whose number it begins with. */
+  function pass(all, letters) {
+    const bags = new Map();
+    for (const letter of letters) {
+      const bag = bags.get(letter[0]) ?? [];
+      bag.push(letter.subarray(1));
+      bags.set(letter[0], bag);
+    }
+    for (const [nth, bag] of bags) all[nth].worker.postMessage({ letters: bag }, bag.map((letter) => letter.buffer));
+  }
+
+  /** Pours heat into these stars: `percent` of what a star can take. */
+  function heat(under, percent) {
+    hosts.forEach(({ worker }, nth) => {
+      const own = under.filter((star) => s.host[star] === nth);
+      if (own.length > 0) worker.postMessage({ heat: { stars: Uint32Array.from(own), percent } });
+    });
+  }
+
+  /** Asks a star to describe itself. */
+  const inspect = (star) => hosts[s.host[star]].worker.postMessage({ inspect: star });
+  const sum = (count) => hosts.reduce((total, host) => total + count(host), 0);
 
   function fit() {
     width = canvas.clientWidth;
@@ -712,31 +774,30 @@ async function open() {
     way.turnY[who] = (vy + thenY - 2 * wholeY) / lasts ** 2;
   }
 
-  /** Takes in everything the actors reported since the last call. */
-  function listen(now) {
-    const words = field.sightings();
+  /** Takes in what the actors of a worker reported. */
+  function listen(words, nth, now) {
     for (let index = 0; index + WORDS <= words.length; index += WORDS) {
       const [first, b, c, d] = [words[index], words[index + 1], words[index + 2], words[index + 3]];
       const kind = first >>> 28;
       const who = first & 0xffffff;
       if (kind === 2) {
-        s.started = who;
+        hosts[nth].started = who;
       } else if (kind === 10) {
-        s.ready = true;
+        hosts[nth].ready = true;
       } else if (kind === 9) {
-        s.medium = b / 256;
+        hosts[nth].medium = b / 256;
       } else if (kind === 5) {
         const [x, y] = settle(b);
-        s.clusters[who] = { x, y, radius: grain, told: { x, y, radius: grain }, members: 0, stars: 0, cloud: 0, cloudDrawn: 0, metals: 0 };
+        s.clusters.set(who, { x, y, radius: grain, told: { x, y, radius: grain }, members: 0, stars: 0, cloud: 0, cloudDrawn: 0, metals: 0 });
       } else if (kind === 8) {
-        const cluster = s.clusters[who];
+        const cluster = s.clusters.get(who);
         if (!cluster) continue;
         cluster.stars = (b & 0xffff) / 64;
         cluster.cloud = (b >>> 16) / 64;
         cluster.members = c & 0xffff;
         cluster.metals = ((c >>> 16) & 255) / 255;
       } else if (kind === 12) {
-        const cluster = s.clusters[who];
+        const cluster = s.clusters.get(who);
         if (!cluster) continue;
         const [x, y] = settle(b);
         cluster.told = { x, y, radius: (c & 0xffff) / 65535 };
@@ -745,12 +806,13 @@ async function open() {
         for (let star = 0; star < MOST; star += 1) {
           if (s.cluster[star] === who) s.cluster[star] = -1;
         }
-        delete s.clusters[who];
+        s.clusters.delete(who);
       } else if (who >= MOST) {
         continue;
       } else if (kind === 1) {
         follow(who, words, index);
         s.seenAt[who] = now;
+        s.host[who] = nth;
         // How much light it gives off and how hot it is, both by factors.
         s.told.light[who] = (d & 255) / 255;
         s.told.warmth[who] = ((d >>> 8) & 255) / 255;
@@ -861,7 +923,7 @@ async function open() {
     if (star === hovered) return;
     hovered = star;
     if (star < 0) $("label").hidden = true;
-    else field.inspect(star);
+    else inspect(star);
   }
 
   // How many pixels one unit is.
@@ -869,7 +931,7 @@ async function open() {
   const brush = () => Math.max(18, grain * zoom() * 3.5);
   const pour = () => {
     const under = near(brush());
-    if (under.length > 0) field.heat(Uint32Array.from(under), 16);
+    if (under.length > 0) heat(under, 16);
   };
 
   canvas.addEventListener("pointermove", (event) => hover(point(event)));
@@ -878,7 +940,7 @@ async function open() {
     canvas.setPointerCapture(event.pointerId);
     const star = point(event);
     hover(star);
-    if (star >= 0) field.heat(Uint32Array.of(star), 45);
+    if (star >= 0) heat([star], 45);
     clearInterval(pouring);
     pouring = setInterval(pour, 110);
   });
@@ -985,9 +1047,6 @@ async function open() {
     requestAnimationFrame(frame);
     const passed = Math.min(0.1, (now - before) / 1000);
     before = now;
-    listen(now);
-    const portrait = field.portrait();
-    if (portrait) describe(portrait);
 
     const ease = 1 - Math.exp(-passed * 7);
     const glide = 1 - Math.exp(-passed * 8);
@@ -1138,7 +1197,7 @@ async function open() {
     // The gas of each cluster: blue while it is as the universe made it,
     // rose once supernovae have enriched it.
     let count = 0;
-    for (const cluster of s.clusters) {
+    for (const cluster of s.clusters.values()) {
       if (!cluster || count >= mostClusters) continue;
       const index = count;
       count += 1;
@@ -1204,14 +1263,13 @@ async function open() {
   let rate = 0;
   function count() {
     const now = performance.now();
-    listen(now);
-    const handled = field.handled();
-    const fresh = ((handled - handledBefore) >>> 0) / Math.max(0.001, (now - countedAt) / 1000);
+    const handled = sum((host) => host.handled);
+    const fresh = Math.max(0, handled - handledBefore) / Math.max(0.001, (now - countedAt) / 1000);
     rate = rate === 0 ? fresh : rate * 0.6 + fresh * 0.4;
     handledBefore = handled;
     countedAt = now;
 
-    const trouble = field.trouble();
+    const trouble = hosts.find((host) => host.trouble)?.trouble;
     if (trouble) {
       explain(`The sky stopped: ${trouble}. Reload the page to start a new one.`);
       return;
@@ -1225,14 +1283,14 @@ async function open() {
       else bound += 1;
       holes += s.kind[star] === HOLE ? 1 : 0;
     }
-    if (!s.ready) {
-      notice.textContent = `Starting ${whole.format(stars)} stars. ${whole.format(s.started)} are waiting for first light.`;
+    if (!hosts.every((host) => host.ready)) {
+      notice.textContent = `Starting ${whole.format(stars)} stars. ${whole.format(sum((host) => host.started))} are waiting for first light.`;
     } else if (!notice.classList.contains("trouble")) {
       notice.hidden = true;
       $("note").hidden = false;
       $("free").textContent = whole.format(free);
       $("bound").textContent = whole.format(bound);
-      $("clusters").textContent = whole.format(s.clusters.filter(Boolean).length);
+      $("clusters").textContent = whole.format(s.clusters.size);
       $("rate").textContent = whole.format(Math.round(rate / 10) * 10);
       $("novae").textContent = whole.format(s.novae);
       $("supernovae").textContent = whole.format(s.supernovae);
@@ -1241,7 +1299,7 @@ async function open() {
       $("holes").textContent = whole.format(holes);
     }
     if (hovered >= 0) {
-      if (s.alive[hovered]) field.inspect(hovered);
+      if (s.alive[hovered]) inspect(hovered);
       else hover(-1);
     }
   }

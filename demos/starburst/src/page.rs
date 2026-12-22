@@ -46,7 +46,7 @@ impl Field {
         down: u32,
     ) -> Self {
         let extent = Extent::of(stars, shape.clamp(1.0 / WIDEST, WIDEST));
-        let dawn = Dawn {
+        let begun = Dawn {
             extent,
             stars: scatter(stars, extent, &mut Dice::new(u64::from(seed))),
             care: match care {
@@ -66,7 +66,7 @@ impl Field {
         let (reporter, reports) = unbounded_channel();
         let (complaints, troubles) = unbounded_channel();
         let (post, letters) = unbounded_channel();
-        let tending = tend(dawn, Laws::default(), watch.clone(), desk, reporter, post);
+        let tending = tend(begun, Laws::default(), watch.clone(), desk, reporter, post);
         drop(acton_web::spawn(async move {
             if let Err(trouble) = tending.await {
                 complaints.send(trouble.to_string()).ok();
@@ -83,9 +83,11 @@ impl Field {
         }
     }
 
-    /// How wide this sky is and how high, in the unit of every length.
-    pub fn extent(&self) -> Vec<f64> {
-        vec![self.extent.wide, self.extent.tall]
+    /// How wide the sky of so many stars is and how high, in the unit of
+    /// every length.
+    pub fn extent(stars: u32, shape: f64) -> Vec<f64> {
+        let extent = Extent::of(stars, shape.clamp(1.0 / WIDEST, WIDEST));
+        vec![extent.wide, extent.tall]
     }
 
     /// Everything seen since the last call, seven words per sighting. The
