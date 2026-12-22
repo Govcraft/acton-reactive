@@ -18,6 +18,7 @@ COUNTS = {
     "shared": 1024,
     "supervised": 1024,
     "watched": 1024,
+    "families": 256,
     "lifecycle": 512,
     "clone": 16384,
     "send": 2048,

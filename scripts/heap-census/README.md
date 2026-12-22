@@ -40,6 +40,7 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `shared` | One live counter sharing the same two handlers through a `Behavior` |
 | `supervised` | One live child following the shared behavior, with its observer dropped |
 | `watched` | The same child with a retained `SupervisedChild` observer |
+| `families` | One live parent and its single adopted child, including the parent's registry |
 | `lifecycle` | One actor created, started and stopped in a shared system |
 | `clone` | One handle cloned and dropped |
 | `send` | One increment processed by a synchronous mutable handler |

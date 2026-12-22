@@ -17,6 +17,7 @@ pub const CASES: &[&str] = &[
     "shared",
     "supervised",
     "watched",
+    "families",
     "lifecycle",
     "clone",
     "send",
@@ -190,6 +191,26 @@ async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     run.sample(profile, u64::from(run.count))
 }
 
+// A separate parent for every child exposes per-parent costs that disappear
+// when one supervisor shares its registry across thousands of children.
+async fn families(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let mut handles = Vec::with_capacity(run.count as usize);
+    let profile = run.begin();
+    for _ in 0..run.count {
+        let parent = counter(app).await;
+        let mut child = app.new_actor::<Counter>();
+        configure(&mut child);
+        let child = parent.supervise(child).await.expect("start child");
+        // The parent's request follows registration in the same inbox.
+        verify(&parent, 0).await;
+        verify(&child, 0).await;
+        handles.push((parent, child));
+    }
+    runtime::task::yield_now().await;
+    black_box(&handles);
+    run.sample(profile, u64::from(run.count))
+}
+
 async fn send_batch<M: acton_reactive::prelude::ActonMessage + Copy>(
     handle: &ActorHandle,
     message: M,
@@ -333,6 +354,7 @@ pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime
             population(run, app).await
         }
         "broadcast" | "broadcast_warm" => broadcast(run, app).await,
+        "families" => families(run, app).await,
         "send_16" => fixed_batch::<16>(run, app).await,
         "send_128" => fixed_batch::<128>(run, app).await,
         "ask_bytes" => ask_bytes(run, app).await,
