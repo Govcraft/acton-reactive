@@ -12,10 +12,12 @@ const CARE = [
   { how: "one for all", says: "The whole cluster collapses, and every star in it forms again." },
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
-const MOST = 100000;
+const MOST = 500000;
 // How many stars one worker looks after, and how the sky can be divided.
 const STARS_A_WORKER = 8500;
-const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3]];
+// How many stars to start with for each core that is free.
+const STARS_A_CORE = 25000;
+const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3], [4, 4]];
 // How many words the actors say one thing in.
 const WORDS = 7;
 // How many stars fill a window. A sky of more is drawn no smaller: it goes
@@ -492,6 +494,13 @@ function blank() {
     // Whether it was in the window last time, and whether it has only just
     // formed.
     inView: new Uint8Array(MOST),
+    // The stars whose way comes near the window, in no order, and whether a
+    // star is one of them and is on this list. Of all the others the page
+    // only knows that they are there.
+    near: new Uint8Array(MOST),
+    listed: new Uint8Array(MOST),
+    list: new Uint32Array(MOST),
+    listing: 0,
     fresh: new Uint8Array(MOST),
     // Which star has the number now, counted up with each new one, and
     // which one had the number of the star that this one became part of.
@@ -887,6 +896,21 @@ async function open() {
   /** Two halves of a word, each a share of the most either way. */
   const moves = (word) => [((word & 0xffff) / 65535) * 2 - 1, ((word >>> 16) / 65535) * 2 - 1];
 
+  /** Whether a star comes anywhere near the window until its next report. A
+   * singularity is seen from further off, by the light it bends. */
+  function passes(words, index, hole) {
+    const [x, y] = settle(words[index + 1]);
+    const [vx, vy] = moves(words[index + 2]);
+    const [toX, toY] = settle(words[index + 4]);
+    const [thenX, thenY] = moves(words[index + 5]);
+    const lasts = (words[index + 6] & 0xffff) / 8192;
+    // No way bends further from the straight line than this, and a star
+    // whose next report is late goes on as it was.
+    const bow = lasts * (Math.hypot(vx, vy) + Math.hypot(thenX, thenY)) * 0.5;
+    const room = Math.max(wide, tall) * (hole ? 0.8 : 0.25) + bow;
+    return Math.max(x, toX) > -room && Math.min(x, toX) < wide + room && Math.max(y, toY) > -room && Math.min(y, toY) < tall + room;
+  }
+
   /** Takes in the way that a star is going to take until its next report. */
   function follow(who, words, index) {
     const [x, y] = settle(words[index + 1]);
@@ -945,21 +969,9 @@ async function open() {
         s.flare[who] = b / 255;
         s.flaredAt[who] = now;
       } else if (kind === 1) {
-        follow(who, words, index);
-        s.seenAt[who] = now;
         s.host[who] = nth;
-        // How much light it gives off and how hot it is, both by factors.
-        s.told.light[who] = (d & 255) / 255;
-        s.told.warmth[who] = ((d >>> 8) & 255) / 255;
-        s.told.mass[who] = (((d >>> 16) & 255) / 255) ** 2 * 100;
         s.kind[who] = (d >>> 24) & 7;
-        s.told.swell[who] = (d >>> 27) / 31;
-        if (s.kind[who] === HOLE) {
-          // It gives off no light, and tells its mass more exactly.
-          s.told.light[who] = 0;
-          s.told.warmth[who] = 0;
-          s.told.mass[who] = (d & 0xffff) / 16;
-        }
+        s.near[who] = passes(words, index, s.kind[who] === HOLE) ? 1 : 0;
         if (!s.alive[who]) {
           // It starts dark where it is.
           s.alive[who] = 1;
@@ -969,6 +981,31 @@ async function open() {
           s.fresh[who] = 1;
           s.drawn.light[who] = 0;
           s.drawn.swell[who] = 0;
+        }
+        if (!s.near[who]) {
+          // Gas can drift in from here if it explodes, but no more than that.
+          const [x, y] = settle(b);
+          [places[who * 2], places[who * 2 + 1]] = [(x * width) / wide, y * zoom()];
+          [s.told.vx[who], s.told.vy[who]] = moves(c);
+          continue;
+        }
+        if (!s.listed[who]) {
+          s.listed[who] = 1;
+          s.list[s.listing] = who;
+          s.listing += 1;
+        }
+        follow(who, words, index);
+        s.seenAt[who] = now;
+        // How much light it gives off and how hot it is, both by factors.
+        s.told.light[who] = (d & 255) / 255;
+        s.told.warmth[who] = ((d >>> 8) & 255) / 255;
+        s.told.mass[who] = (((d >>> 16) & 255) / 255) ** 2 * 100;
+        s.told.swell[who] = (d >>> 27) / 31;
+        if (s.kind[who] === HOLE) {
+          // It gives off no light, and tells its mass more exactly.
+          s.told.light[who] = 0;
+          s.told.warmth[who] = 0;
+          s.told.mass[who] = (d & 0xffff) / 16;
         }
       } else if (kind === 3 || kind === 15) {
         // It exploded, or it only let its outer layers drift off.
@@ -1267,16 +1304,29 @@ async function open() {
     let points = 0;
     turn = (turn + 1) & 7;
     const { told, way, drawn } = s;
-    for (let star = 0; star < stars; star += 1) {
+    let listed = 0;
+    for (let nth = 0; nth < s.listing; nth += 1) {
+      const star = s.list[nth];
+      if (!s.near[star]) {
+        // It has gone too far away to come back before it says so.
+        s.listed[star] = 0;
+        s.inView[star] = 0;
+        s.placed[star] = 0;
+        continue;
+      }
+      s.list[listed] = star;
+      listed += 1;
       const lit = s.inView[star];
       // Nothing is fast enough to be missed if the page looks at what is
-      // far outside the window on every eighth frame only.
+      // outside the window on every eighth frame only.
       if (!lit && (star & 7) !== turn) continue;
       const px = star * 2;
       const py = px + 1;
       const fade = s.alive[star] ? 1 : 1 - (now - s.fadedAt[star]) / FADE_MS;
       if (fade <= 0) {
         s.inView[star] = 0;
+        s.listed[star] = 0;
+        listed -= 1;
         continue;
       }
       if (s.alive[star]) {
@@ -1379,6 +1429,7 @@ async function open() {
       if (now - s.flaredAt[star] < 6 * FLARE_MS && kind !== HOLE) looks[look] += fade * FLARE * s.flare[star] * Math.exp((s.flaredAt[star] - now) / FLARE_MS);
       looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
+    s.listing = listed;
     // Every star that is within a disc now feeds it, and so does one that
     // is falling into its middle. The window is laid out in tiles, each of
     // which knows the discs that reach into it.
@@ -1526,7 +1577,7 @@ async function open() {
 
   fit();
   // As many as this computer has cores for, until someone chooses.
-  crowd.value = Math.min(MOST, spareCores() * STARS_A_WORKER);
+  crowd.value = Math.min(MOST, spareCores() * STARS_A_CORE);
   show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
