@@ -34,6 +34,56 @@ impl Wake for Probe {
 }
 
 #[test]
+fn draining_a_busy_reader_frees_exactly_one_slot_per_read() {
+    let (tx, mut rx) = mpsc::channel(64);
+    for i in 0..64 {
+        tx.try_send(i).unwrap();
+    }
+    for i in 0..96 {
+        assert_eq!(rx.try_recv(), Ok(i));
+        assert_eq!(rx.len(), 63);
+        assert_eq!(tx.capacity(), 1);
+        tx.try_send(i + 64).unwrap();
+        assert!(tx.try_send(999).is_err());
+    }
+    rx.close();
+    for i in 96..160 {
+        assert_eq!(rx.try_recv(), Ok(i));
+    }
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(tx.capacity(), 64);
+}
+
+#[test]
+fn two_sends_sharing_a_waker_keep_separate_places_in_a_busy_queue() {
+    let (tx, mut rx) = mpsc::channel(16);
+    for i in 0..16 {
+        tx.try_send(i).unwrap();
+    }
+    assert_eq!(rx.try_recv(), Ok(0));
+    tx.try_send(16).unwrap();
+    let probe = Arc::new(Probe::default());
+    let waker = Waker::from(probe.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut send = pin!(tx.send(17));
+    {
+        // Both futures belong to one task. Cancelling the notified one
+        // must leave the other eligible to use the newly available slot.
+        let mut first = pin!(tx.send(18));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(pin!(rx.recv()).as_mut().poll(&mut cx), Poll::Ready(Some(1)));
+        assert_eq!(probe.count(), 1);
+    }
+    assert_eq!(probe.count(), 2);
+    assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    for i in 2..=17 {
+        assert_eq!(rx.try_recv(), Ok(i));
+    }
+    assert!(rx.is_empty());
+}
+
+#[test]
 fn a_waiting_send_keeps_one_large_value_and_returns_it_on_close() {
     const SIZE: usize = 4096;
     let (tx, mut rx) = mpsc::channel(1);
