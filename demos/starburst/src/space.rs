@@ -68,11 +68,17 @@ const CURRENT: f64 = 0.008;
 
 /// The speed at which things go round in the halo of dark matter that
 /// holds the sky together, well away from its middle.
-const HALO: f64 = 0.03;
+const HALO: f64 = 0.045;
 
 /// How far from the middle that pull is strongest, as a share of the way
 /// to the edge.
 const CORE: f64 = 1.0;
+
+/// How much of its speed a body loses to the dark matter in a second at
+/// most, in the middle of the sky, and how heavy one is that loses half of
+/// that.
+const DRAG: f64 = 0.2;
+const BURDEN: f64 = 100.0;
 
 /// How fast the first gas goes round in the halo, as a share of the speed
 /// that would keep it from falling in.
@@ -93,7 +99,7 @@ const LIGHT: f64 = 0.2;
 pub const GRAVITY: f64 = 6.0e-7;
 
 /// How many seconds a body far heavier than the stars around it takes to
-/// lose most of its speed to them. Nothing else ever slows a star down.
+/// lose most of its speed to them.
 const WAKE: f64 = 10.0;
 
 /// A body with one part in this many of the mass of its cluster is
@@ -564,6 +570,20 @@ pub fn halo(at: Point, sky: Extent) -> Point {
     let (off, core) = depth(at, sky);
     let pull = -HALO * HALO / (1.0 + dot(off, off));
     (pull * off.0 / core.0, pull * off.1 / core.1)
+}
+
+/// How much the dark matter slows a body that moves through it in a second.
+///
+/// It gathers behind a heavy body that passes and pulls it back. A star
+/// hardly notices. A singularity of hundreds of suns gives up its speed and
+/// sinks to the middle, as the heaviest one of a real galaxy does.
+pub fn drag(body: Body, speed: Point, sky: Extent) -> Point {
+    let (off, _) = depth(body.at, sky);
+    let mass = body.mass.max(0.0);
+    scaled(
+        speed,
+        -DRAG * mass / (mass + BURDEN) / (1.0 + dot(off, off)),
+    )
 }
 
 /// Where a star is after some time, how fast it moves, and how much that
@@ -1043,11 +1063,11 @@ impl Add for Bulk {
 #[cfg(test)]
 mod tests {
     use super::{
-        apart, approach, captures, dot, drift, fly, force, gathered, halo, horizon, huddle, middle,
-        plus, pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, width,
-        Body, Bulk, Currents, Dice, Duration, Extent, Flight, Gathering, Matter, Point, Pulls,
-        Swarm, Well, BLAST, CLOSE, COMMON, DENSITY, GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY,
-        SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
+        apart, approach, captures, dot, drag, drift, fly, force, gathered, halo, horizon, huddle,
+        middle, plus, pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears,
+        width, Body, Bulk, Currents, Dice, Duration, Extent, Flight, Gathering, Matter, Point,
+        Pulls, Swarm, Well, BLAST, CLOSE, COMMON, DENSITY, GRAVITY, HEFT, HUDDLE, KICK, LIGHT,
+        NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
     };
     use crate::stellar::steps;
 
@@ -1742,6 +1762,40 @@ mod tests {
             assert!(close(currents.at((along, 0.0)).1, 0.0));
             assert!(close(currents.at((along, SKY.tall)).1, 0.0));
         }
+    }
+
+    #[test]
+    fn dark_matter_brings_the_heaviest_bodies_to_the_middle_of_the_sky() {
+        // How far from the middle each still gets after a minute and a half,
+        // from the same place and with the same speed.
+        let swing = |mass: f64| {
+            let (mut at, mut speed, mut most) = ((0.3, 0.5), (0.0, 0.02), 0.0f64);
+            for step in 0..3600 {
+                let body = Body { at, mass };
+                let (dark, drag) = (halo(at, SKY), drag(body, speed, SKY));
+                let pulls = Pulls {
+                    steady: plus(dark, drag),
+                    ..Pulls::default()
+                };
+                let flight = fly(at, speed, &pulls, 0.05, SKY);
+                (at, speed) = (flight.at, flight.speed);
+                if step >= 1800 {
+                    most = most.max((at.0 - SKY.wide / 2.0).hypot(at.1 - SKY.tall / 2.0));
+                }
+            }
+            most
+        };
+        let (star, giant) = (swing(1.0), swing(500.0));
+        assert!(star > 0.3, "a star slowed down: {star}");
+        assert!(giant < 0.5 * star, "{giant} against {star}");
+        // It slows them all, whichever way they go, and never pushes.
+        let body = Body {
+            at: (0.4, 0.4),
+            mass: 200.0,
+        };
+        let slowed = drag(body, (0.03, -0.01), SKY);
+        assert!(slowed.0 < 0.0 && slowed.1 > 0.0);
+        assert_eq!(drag(body, (0.0, 0.0), SKY), (0.0, 0.0));
     }
 
     #[test]

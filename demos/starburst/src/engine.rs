@@ -36,9 +36,9 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    apart, approach, captures, fly, force, gathered, halo, huddle, scaled, shove, span, spirals,
-    stride, tears, Body, Bulk, Care, Currents, Extent, Gathering, Point, Pulls, Swarm, Well, BLAST,
-    CLEARANCE, COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
+    apart, approach, captures, drag, fly, force, gathered, halo, huddle, scaled, shove, span,
+    spirals, stride, tears, Body, Bulk, Care, Currents, Extent, Gathering, Point, Pulls, Swarm,
+    Well, BLAST, CLEARANCE, COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
     buried, burned, collapses, core, ending, forged, fuel, level, might, overgrown, overloaded,
@@ -2091,7 +2091,9 @@ impl Region {
         let mass = elsewhere.iter().map(|well| well.body.mass).sum();
         let around = apart(at, self.extent, mass);
         let mut pulls = Pulls::along(at, here.speed, here.next, wells);
-        for (x, y) in [steady, around, halo(at, self.extent)] {
+        let dark = halo(at, self.extent);
+        let drag = drag(here.body, here.speed, self.extent);
+        for (x, y) in [steady, around, dark, drag] {
             pulls.steady = (pulls.steady.0 + x, pulls.steady.1 + y);
         }
         let as_told = |star: u32| Some((star, chart.well(star, now)?));
