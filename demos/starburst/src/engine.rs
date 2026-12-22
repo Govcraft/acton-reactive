@@ -41,8 +41,8 @@ use crate::space::{
     NEARBY, QUORUM, TOUCH,
 };
 use crate::stellar::{
-    ending, level, overgrown, overloaded, remnant, steps, sweep, temperature, thirst, Kind, Laws,
-    EJECTED, FORGED, HAWKING, HEAVY, NURSERY, RAIN, SEED,
+    ending, level, overgrown, overloaded, remnant, spilt, steps, sweep, temperature, thirst, Kind,
+    Laws, EJECTED, FORGED, HAWKING, HEAVY, NURSERY, RAIN, SEED,
 };
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -740,7 +740,11 @@ struct Fuse {
 /// A star gives everything it is to the star it met.
 #[acton_message]
 #[derive(Copy)]
-struct Absorb(Bulk);
+struct Absorb {
+    bulk: Bulk,
+    // What it was.
+    kind: Kind,
+}
 
 /// A star is no more, and nothing is to be started in its place. Goes
 /// outwards to the sky, which hands out the numbers of stars.
@@ -1179,18 +1183,22 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     let report = watch.clone();
     star.mutate_on::<Absorb>(move |actor, ctx| {
         report.count();
-        let bulk = ctx.message().0;
+        let Absorb { mut bulk, kind } = *ctx.message();
         let model = &mut actor.model;
-        if model.stage.lives() {
-            model.coast(Instant::now());
-            *model += bulk;
-            report.report(model.looks());
-            kindle(actor);
-        } else {
+        if !model.stage.lives() {
             // Whoever keeps what it leaves gets this as well.
             model.matter += bulk.matter;
+            return Reply::ready();
         }
-        Reply::ready()
+        let gas = bulk
+            .matter
+            .take(spilt(model.kind, kind) * bulk.matter.mass());
+        model.coast(Instant::now());
+        *model += bulk;
+        report.report(model.looks());
+        let keeper = model.region.clone().or_else(|| model.sky.clone());
+        kindle(actor);
+        Reply::pending(async move { recover(keeper.as_ref(), gas).await })
     });
 }
 
@@ -1392,13 +1400,13 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         }
         model.stage = Stage::Leaving;
         model.warm(0.0, Instant::now());
-        let (star, bulk) = (model.id, model.bulk());
+        let (star, bulk, kind) = (model.id, model.bulk(), model.kind);
         model.matter = Matter::default();
         watch.report(Sighting::Merged { star, into: other });
         let (region, sky) = (model.region.take(), model.sky.clone());
         Reply::pending(async move {
             let mut lost = Matter::default();
-            carry(&into, Absorb(bulk), bulk.matter, &mut lost).await;
+            carry(&into, Absorb { bulk, kind }, bulk.matter, &mut lost).await;
             recover(sky.as_ref(), lost).await;
             if let Some(region) = region {
                 // Nobody is to start another star in its place.

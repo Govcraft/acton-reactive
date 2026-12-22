@@ -236,6 +236,19 @@ pub fn remnant(kind: Kind, mass: f64) -> Option<(Kind, f64)> {
     }
 }
 
+/// The share of a body that gets away as gas when another takes it in.
+///
+/// A singularity tears it apart first, and half of what is left of it is
+/// flung out again. Two singularities have nothing to tear, and stars
+/// simply become one.
+pub fn spilt(into: Kind, taken: Kind) -> f64 {
+    if into == Kind::Hole && taken != Kind::Hole {
+        0.5
+    } else {
+        0.0
+    }
+}
+
 /// Whether a body that does not burn has gathered so much that it
 /// changes: a white dwarf explodes, a neutron star collapses further.
 pub fn overgrown(kind: Kind, mass: f64) -> bool {
@@ -297,8 +310,8 @@ pub fn level(share: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ending, faded, level, overgrown, overloaded, remnant, rest, steps, temperature, thirst,
-        Dice, Duration, Kind, Laws, HEAVIEST, HEAVY, LIMIT, MASSIVE, THIRST,
+        ending, faded, level, overgrown, overloaded, remnant, rest, spilt, steps, temperature,
+        thirst, Dice, Duration, Kind, Laws, HEAVIEST, HEAVY, LIMIT, MASSIVE, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -307,6 +320,15 @@ mod tests {
 
     fn close(left: f64, right: f64) -> bool {
         (left - right).abs() < 1e-9
+    }
+
+    #[test]
+    fn only_what_a_singularity_tears_apart_spills_gas() {
+        for taken in [Kind::Star, Kind::Dwarf, Kind::Neutron] {
+            assert!((spilt(Kind::Hole, taken) - 0.5).abs() < 1e-12, "{taken:?}");
+            assert!(spilt(Kind::Star, taken).abs() < 1e-12, "{taken:?}");
+        }
+        assert!(spilt(Kind::Hole, Kind::Hole).abs() < 1e-12);
     }
 
     #[test]

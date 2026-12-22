@@ -40,7 +40,8 @@ explodes when its hydrogen is gone, and may leave a neutron star or a
 singularity. A singularity is as wide on the page as the Schwarzschild
 radius of its mass, so one of twice the mass is twice as wide. It gives
 off no light. Its disc shines only while it swallows stars, and the more
-at a time the brighter.
+at a time the brighter. It tears a star apart first, and half of the gas
+gets away to form new ones.
 
 ## Things to try
 
