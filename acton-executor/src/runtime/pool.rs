@@ -52,7 +52,15 @@ struct Job {
 impl Job {
     fn finish(self, result: Result<(), JoinError>) {
         // Dropping an unclaimed output or waking a foreign joiner can panic.
-        let _ = catch_unwind(AssertUnwindSafe(|| self.future.finish(result)));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            // Release the job's ticket and result references before waking
+            // a joiner that can immediately submit more work.
+            drop(self.waker);
+            if let Some(waiter) = self.future.finish(result) {
+                super::hint_handoff();
+                waiter.wake();
+            }
+        }));
     }
 }
 

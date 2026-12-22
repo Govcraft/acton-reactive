@@ -110,7 +110,7 @@ impl<T> Future for JoinHandle<T> {
 
 pub(super) trait Runnable: Send {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()>;
-    fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>);
+    fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker>;
 }
 
 pin_project! {
@@ -135,7 +135,7 @@ where
         Poll::Ready(())
     }
 
-    fn finish(mut self: Pin<Box<Self>>, outcome: Result<(), JoinError>) {
+    fn finish(mut self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker> {
         let this = self.as_mut().project();
         let output = this.output.take();
         let reply = core::mem::take(this.reply);
@@ -144,15 +144,11 @@ where
         } else {
             Err(JoinError::Panicked)
         };
-        if let Some(reply) = reply.upgrade() {
-            let previous = {
-                let mut state = reply.lock().unwrap_or_else(PoisonError::into_inner);
-                core::mem::replace(&mut *state, Outcome::Finished(result))
-            };
-            if let Outcome::Pending(Some(wake)) = previous {
-                super::hint_handoff();
-                wake.wake();
-            }
+        let reply = reply.upgrade()?;
+        let mut state = reply.lock().unwrap_or_else(PoisonError::into_inner);
+        match core::mem::replace(&mut *state, Outcome::Finished(result)) {
+            Outcome::Pending(waiter) => waiter,
+            _ => None,
         }
     }
 }
