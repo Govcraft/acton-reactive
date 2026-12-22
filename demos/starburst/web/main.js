@@ -41,6 +41,8 @@ const FADE_MS = 260;
 const FEAST_MS = 650;
 const FEAST = 7;
 const DISC = 0.8;
+// In how many tiles each way the window is laid out to find the stars there.
+const TILES = 40;
 // How far from a singularity light is bent visibly, in widths of the ring
 // that a star right behind it is drawn out to. That ring grows with the
 // root of the mass, and the horizon with the mass itself. The second
@@ -1161,6 +1163,8 @@ async function open() {
 
   // The discs of the singularities as they were just drawn.
   const discs = [];
+  const tiles = Array.from({ length: TILES * TILES }, () => []);
+  const tile = (at, whole) => Math.min(TILES - 1, Math.max(0, Math.floor((at / whole) * TILES)));
   // Where they bend light, and how wide the ring around each is.
   const lenses = [];
   let before = performance.now();
@@ -1332,7 +1336,7 @@ async function open() {
         const ring = fade * Math.sqrt(core * (2.25 * core + LENS_DEPTH * down));
         // One that is too narrow to see would only cost time.
         if (ring * ratio > 1.5) lenses.push([places[px], places[py], ring]);
-        discs.push([star, places[px], places[py], (side * DISC) ** 2]);
+        discs.push([star, places[px], places[py], side * DISC]);
         s.inside[star] = 0;
         deep += 1;
       } else if (kind === NEUTRON) {
@@ -1354,14 +1358,24 @@ async function open() {
       looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
     // Every star that is within a disc now feeds it, and so does one that
-    // is falling into its middle.
+    // is falling into its middle. The window is laid out in tiles, each of
+    // which knows the discs that reach into it.
+    if (discs.length > 0) for (const list of tiles) list.length = 0;
+    for (const disc of discs) {
+      const [, left, top, reach] = disc;
+      for (let row = tile(top - reach, height); row <= tile(top + reach, height); row += 1) {
+        for (let column = tile(left - reach, width); column <= tile(left + reach, width); column += 1) tiles[column + row * TILES].push(disc);
+      }
+    }
     for (let nth = 0; discs.length > 0 && nth < points; nth += 1) {
       const star = shining[nth];
       if ((!s.alive[star] && s.into[star] < 0) || looks[nth * 4] < 0) continue;
       const x = spots[nth * 2];
       const y = spots[nth * 2 + 1];
-      for (const [hole, left, top, reach] of discs) {
-        if ((x - left) ** 2 + (y - top) ** 2 < reach) s.inside[hole] += 1;
+      const here = tiles[tile(x, width) + tile(y, height) * TILES];
+      for (let next = 0; next < here.length; next += 1) {
+        const [hole, left, top, reach] = here[next];
+        if ((x - left) ** 2 + (y - top) ** 2 < reach * reach) s.inside[hole] += 1;
       }
     }
     const unit = grain * down;

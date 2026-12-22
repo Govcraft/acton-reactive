@@ -336,6 +336,16 @@ pub fn horizon(weight: f64) -> f64 {
     2.0 * GRAVITY * weight.max(0.0) / (LIGHT * LIGHT)
 }
 
+/// How close two singularities of these weights can pass each other without
+/// becoming one, however fast they are.
+///
+/// Whatever comes closer to one than twice its Schwarzschild radius falls
+/// in. Light ones are far smaller than a star, but they shake space as they
+/// pass and lose their speed to that.
+pub fn plunge(one: f64, other: f64) -> f64 {
+    (2.0 * (horizon(one) + horizon(other))).max(contact(one + other))
+}
+
 /// How wide a star of this mass is, as a share of the sun. That is how
 /// wide stars really are for as long as they burn hydrogen.
 pub fn width(mass: f64) -> f64 {

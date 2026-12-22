@@ -9,8 +9,8 @@
 use crate::flight::{Course, Feeler, Pulls};
 use crate::patch;
 use crate::space::{
-    approach, contact, dot, horizon, length, plus, scaled, spiral, spirals, tears, width, Body,
-    Point, Well, GRAVITY, SOFT, TOUCH,
+    approach, contact, dot, horizon, length, plunge, plus, scaled, spiral, spirals, tears, width,
+    Body, Point, Well, GRAVITY, SOFT, TOUCH,
 };
 use crate::stellar::{steps, Kind};
 use core::f64::consts::PI;
@@ -308,7 +308,7 @@ pub fn reach(mark: &Mark) -> f64 {
     if mark.kind == Kind::Hole {
         // It tears a star apart from further off than it touches it.
         let tidal = 2.0 * TOUCH * mass.max(1.0).cbrt();
-        tidal.max(spiral(mass))
+        tidal.max(spiral(mass)).max(2.0 * horizon(mass))
     } else if mass > 1.0 {
         TOUCH * width(mass)
     } else {
@@ -336,13 +336,13 @@ pub fn meets(one: &Mark, other: &Mark, crossing: &Crossing) -> Option<Meeting> {
         dark(hole)
             && far
                 <= if dark(star) {
-                    horizon(weight) + horizon(mass)
+                    plunge(weight, mass)
                 } else {
                     tears(weight, mass)
                 }
     };
     let whirls = || dark(one) && dark(other) && spirals(here, there);
-    // A singularity has no width of its own.
+    // What a singularity does to a star is in `fatal`.
     let bulk = |mark: &Mark| if dark(mark) { 0.0 } else { mark.well.body.mass };
     let one_star = far <= contact(bulk(one) + bulk(other))
         || fatal(one, other)
@@ -553,8 +553,8 @@ mod tests {
     use crate::dice::Dice;
     use crate::flight::{Course, Feeler, Pulls};
     use crate::space::{
-        contact, dot, length, plus, scaled, tears, Body, Extent, Point, Well, GRAIN, HUDDLE,
-        QUORUM, SHORTEST, TOUCH,
+        contact, dot, horizon, length, plunge, plus, scaled, tears, Body, Extent, Point, Well,
+        GRAIN, HUDDLE, QUORUM, SHORTEST, TOUCH,
     };
     use crate::stellar::Kind;
 
@@ -809,7 +809,7 @@ mod tests {
             assert_eq!((meeting.goes, meeting.stays), (1, 9), "{weight} {mass}");
             assert_eq!(met(hole(weight), by(1.02 * edge)), None, "{weight} {mass}");
         }
-        // Two of them have to whirl round each other to become one.
+        // Two of them become one if they whirl round each other.
         let other = |speed: f64| Mark {
             who: 3,
             ..Mark {
@@ -820,6 +820,18 @@ mod tests {
         let meeting = met(hole(60.0), other(0.01)).unwrap();
         assert_eq!((meeting.goes, meeting.stays), (3, 9));
         assert_eq!(met(hole(60.0), other(0.15)), None);
+        // Or if they come so close that nothing gets away, however fast.
+        for (weight, mass) in [(3.0, 3.0), (30.0, 4.0), (900.0, 700.0)] {
+            let by = |far: f64| Mark {
+                who: 3,
+                kind: Kind::Hole,
+                ..mark(3, (0.48, 0.5 + far), (0.1, 0.0), mass)
+            };
+            let near = plunge(weight, mass);
+            assert!(near >= 2.0 * (horizon(weight) + horizon(mass)));
+            let meeting = met(hole(weight), by(0.98 * near)).unwrap();
+            assert_eq!((meeting.goes, meeting.stays), (3, 9), "{weight} {mass}");
+        }
     }
 
     #[test]
