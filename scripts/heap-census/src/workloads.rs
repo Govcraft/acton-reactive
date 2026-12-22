@@ -20,12 +20,16 @@ pub const CASES: &[&str] = &[
     "lifecycle",
     "clone",
     "send",
+    "send_warm",
+    "send_16",
+    "send_128",
     "read_sync",
     "read_async",
     "ask",
     "ask_bytes",
     "relay",
     "broadcast",
+    "broadcast_warm",
     "spawn",
     "channel",
 ];
@@ -33,7 +37,7 @@ pub const CASES: &[&str] = &[
 #[derive(Debug, Default)]
 struct Counter(u64);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Increment(u64);
 
 #[derive(Debug, Clone)]
@@ -54,6 +58,10 @@ fn configure(actor: &mut ManagedActor<Idle, Counter>) {
     actor.mutate_on_sync::<Increment>(|state, ctx| {
         state.model.0 += ctx.message().0;
     });
+    register_take(actor);
+}
+
+fn register_take(actor: &mut ManagedActor<Idle, Counter>) {
     actor.mutate_on::<Take>(|state, ctx| {
         let reply = ctx.reply_envelope();
         let value = std::mem::take(&mut state.model.0);
@@ -182,6 +190,34 @@ async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     run.sample(profile, u64::from(run.count))
 }
 
+async fn send_batch<M: acton_reactive::prelude::ActonMessage + Copy>(
+    handle: &ActorHandle,
+    message: M,
+    count: u32,
+) {
+    for _ in 0..count {
+        handle.send(black_box(message)).await;
+    }
+    verify(handle, u64::from(count)).await;
+}
+
+// Fixed arrays have no allocation of their own. Any per-message heap
+// cost comes from delivery. Check the last byte to verify the full width.
+async fn fixed_batch<const N: usize>(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let mut actor = app.new_actor::<Counter>();
+    actor.mutate_on_sync::<[u8; N]>(|state, ctx| {
+        state.model.0 += u64::from(ctx.message()[N - 1]);
+    });
+    register_take(&mut actor);
+    let handle = actor.start().await;
+    let mut message = [0; N];
+    message[N - 1] = 1_u8;
+    send_batch(&handle, message, run.count).await;
+    let profile = run.begin();
+    send_batch(&handle, message, run.count).await;
+    run.sample(profile, u64::from(run.count))
+}
+
 async fn traffic(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     let handle = if run.name == "relay" {
         let target = counter(app).await;
@@ -201,13 +237,13 @@ async fn traffic(run: &Experiment, app: &mut ActorRuntime) -> Sample {
         counter(app).await
     };
     verify(&handle, 0).await;
+    if run.name == "send_warm" {
+        send_batch(&handle, Increment(1), run.count).await;
+    }
     let profile = run.begin();
     match run.name.as_str() {
-        "send" | "read_sync" | "read_async" => {
-            for _ in 0..run.count {
-                handle.send(Increment(1)).await;
-            }
-            verify(&handle, u64::from(run.count)).await;
+        "send" | "send_warm" | "read_sync" | "read_async" => {
+            send_batch(&handle, Increment(1), run.count).await;
         }
         "clone" => {
             for _ in 0..run.count {
@@ -264,7 +300,12 @@ async fn broadcast(run: &Experiment, app: &mut ActorRuntime) -> Sample {
             verify(handle, u64::from(count)).await;
         }
     };
-    publish(1).await;
+    publish(if run.name == "broadcast_warm" {
+        run.count
+    } else {
+        1
+    })
+    .await;
     let profile = run.begin();
     publish(run.count).await;
     run.sample(profile, u64::from(run.count) * SUBSCRIBERS)
@@ -291,7 +332,9 @@ pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime
         "roots" | "wide" | "hooked" | "shared" | "supervised" | "watched" => {
             population(run, app).await
         }
-        "broadcast" => broadcast(run, app).await,
+        "broadcast" | "broadcast_warm" => broadcast(run, app).await,
+        "send_16" => fixed_batch::<16>(run, app).await,
+        "send_128" => fixed_batch::<128>(run, app).await,
         "ask_bytes" => ask_bytes(run, app).await,
         "channel" => channel(run, runtime).await,
         "lifecycle" => {

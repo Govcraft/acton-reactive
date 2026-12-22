@@ -43,10 +43,13 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `lifecycle` | One actor created, started and stopped in a shared system |
 | `clone` | One handle cloned and dropped |
 | `send` | One increment processed by a synchronous mutable handler |
+| `send_warm` | The same eight-byte increment after one full batch drained |
+| `send_16`, `send_128` | A fixed 16- or 128-byte array in a warmed inbox |
 | `read_sync`, `read_async` | One read-only handler invocation updating a shared atomic sum |
 | `ask`, `relay` | One verified reply, direct or through a second actor |
 | `ask_bytes` | A request and reply, each with its own 4 KiB byte vector |
 | `broadcast` | One verified subscriber delivery, eight per publication |
+| `broadcast_warm` | The same delivery after one full publication batch drained |
 | `spawn` | One spawned and joined task |
 | `channel` | One integer delivered through a 64-slot mailbox |
 
@@ -55,6 +58,9 @@ the handles. The caller's vectors and the supervisor itself are created before
 tracing. The supervisor's growing child registry is included. Traffic cases
 reuse the actors. The send and read batches include one verification request.
 Broadcasts include a flush and a check of each subscriber's total.
+The warmed cases prime the queue with the same number of messages before
+profiling. Their live-byte counts exclude any capacity already allocated
+during that batch. Use `send` or `broadcast` to see the cost of queue growth.
 
 ## Read the CSV
 

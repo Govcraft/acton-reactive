@@ -21,12 +21,16 @@ COUNTS = {
     "lifecycle": 512,
     "clone": 16384,
     "send": 2048,
+    "send_warm": 2048,
+    "send_16": 2048,
+    "send_128": 2048,
     "read_sync": 2048,
     "read_async": 2048,
     "ask": 1024,
     "ask_bytes": 512,
     "relay": 1024,
     "broadcast": 128,
+    "broadcast_warm": 128,
     "spawn": 2048,
     "channel": 2048,
 }
@@ -70,7 +74,7 @@ def collect(binary, case, count, output, shutdown, env):
             cmd, env=env, stdout=subprocess.PIPE, stderr=log, text=True, check=True
         )
     (row,) = csv.DictReader(io.StringIO(proc.stdout))
-    units = count * (8 if case == "broadcast" else 1)
+    units = count * (8 if case in ("broadcast", "broadcast_warm") else 1)
     if row["case"] != case or int(row["units"]) != units:
         raise ValueError(f"Unexpected sample for {case}")
     points = json.loads(profile.read_text())["pps"]
