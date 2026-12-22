@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SupervisorConfig`, the only configuration with `with_escalation`.
   - Starting a supervisor returns a `SupervisorHandle`, which dereferences to
     and converts into an `ActorHandle`.
+  - `SupervisedChild` has a role as well. For a child that supervises, it is
+    `SupervisedChild<Supervising>`, and `current` and `wait_running` return a
+    `SupervisorHandle`.
   - `supervise_with` and `supervise_deferred` have a second type parameter,
     so a call that names the first is now `supervise_with::<Worker, _>`.
 - **Breaking:** `SupervisionStrategy` has no `Default`.

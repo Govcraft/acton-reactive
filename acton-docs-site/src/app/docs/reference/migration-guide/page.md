@@ -49,7 +49,8 @@ supervisor that never chose one stops compiling. It used to run as
 Types you wrote out for a supervisor change with it. Its configuration is a
 `SupervisorConfig`, its handle a `SupervisorHandle`, its builder a
 `ManagedActor<Idle, Pool, Supervising>`, and a child that supervises is a
-`SupervisedChild<Supervising>`. A `SupervisorHandle` works wherever an
+`SupervisedChild<Supervising>`, whose `current()` and `wait_running()` return
+`SupervisorHandle`s. A `SupervisorHandle` works wherever an
 `&ActorHandle` is expected, and `.into()` turns it into an `ActorHandle`.
 Types of actors that do not supervise stay as they were.
 
