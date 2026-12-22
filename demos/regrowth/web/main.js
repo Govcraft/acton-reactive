@@ -129,9 +129,10 @@ const start = async () => {
     const parts = [`You hurt ${figure.format(hurt)}.`];
     if (taken > 0) parts.push(`The supervisors stopped ${figure.format(taken)} more.`);
     if (gaveUp > 0) parts.push("One of them gave up on a cell and was replaced with its whole group.");
-    const rest = `${figure.format(it.count - it.wound.touched.size)} never stopped.`;
+    const spared = it.count - it.wound.touched.size;
+    const rest = spared > 0 ? `, and ${figure.format(spared)} never stopped.` : ".";
     if (back < lost) parts.push(`${figure.format(back)} of ${figure.format(lost)} back so far.`);
-    else parts.push(lost === 1 ? `It's back, and ${rest}` : `All ${figure.format(lost)} are back, and ${rest}`);
+    else parts.push(lost === 1 ? `It's back${rest}` : `All ${figure.format(lost)} are back${rest}`);
     it.says.textContent = parts.join(" ");
     // Read out only what it came to, not every step.
     if (it.living === it.count) heard.textContent = `${it.name}: ${it.says.textContent}`;
