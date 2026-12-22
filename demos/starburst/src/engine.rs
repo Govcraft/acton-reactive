@@ -250,7 +250,7 @@ impl Sighting {
             Self::Merged { star, into } => [14 << 28 | star & WHO, into, 0, 0],
         };
         let bent = if let Self::Seen { bend, .. } = self {
-            signed(bend.0, 0.5) | signed(bend.1, 0.5) << 16
+            signed(bend.0, 1.0) | signed(bend.1, 1.0) << 16
         } else {
             0
         };
@@ -3049,7 +3049,7 @@ mod tests {
             star: 9,
             at: (1.6, 0.0),
             speed: (-0.25, 0.25),
-            bend: (0.5, -0.5),
+            bend: (1.0, -1.0),
             heat: 1.0,
             warmth: 0.4,
             mass: 25.0,

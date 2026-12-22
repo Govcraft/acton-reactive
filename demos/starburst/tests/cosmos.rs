@@ -81,7 +81,15 @@ impl Night {
         let deadline = Instant::now() + PATIENT;
         while !done(&seen) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(Some(sighting)) = timeout(left, self.seen.recv()).await else {
+            // A timeout lets through what is already there, so a sky that
+            // never falls silent would go on past the deadline.
+            let next = async {
+                match left {
+                    Duration::ZERO => None,
+                    left => timeout(left, self.seen.recv()).await.ok().flatten(),
+                }
+            };
+            let Some(sighting) = next.await else {
                 let mut news = BTreeMap::<String, u32>::new();
                 for sighting in &seen {
                     let name = format!("{sighting:?}");
@@ -252,7 +260,7 @@ async fn stars_that_gather_found_a_cluster_that_supervises_them() {
 
 /// Heats a star of a cluster until it explodes. Returns its turn, those of
 /// all the stars that burned with it, and which ones started again.
-async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, BTreeSet<u32>) {
+async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, Vec<Sighting>) {
     let mut night = Night::begin(swarm(), care, quiet());
     night
         .until(|seen| count(seen, |it| matches!(it, Sighting::Enrolled { .. })) >= 12)
@@ -284,26 +292,37 @@ async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, BTreeSet<u32>) {
         "it exploded first"
     );
     night.end().await;
-    (turn, turns, again(&seen))
+    (turn, turns, seen)
 }
 
 #[acton_test]
 async fn one_for_one_starts_only_the_star_that_exploded() {
-    let (turn, turns, again) = explode(Care::OneForOne).await;
-    assert_eq!(again.len(), 1, "{again:?} of {turns:?}");
-    assert!(again.iter().all(|star| turns[star] == turn));
+    let (turn, turns, seen) = explode(Care::OneForOne).await;
+    let again = again(&seen);
+    assert!(again.iter().any(|star| turns.get(star) == Some(&turn)));
+    // A star that grew heavy may have come to its own end meanwhile.
+    let exploded: BTreeSet<u32> = seen
+        .iter()
+        .filter_map(|it| match it {
+            Sighting::Burst { star, .. } => Some(*star),
+            _ => None,
+        })
+        .collect();
+    assert!(again.is_subset(&exploded), "{again:?} of {exploded:?}");
 }
 
 #[acton_test]
 async fn one_for_all_starts_every_star_of_the_cluster() {
-    let (_, turns, again) = explode(Care::OneForAll).await;
+    let (_, turns, seen) = explode(Care::OneForAll).await;
+    let again = again(&seen);
     // Two of them may have become one in the meantime.
     assert!(again.len() + 3 >= turns.len(), "{again:?} of {turns:?}");
 }
 
 #[acton_test]
 async fn rest_for_one_starts_the_star_and_those_that_joined_after_it() {
-    let (turn, turns, again) = explode(Care::RestForOne).await;
+    let (turn, turns, seen) = explode(Care::RestForOne).await;
+    let again = again(&seen);
     assert!(again.len() > 1, "{again:?} of {turns:?}");
     for star in &again {
         // A star that is not in the list joined later still.
@@ -320,6 +339,8 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
         wind: 0.02,
         shock: 0.4,
         rain: Duration::from_millis(100),
+        // Slow enough for clusters to trade stars before those burn out.
+        beat: Duration::from_millis(250),
         ..quiet()
     };
     // Close enough for clusters to form and to trade stars.

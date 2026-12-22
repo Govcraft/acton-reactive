@@ -523,8 +523,8 @@ async function open() {
         s.told.y[who] = (b >>> 16) / 65535;
         s.told.vx[who] = (((c & 0xffff) / 65535) * 2 - 1) * 0.25;
         s.told.vy[who] = (((c >>> 16) / 65535) * 2 - 1) * 0.25;
-        s.told.ax[who] = (((e & 0xffff) / 65535) * 2 - 1) * 0.5;
-        s.told.ay[who] = (((e >>> 16) / 65535) * 2 - 1) * 0.5;
+        s.told.ax[who] = ((e & 0xffff) / 65535) * 2 - 1;
+        s.told.ay[who] = ((e >>> 16) / 65535) * 2 - 1;
         s.seenAt[who] = now;
         s.told.heat[who] = (d & 255) / 255;
         s.told.warmth[who] = ((d >>> 8) & 255) / 255;

@@ -49,7 +49,11 @@ const STRIDE: f64 = 0.02;
 /// How far a pull bends the way of a star before it says again where it
 /// is, and the shortest it ever waits for that, in seconds.
 const BEND: f64 = 0.002;
-const SHORTEST: f64 = 0.25;
+const SHORTEST: f64 = 0.1;
+
+/// How far back and ahead two singularities look for the moment they are
+/// closest, in seconds.
+const GLANCE: f64 = 0.25;
 
 /// How fast each of the waves in the first gas flows.
 const CURRENT: f64 = 0.004;
@@ -186,11 +190,16 @@ impl Well {
     /// where another would swing round it faster than it can say where
     /// it is: a pull that outruns the beats would throw things about
     /// instead of holding them.
+    ///
+    /// Nothing goes round a singularity within its horizon, so of a heavy
+    /// one nearly all of the pull is there right down to it.
     pub fn of(body: Body, speed: Point) -> Self {
         let steady = 2.0 * SHORTEST * SHORTEST * GRAVITY * body.mass.max(0.0);
         // That is nothing for a common star.
         let soft = if steady > SOFT * SOFT * SOFT {
-            steady.cbrt()
+            let (wide, dark) = (steady.cbrt(), horizon(body.mass));
+            let left = dot((wide, 0.0), (wide, 0.0)) - dot((dark, 0.0), (dark, 0.0));
+            left.max(dark * dark / 4.0).sqrt().max(SOFT)
         } else {
             SOFT
         };
@@ -289,13 +298,11 @@ pub fn huddle(weight: f64) -> f64 {
 }
 
 /// How close two singularities that weigh this much together come before
-/// they are one: as close as their pull still tells them apart.
+/// they are one: so close that they would whirl round each other within
+/// a glance.
 pub fn spiral(weight: f64) -> f64 {
-    let both = Body {
-        mass: weight,
-        ..Body::default()
-    };
-    Well::of(both, (0.0, 0.0)).soft.max(SPIRAL)
+    let whirl = 2.0 * GLANCE * GLANCE * GRAVITY * weight.max(0.0);
+    whirl.cbrt().max(SPIRAL).max(horizon(weight))
 }
 
 /// Whether two singularities end as one.
@@ -309,7 +316,7 @@ pub fn spirals(one: (Body, Point), other: (Body, Point)) -> bool {
     let way = (other.1 .0 - one.1 .0, other.1 .1 - one.1 .1);
     let apart = (other.0.at.0 - one.0.at.0, other.0.at.1 - one.0.at.1);
     let pace = way.0.mul_add(way.0, way.1 * way.1).max(1e-12);
-    let when = (-apart.0.mul_add(way.0, apart.1 * way.1) / pace).clamp(-SHORTEST, SHORTEST);
+    let when = (-apart.0.mul_add(way.0, apart.1 * way.1) / pace).clamp(-GLANCE, GLANCE);
     let closest = Body {
         at: (
             way.0.mul_add(when, other.0.at.0),
@@ -1228,7 +1235,8 @@ mod tests {
         let mut body = Body { at, mass: 50.0 };
         let mut speed = turning.swirl(at);
         let mut hub = turning;
-        for _ in 0..200 {
+        // Fifty seconds, a shortest beat at a time.
+        for _ in 0..500 {
             let pulls = Pulls {
                 steady: hub.wake(body, speed),
                 ..Pulls::of(body.at, vec![hub.well()])
@@ -1347,6 +1355,27 @@ mod tests {
     }
 
     #[test]
+    fn the_pull_of_a_singularity_grows_with_its_mass_right_down_to_it() {
+        let strength = |mass: f64, far: f64| {
+            let body = Body {
+                at: (0.0, 0.0),
+                mass,
+            };
+            let (x, y) = Well::of(body, (0.0, 0.0)).adds((0.0, 0.0), (far, 0.0));
+            x.hypot(y)
+        };
+        for mass in [50.0, 100.0, 200.0, 400.0, 800.0, 1600.0] {
+            // As close as half a horizon above it, for the heavy ones.
+            let far = f64::max(0.04, 1.5 * horizon(mass));
+            let newton = GRAVITY * mass / far.powi(2);
+            let share = strength(mass, far) / newton;
+            assert!(share > 0.85 && share <= 1.0, "{mass} suns: {share}");
+            let twice = strength(2.0 * mass, 0.2) / strength(mass, 0.2);
+            assert!(twice > 1.85, "{mass} suns twice over: {twice}");
+        }
+    }
+
+    #[test]
     fn two_stars_that_meet_add_up_to_one() {
         let light = Bulk {
             matter: Matter::pristine(0.5),
@@ -1400,7 +1429,7 @@ mod tests {
         assert_eq!(stride(usual, (0.0, 0.0), 0.0), usual);
         assert_eq!(stride(usual, (0.01, 0.0), 0.0), usual);
         assert_eq!(stride(usual, (0.0, -0.05), 0.0), Duration::from_millis(400));
-        let shortest = Duration::from_millis(250);
+        let shortest = Duration::from_millis(100);
         assert_eq!(stride(usual, (0.2, 0.0), 0.0), shortest);
         // So does one that is pulled hard, even while it is slow.
         assert_eq!(
