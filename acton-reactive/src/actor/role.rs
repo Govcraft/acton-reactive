@@ -212,6 +212,38 @@ impl ActorRole for Supervising {
 /// [`ManagedActor::supervise_deferred`](crate::actor::ManagedActor::supervise_deferred).
 /// `ManagedActor::handle` hands it a plain `ActorHandle`, because waiting for
 /// `supervise_with` there would never end.
+///
+/// Starting an actor that was made without a strategy returns an `ActorHandle`,
+/// which has no `supervise_with`:
+///
+/// ```compile_fail,E0599
+/// use acton_reactive::prelude::*;
+///
+/// #[acton_actor]
+/// struct Pool;
+///
+/// async fn hire(app: &mut ActorRuntime, name: ActorConfig) {
+///     let pool = app.new_actor::<Pool>().start().await;
+///     let worker = |_: &mut ManagedActor<Idle, Pool>| {};
+///     let hired = pool.supervise_with(app, name, worker).await;
+/// }
+/// ```
+///
+/// ```
+/// use acton_reactive::prelude::*;
+///
+/// #[acton_actor]
+/// struct Pool;
+///
+/// async fn hire(app: &mut ActorRuntime, name: ActorConfig) {
+///     let pool = app
+///         .new_supervisor::<Pool>(SupervisionStrategy::OneForOne)
+///         .start()
+///         .await;
+///     let worker = |_: &mut ManagedActor<Idle, Pool>| {};
+///     let hired = pool.supervise_with(app, name, worker).await;
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SupervisorHandle(ActorHandle);
 

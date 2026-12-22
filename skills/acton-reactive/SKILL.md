@@ -309,7 +309,8 @@ actor processed a message or that a detached task finished.
 | Tell many listeners | `broker.broadcast(msg).await` |
 | Receive initial broadcasts | Subscribe before producers publish, usually on the builder |
 | Wait for prior local broker fan-out | `broker.ask(FlushBroadcasts).await` |
-| A child that restarts on failure | `handle.supervise_with(&runtime, config, \|a\| { .. }).await?` |
+| A supervisor (after 11.1) | `app.new_supervisor::<T>(SupervisionStrategy::OneForOne)` |
+| A child that restarts on failure | `supervisor.supervise_with(&runtime, config, \|a\| { .. }).await?` |
 | Stop everything | `app.shutdown_all().await?` |
 
 **Lifecycle and delivery in v11**

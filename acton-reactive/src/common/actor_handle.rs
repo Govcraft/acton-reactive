@@ -54,7 +54,7 @@ use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 /// an actor from outside its own execution context. It encapsulates the necessary
 /// information to send messages to the actor's inbox (`outbox`), identify the actor (`id`),
 /// manage its lifecycle (`stop`), track its tasks (`tracker`), and navigate the
-/// supervision hierarchy (`children`, `supervise`).
+/// supervision hierarchy (`children`, `start_child`).
 ///
 /// Handles can be cloned freely, allowing multiple parts of the system to hold references
 /// to the same actor. Sending messages through the handle is asynchronous.
@@ -686,7 +686,7 @@ impl ActorHandle {
     /// them.
     ///
     /// Carries the same deadlock caveat as
-    /// [`supervise_with`](Self::supervise_with): do not call it on your own
+    /// [`supervise_with`](SupervisorHandle::supervise_with): do not call it on your own
     /// handle from inside your own handler. Unlike registration, releasing has
     /// no synchronous counterpart yet — the restart engine lands one.
     ///

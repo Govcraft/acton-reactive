@@ -100,6 +100,8 @@ Three ways to construct, all returning `ManagedActor<Idle, State>`:
 app.new_actor::<MyState>()
 app.new_actor_with_name::<MyState>("worker".to_string())
 app.new_actor_with_config::<MyState>(config)
+app.new_supervisor::<MyState>(SupervisionStrategy::OneForOne)   // after 11.1
+app.new_supervisor_with_config::<MyState>(supervisor_config)     // after 11.1
 ```
 
 Configure handlers on the `Idle` builder, then consume it:
@@ -450,8 +452,8 @@ Const builders, all chainable:
 .with_inbox_capacity(usize)
 .with_turn_budget(TurnBudget)
 .with_restart_policy(RestartPolicy)
-.with_supervision_strategy(SupervisionStrategy)
-.with_escalation(Escalation)
+.with_supervision_strategy(SupervisionStrategy) // after 11.1: gives a SupervisorConfig
+.with_escalation(Escalation)                    // after 11.1: only on a SupervisorConfig
 .with_restart_limiter(RestartLimiterConfig)
 ```
 
@@ -473,7 +475,8 @@ Macros from `acton_macro`, all of `acton_ern`, `async_trait`,
 `ScheduledSendOutcome`, `Cadence`, `Interval`, `ZeroInterval`, `FireAt`, `Clock`,
 `SystemClock`, `ManualClock`, `Timer`.
 
-**Actors and supervision:** `ActorConfig`, `ManagedActor`, `Behavior`, `Idle`,
+**Actors and supervision:** `ActorConfig`, `SupervisorConfig`,
+`SupervisorHandle`, `ActorRole`, `Plain`, `Supervising`, `ManagedActor`, `Behavior`, `Idle`,
 `Started`, `SupervisedChild`, `SupervisionState`, `SupervisionStatus`,
 `SupervisionStrategy`, `SupervisionDecision`, `SupervisionError`,
 `SupervisionEscalated`, `RestartPolicy`, `RestartLimiter`,

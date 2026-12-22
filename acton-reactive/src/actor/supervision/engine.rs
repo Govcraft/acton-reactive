@@ -355,7 +355,7 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
     ///
     /// - the registry, which is authoritative but only knows what this actor's
     ///   task has already processed;
-    /// - `handle.children()`, which is written synchronously by `supervise()`
+    /// - `handle.children()`, which is written synchronously by `start_child`
     ///   through any clone of this actor's handle, since all clones share one
     ///   map;
     /// - `late_arrivals`, children whose start landed in the inbox after this
@@ -832,7 +832,7 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
     ///
     /// Restricted to children the supervisor holds a blueprint for — the ones
     /// registered through `supervise_with` and `supervise_deferred`. A child
-    /// adopted through the legacy `supervise()` path keeps its names exactly as
+    /// adopted through `start_child` keeps its names exactly as
     /// it does today.
     ///
     /// That asymmetry is the double-restart firewall wearing different clothes.
@@ -1824,7 +1824,7 @@ mod tests {
 
     // ---- the double-restart firewall -------------------------------------
 
-    /// Registers a child the way the legacy `supervise()` path does: running,
+    /// Registers a child the way `start_child` does: running,
     /// with **no blueprint**, so its supervisor has no recipe for rebuilding it.
     fn adopt_legacy_child(
         actor: &mut ManagedActor<Started, Supervisor, Supervising>,
@@ -1897,7 +1897,7 @@ mod tests {
     #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn a_child_with_no_blueprint_is_left_down_without_spending_an_allowance() {
         // The firewall that makes the whole engine safe to ship: a child adopted
-        // through the legacy `supervise()` path has no blueprint, so it is never
+        // through `start_child` has no blueprint, so it is never
         // restarted, and no program written against a released version can have
         // a child restarted twice.
         //

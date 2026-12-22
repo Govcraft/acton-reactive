@@ -197,7 +197,7 @@ impl ActorRuntime {
     /// this strategy.
     ///
     /// Starting it returns a [`SupervisorHandle`], whose
-    /// [`supervise_with`](SupervisorHandle::supervise_with) starts children and
+    /// [`supervise_with`](crate::actor::SupervisorHandle::supervise_with) starts children and
     /// remembers how to build them again. Its own handlers use
     /// [`supervise_deferred`](ManagedActor::supervise_deferred).
     ///
@@ -231,7 +231,6 @@ impl ActorRuntime {
     /// [`new_supervisor_with_config`](Self::new_supervisor_with_config).
     ///
     /// [`SupervisorHandle`]: crate::actor::SupervisorHandle
-    /// [`SupervisorHandle::supervise_with`]: crate::actor::SupervisorHandle::supervise_with
     pub fn new_supervisor<State>(
         &mut self,
         strategy: SupervisionStrategy,
@@ -288,7 +287,7 @@ impl ActorRuntime {
     /// A top-level actor on the system broker unless its configuration names
     /// another.
     fn new_root<State, R: ActorRole>(
-        &mut self,
+        &self,
         mut config: ActorConfig<R>,
     ) -> ManagedActor<Idle, State, R>
     where

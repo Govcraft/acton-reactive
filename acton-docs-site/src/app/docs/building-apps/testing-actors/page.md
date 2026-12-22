@@ -229,7 +229,7 @@ Do not sleep waiting for a restart. `SupervisedChild` publishes what you need:
 
 ```rust
 let mut worker = supervisor
-    .supervise_with::<Worker>(&runtime, config, blueprint)
+    .supervise_with::<Worker, _>(&runtime, config, blueprint)
     .await?;
 
 // Wait for the first incarnation to be up.

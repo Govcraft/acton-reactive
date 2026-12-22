@@ -23,7 +23,8 @@
 //!
 //! **The framework carries these out.** A supervisor set to one of these
 //! strategies stops and rebuilds the children the strategy names, in order,
-//! after a backoff, without a line of handler code. Set it with
+//! after a backoff, without a line of handler code. Name it when making the
+//! supervisor with [`new_supervisor`] or in its configuration with
 //! [`ActorConfig::with_supervision_strategy`], and register children through
 //! [`supervise_with`] or [`supervise_deferred`] so the supervisor holds a
 //! blueprint it can rebuild them from.
@@ -36,13 +37,17 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```
 //! use acton_reactive::prelude::*;
+//!
+//! # #[acton_actor]
+//! # struct Pipeline;
+//! # fn build(app: &mut ActorRuntime) {
 //!
 //! // Interdependent children: one failing makes the others' state suspect,
 //! // so the supervisor stops and rebuilds the whole set.
-//! let config = ActorConfig::new_with_name("pipeline")?
-//!     .with_supervision_strategy(SupervisionStrategy::OneForAll);
+//! let pipeline = app.new_supervisor::<Pipeline>(SupervisionStrategy::OneForAll);
+//! # }
 //! ```
 //!
 //! # Applying a strategy by hand
@@ -59,7 +64,8 @@
 //! a handler that also restarts it brings it back twice.
 //!
 //! [`ActorConfig::with_supervision_strategy`]: crate::actor::ActorConfig::with_supervision_strategy
-//! [`supervise_with`]: crate::common::ActorHandle::supervise_with
+//! [`new_supervisor`]: crate::common::ActorRuntime::new_supervisor
+//! [`supervise_with`]: crate::actor::SupervisorHandle::supervise_with
 //! [`supervise_deferred`]: crate::actor::ManagedActor::supervise_deferred
 
 use serde::{Deserialize, Serialize};
@@ -81,8 +87,8 @@ use crate::message::ChildTerminated;
 ///
 /// The supervisor carries the strategy out itself — stopping and rebuilding the
 /// children it names, in order, after a backoff. It governs children the
-/// supervisor holds a blueprint for; a child adopted through the legacy
-/// `supervise()` path is one it has no recipe for rebuilding, so no strategy
+/// supervisor holds a blueprint for; a child started
+/// with `start_child` is one it has no recipe for rebuilding, so no strategy
 /// applies to it and it is left down.
 ///
 /// These strategies follow Erlang/OTP supervision patterns.

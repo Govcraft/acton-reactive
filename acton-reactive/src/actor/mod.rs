@@ -46,7 +46,6 @@ pub use restart_limiter::{
     RestartLimitExceeded, RestartLimiter, RestartLimiterConfig, RestartStats,
 };
 pub use restart_policy::{RestartPolicy, TerminationReason};
-pub(crate) use role::Internal;
 pub use role::{ActorRole, Plain, Supervises, Supervising, SupervisorHandle};
 pub use supervision::status_channel;
 pub use supervision::{

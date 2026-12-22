@@ -35,6 +35,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** a supervisor's strategy is part of its type. Make one with
+  `ActorRuntime::new_supervisor`, `new_supervisor_with_name` or
+  `new_supervisor_with_config`. Only it has `supervise_with` and
+  `supervise_deferred`, so an actor without a strategy that tries to restart
+  children no longer compiles. It used to run as `OneForOne`.
+  - `with_supervision_strategy` turns an `ActorConfig` into a
+    `SupervisorConfig`, the only configuration with `with_escalation`.
+  - Starting a supervisor returns a `SupervisorHandle`, which dereferences to
+    and converts into an `ActorHandle`.
+  - `supervise_with` and `supervise_deferred` have a second type parameter,
+    so a call that names the first is now `supervise_with::<Worker, _>`.
+- **Breaking:** `SupervisionStrategy` has no `Default`.
+- **Breaking:** `ActorHandle::supervise` is `start_child`, because the child it
+  starts is never restarted.
 - **Breaking:** an `ActorHandle` is one pointer to a record that its clones
   share. Cloning one allocates nothing and storing one takes a word, down
   from 80 bytes plus a copy of the broker's handle. The public `broker`

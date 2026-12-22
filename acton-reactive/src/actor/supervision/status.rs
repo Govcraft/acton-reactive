@@ -29,7 +29,8 @@ use acton_ern::Ern;
 use crate::runtime::sync::watch;
 
 use super::{RestartGeneration, SupervisionError};
-use crate::actor::{ActorRole, Internal, Plain};
+use crate::actor::role::Internal;
+use crate::actor::{ActorRole, Plain};
 use crate::common::ActorHandle;
 
 /// Lifecycle state of a supervised child, as published by its supervisor.

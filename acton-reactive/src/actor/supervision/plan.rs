@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn a_child_without_a_blueprint_is_forgotten_without_touching_the_limiter() {
-        // The backward-compatibility guarantee for the legacy supervise() path.
+        // A child started with `start_child` is never restarted.
         let mut limiter = limiter(5, 100, 10_000);
         let slot = SlotSnapshot {
             restartable: false,

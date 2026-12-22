@@ -26,8 +26,9 @@ use acton_ern::Ern;
 use acton_executor::TurnBudget;
 use tracing::{error, instrument, trace};
 
+use crate::actor::role::Internal;
 use crate::actor::supervision::Supervision;
-use crate::actor::{ActorConfig, ActorRole, Internal, ManagedActor, Plain, RestartPolicy, Started};
+use crate::actor::{ActorConfig, ActorRole, ManagedActor, Plain, RestartPolicy, Started};
 use crate::common::{ActorHandle, ActorRuntime, Envelope, FutureBox, ReactorItem, NEVER};
 use crate::message::MessageContext;
 use crate::prelude::ActonMessage;

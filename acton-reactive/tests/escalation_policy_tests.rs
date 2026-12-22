@@ -357,7 +357,7 @@ async fn supervised_supervisor(
         .new_supervisor::<Grandparent>(SupervisionStrategy::OneForOne)
         .start()
         .await;
-    let (hired, hires) = runtime::mpsc::unbounded_channel();
+    let (hired, arrivals) = runtime::mpsc::unbounded_channel();
     let census = Arc::clone(census);
 
     let config = ActorConfig::for_supervised_child("supervisor", grandparent.clone(), None)?
@@ -403,15 +403,16 @@ async fn supervised_supervisor(
             },
         )
         .await?;
-    Ok((supervisor, hires))
+    Ok((supervisor, arrivals))
 }
 
 async fn a_supervisor_that_gave_up_comes_back(policy: RestartPolicy) -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let census = Arc::new(Census::default());
-    let (mut supervisor, mut hires) = supervised_supervisor(&mut runtime, policy, &census).await?;
+    let (mut supervisor, mut arrivals) =
+        supervised_supervisor(&mut runtime, policy, &census).await?;
 
-    let mut worker = runtime::time::timeout(PATIENCE, hires.recv())
+    let mut worker = runtime::time::timeout(PATIENCE, arrivals.recv())
         .await?
         .expect("the supervisor hires on start");
     assert_eq!(
@@ -425,7 +426,7 @@ async fn a_supervisor_that_gave_up_comes_back(policy: RestartPolicy) -> anyhow::
     )
     .await
     .expect("its own supervisor must start it again")?;
-    let mut again = runtime::time::timeout(PATIENCE, hires.recv())
+    let mut again = runtime::time::timeout(PATIENCE, arrivals.recv())
         .await?
         .expect("the new incarnation hires a worker of its own");
     runtime::time::timeout(PATIENCE, again.wait_running()).await??;
@@ -454,10 +455,10 @@ async fn a_transient_supervisor_that_stops_itself_is_started_again() -> anyhow::
 async fn a_temporary_supervisor_that_stops_itself_stays_down() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
     let census = Arc::new(Census::default());
-    let (mut supervisor, mut hires) =
+    let (mut supervisor, mut arrivals) =
         supervised_supervisor(&mut runtime, RestartPolicy::Temporary, &census).await?;
 
-    let mut worker = runtime::time::timeout(PATIENCE, hires.recv())
+    let mut worker = runtime::time::timeout(PATIENCE, arrivals.recv())
         .await?
         .expect("the supervisor hires on start");
     exhaust_the_allowance(&mut worker).await?;

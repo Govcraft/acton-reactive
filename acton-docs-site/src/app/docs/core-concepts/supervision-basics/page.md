@@ -17,26 +17,28 @@ Supervision adds organized recovery on top of that isolation. **A supervised chi
 {% callout type="warning" title="Changed in 9.0.0" %}
 Earlier versions delivered a `ChildTerminated` notification and left the restart to you. The framework now restarts children registered through `supervise_with` and `supervise_deferred`.
 
-**If you hand-rolled restarts in a `ChildTerminated` handler, do not migrate a child to those APIs without deleting your own restart for it**, or it will come back twice. Children adopted through the older `supervise()` call have no blueprint and are never restarted by the framework, so existing code is unaffected until you change it. See the [migration guide](/docs/reference/migration-guide).
+**If you hand-rolled restarts in a `ChildTerminated` handler, do not migrate a child to those APIs without deleting your own restart for it**, or it will come back twice. Children started with `start_child` have no blueprint and are never restarted by the framework. See the [migration guide](/docs/reference/migration-guide).
 {% /callout %}
 
 ---
 
 ## Registering a supervised child
 
-A supervised child needs three things: a config naming it and its parent, a **blueprint** describing how to build it, and a supervisor to register it with.
+A supervised child needs three things: a supervisor to register it with, a config naming it and its parent, and a **blueprint** describing how to build it.
+
+You make a supervisor with `new_supervisor`, and you have to say which children it restarts when one of them fails:
 
 ```rust
 let mut runtime = ActonApp::launch_async().await;
 
-let parent = runtime.new_actor::<ParentState>();
+let parent = runtime.new_supervisor::<ParentState>(SupervisionStrategy::OneForOne);
 let parent_handle = parent.start().await;
 
 let config = ActorConfig::for_supervised_child("worker", parent_handle.clone(), None)?
     .with_restart_policy(RestartPolicy::Permanent);
 
 let worker = parent_handle
-    .supervise_with::<ChildState>(&runtime, config, |actor| {
+    .supervise_with::<ChildState, _>(&runtime, config, |actor| {
         // The blueprint. This runs on every start, including every restart.
         actor.mutate_on::<Task>(|actor, ctx| {
             actor.model.done += 1;
@@ -45,6 +47,8 @@ let worker = parent_handle
     })
     .await?;
 ```
+
+Starting a supervisor returns a `SupervisorHandle`. It does everything an `ActorHandle` does, and it is the only handle with `supervise_with`. An actor made with `new_actor` has no strategy, so the compiler rejects a program that asks it to supervise.
 
 The blueprint is a closure, not a one-off setup step: it is what the framework replays to build the replacement. Anything the child needs in order to work has to be established there.
 
@@ -57,7 +61,7 @@ The blueprint is a closure, not a one-off setup step: it is what the framework r
 parent.mutate_on::<HireWorker>(move |actor, _ctx| {
     let config = ActorConfig::for_supervised_child("worker", actor.handle().clone(), None)
         .expect("a name plus a live parent is a valid child configuration");
-    let child = actor.supervise_deferred(config, blueprint.clone());
+    let child = actor.supervise_deferred::<ChildState, _>(config, blueprint.clone());
     Reply::ready()
 });
 ```
@@ -158,14 +162,24 @@ Restarted only on abnormal termination (a panic with `catch-handler-panics` disa
 
 ## Supervision strategies
 
-A strategy is the **supervisor's** setting. It decides *which* children are restarted when one of them fails.
+A strategy is the **supervisor's** setting. It decides *which* children are restarted when one of them fails. There is no default, because only you know whether the children depend on each other.
+
+```rust
+let pipeline = runtime.new_supervisor::<Pipeline>(SupervisionStrategy::RestForOne);
+```
+
+For a name or other settings, give the strategy to a config. That turns an `ActorConfig` into a `SupervisorConfig`:
 
 ```rust
 let config = ActorConfig::new(Ern::with_root("pipeline")?, None)
     .with_supervision_strategy(SupervisionStrategy::RestForOne);
+
+let pipeline = runtime.new_supervisor_with_config::<Pipeline>(config);
 ```
 
-### OneForOne (default)
+A child that supervises children of its own is made the same way. Pass a `SupervisorConfig` to `supervise_with`, and its `SupervisedChild` hands out `SupervisorHandle`s.
+
+### OneForOne
 
 Restart only the failed child. Other children keep running.
 
@@ -190,7 +204,7 @@ For `OneForAll` and `RestForOne`:
 - Siblings are stopped in **reverse start order**, each fully down before the one before it is asked, and the whole group is down before any of it comes back.
 - Rebuilds are **requested** in start order, but not awaited in that order: each start runs on its own task so that a child's `before_start` cannot stall the supervisor. **A child that cannot come up until a sibling is ready must wait for that sibling** rather than assume start order has done it.
 - **One backoff is charged for the whole group**, against the child that failed. A sibling stopped and rebuilt by a group restart it did not cause spends none of its own restart allowance.
-- A sibling the supervisor holds no blueprint for is still **stopped**, and never comes back. That is deliberate: leaving one child running against a freshly restarted set is exactly the inconsistent state the strategy exists to prevent. In practice this only reaches children adopted through the older `supervise()` path.
+- A sibling the supervisor holds no blueprint for is still **stopped**, and never comes back. That is deliberate: leaving one child running against a freshly restarted set is exactly the inconsistent state the strategy exists to prevent. In practice this only reaches children started with `start_child`.
 
 ---
 
@@ -214,6 +228,7 @@ When the allowance runs out, the supervisor stops trying and applies its `Escala
 
 ```rust
 let config = ActorConfig::new(Ern::with_root("supervisor")?, None)
+    .with_supervision_strategy(SupervisionStrategy::OneForOne)
     .with_escalation(Escalation::StopSupervisor);
 ```
 
@@ -222,7 +237,7 @@ let config = ActorConfig::new(Ern::with_root("supervisor")?, None)
 
 Either way the child reaches a terminal state and publishes `SupervisionState::Escalated`, so `wait_running()` returns an error instead of waiting forever.
 
-Like `with_supervision_strategy`, escalation is the **supervisor's** setting, and it only applies to children the supervisor holds a blueprint for.
+Escalation is the **supervisor's** setting, so `with_escalation` exists only on a `SupervisorConfig`. It only applies to children the supervisor holds a blueprint for.
 
 ---
 
@@ -321,6 +336,7 @@ Assume your actor might restart at any time. Keep minimal state, and restore fro
 
 ## Summary
 
+- Make a supervisor with `new_supervisor`, naming its **strategy**. Only a supervisor can restart children.
 - Register children with `supervise_with`, or `supervise_deferred` from inside a handler. Both take a **blueprint** that is replayed on every restart.
 - **The framework restarts them**: rebuilt from the blueprint after a backoff, keeping their identifier and IPC names.
 - Hold a **`SupervisedChild`**, not an `ActorHandle`. Handles go stale across a restart.
