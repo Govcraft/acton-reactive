@@ -11,7 +11,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use super::super::waiters::{Ticket, Waiters};
+use super::super::waiters::{Observers, Ticket};
 
 // Registration keys are private to a parent. The weak reference keeps its
 // allocation's address unique until the entry is removed.
@@ -106,7 +106,7 @@ impl Children {
 }
 
 struct State {
-    waiters: Waiters,
+    waiters: Observers,
     children: Children,
 }
 
@@ -122,11 +122,11 @@ struct Node {
 }
 
 impl Node {
-    const fn new(parent: Option<Arc<Self>>, cancelled: bool) -> Self {
+    fn new(parent: Option<Arc<Self>>, cancelled: bool) -> Self {
         Self {
             cancelled: AtomicBool::new(cancelled),
             state: Mutex::new(State {
-                waiters: Waiters::new(),
+                waiters: Observers::default(),
                 children: Children::Empty,
             }),
             propagation: AssertUnwindSafe(parking_lot::Mutex::new(())),
@@ -141,7 +141,7 @@ impl Node {
     /// Wakes everybody who waits. The signal is already set, and a waiter
     /// checks it under the same lock before it registers, so none is missed.
     fn announce(&self) {
-        let waiters = self.lock().waiters.close();
+        let waiters = std::mem::take(&mut self.lock().waiters);
         waiters.wake_all();
     }
 

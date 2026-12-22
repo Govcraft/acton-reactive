@@ -7,6 +7,65 @@ use std::collections::BTreeMap;
 
 pub(super) type Ticket = NonZeroU64;
 
+/// Cancellation wakes all observers at once. A ticket never leaves the
+/// list while its owner is waiting, so the first slot can reuse a fixed
+/// ticket. Mailbox writers need the ordered queue below so they can rejoin
+/// in their old position after losing a race for capacity.
+#[derive(Default)]
+pub(super) struct Observers {
+    first: Option<Waker>,
+    others: Option<Box<Waiters>>,
+}
+
+impl Observers {
+    const FIRST: Ticket = Ticket::MIN;
+
+    pub(super) fn will_wake(&self, key: Ticket, wake: &Waker) -> bool {
+        if key == Self::FIRST {
+            return self.first.as_ref().is_some_and(|old| old.will_wake(wake));
+        }
+        self.others
+            .as_ref()
+            .is_some_and(|queue| queue.will_wake(key, wake))
+    }
+
+    pub(super) fn register(&mut self, ticket: &mut Option<Ticket>, wake: Waker) -> Option<Waker> {
+        if *ticket == Some(Self::FIRST) || (ticket.is_none() && self.first.is_none()) {
+            *ticket = Some(Self::FIRST);
+            return self.first.replace(wake);
+        }
+        self.others
+            .get_or_insert_with(|| {
+                Box::new(Waiters {
+                    last: Self::FIRST.get(),
+                    ..Waiters::new()
+                })
+            })
+            .register(ticket, wake)
+    }
+
+    pub(super) fn remove(&mut self, key: Ticket) -> Option<Waker> {
+        if key == Self::FIRST {
+            return self.first.take();
+        }
+        let queue = self.others.as_mut()?;
+        let old = queue.remove(key);
+        if queue.is_empty() {
+            self.others = None;
+        }
+        old
+    }
+
+    pub(super) fn wake_all(self) {
+        if let Some(first) = self.first {
+            first.wake();
+        }
+        if let Some(others) = self.others {
+            others.wake_all();
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Entries {
     Open(Option<(Ticket, Waker)>),

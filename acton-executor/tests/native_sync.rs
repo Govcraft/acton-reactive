@@ -367,6 +367,39 @@ fn every_waiter_wakes_once_and_a_dropped_one_never() {
 }
 
 #[test]
+fn reusing_the_first_cancellation_slot_preserves_other_waiters() {
+    let token = CancellationToken::new();
+    let observe = |wait: &mut WaitForCancellationFutureOwned, counter: &Arc<WakeCount>| {
+        let waker = Waker::from(counter.clone());
+        assert!(Pin::new(wait)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+    };
+    let [retired, original, updated, replacement] = std::array::from_fn(|_| Arc::default());
+    let mut first = token.clone().cancelled_owned();
+    let mut second = token.clone().cancelled_owned();
+    observe(&mut first, &retired);
+    observe(&mut second, &original);
+    drop(first);
+
+    // Re-polling the second waiter must preserve its existing registration
+    // even with the inline slot empty.
+    observe(&mut second, &updated);
+    let mut third = token.clone().cancelled_owned();
+    observe(&mut third, &replacement);
+    assert_eq!(Arc::strong_count(&retired), 1);
+    assert_eq!(Arc::strong_count(&original), 1);
+
+    token.cancel();
+    assert_eq!(retired.count(), 0);
+    assert_eq!(original.count(), 0);
+    assert_eq!(updated.count(), 1);
+    assert_eq!(replacement.count(), 1);
+    complete(second);
+    complete(third);
+}
+
+#[test]
 fn replacing_a_waiter_can_drop_a_waker_that_cancels_its_own_token() {
     struct CancelOnDrop(CancellationToken);
     impl Wake for CancelOnDrop {
