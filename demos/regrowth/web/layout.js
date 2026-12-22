@@ -43,6 +43,16 @@ const clip = (shape, nx, ny, limit) => {
   return left;
 };
 
+/** The same shape with its corners cut off, `times` over. */
+const rounded = (shape, times) => {
+  for (let n = 0; n < times; n += 1)
+    shape = shape.flatMap(([x, y], i) => {
+      const [u, v] = shape[(i + 1) % shape.length];
+      return [[x + (u - x) / 4, y + (v - y) / 4], [x + ((u - x) * 3) / 4, y + ((v - y) * 3) / 4]];
+    });
+  return shape;
+};
+
 const middle = (shape) => {
   let [x, y, area] = [0, 0, 0];
   shape.forEach((a, i) => {
@@ -79,6 +89,15 @@ const settle = (points, times, room) => {
   return points;
 };
 
+// A slide shows only a piece of the tissue, so it goes on beyond the edge.
+const BEYOND = 16;
+const frame = (r) => (p) => {
+  const [left, right] = [max(-BEYOND, p[0] - r), min(WIDE + BEYOND, p[0] + r)];
+  const [top, bottom] = [max(-BEYOND, p[1] - r), min(HIGH + BEYOND, p[1] + r)];
+  return [[left, top], [right, top], [right, bottom], [left, bottom]];
+};
+const within = (edge) => ([x, y]) => x > edge && x < WIDE - edge && y > edge && y < HIGH - edge;
+
 /** Points about `apart` from each other wherever `inside` says so. */
 const scatter = (roll, apart, inside) => {
   const points = [];
@@ -95,8 +114,8 @@ const scatter = (roll, apart, inside) => {
 const gut = () => {
   const roll = dice(11);
   const apart = 68;
-  const inside = ([x, y]) => x > 30 && x < WIDE - 30 && y > 30 && y < HIGH - 30;
-  const box = (p) => [[max(3, p[0] - 60), max(3, p[1] - 60)], [min(WIDE - 3, p[0] + 60), max(3, p[1] - 60)], [min(WIDE - 3, p[0] + 60), min(HIGH - 3, p[1] + 60)], [max(3, p[0] - 60), min(HIGH - 3, p[1] + 60)]];
+  const inside = within(8);
+  const box = frame(60);
   const middles = settle(scatter(roll, apart, inside), 6, (points) => rooms(points, 60, box));
   const under = [];
   const groups = rooms(middles, 60, box, 2.2).map((room, nth) => {
@@ -144,12 +163,13 @@ const gut = () => {
 // came from one cell.
 const testis = () => {
   const roll = dice(29);
-  const inside = ([x, y]) => x > 14 && x < WIDE - 14 && y > 14 && y < HIGH - 14;
-  const box = (p) => [[max(3, p[0] - 40), max(3, p[1] - 40)], [min(WIDE - 3, p[0] + 40), max(3, p[1] - 40)], [min(WIDE - 3, p[0] + 40), min(HIGH - 3, p[1] + 40)], [max(3, p[0] - 40), min(HIGH - 3, p[1] + 40)]];
+  const inside = within(-4);
+  const box = frame(40);
   const middles = settle(scatter(roll, 47, inside), 4, (points) => rooms(points, 40, box));
   const under = [];
   const bridges = [];
-  const groups = rooms(middles, 40, box, 1.2).map((room, nth) => {
+  const groups = rooms(middles, 40, box, 0.5).map((full, nth) => {
+    const room = rounded(full, 3);
     const at = middle(room);
     under.push({ shape: room, at, kind: KINDS.cyst });
     const inner = room.map(([x, y]) => [x + (at[0] - x) * 0.06, y + (at[1] - y) * 0.06]);
@@ -177,12 +197,12 @@ const testis = () => {
 
 // The arm, hanging from the shoulder at the top.
 const BONES = {
-  arm: [[[212, -40], [168, 96], [152, 158], 13], [[146, 176], [196, 316], [196, 316], 8], [[172, 172], [226, 306], [226, 306], 7]],
+  arm: [[[212, -40], [168, 96], [152, 158], 13], [[142, 178], [166, 250], [198, 322], 8], [[172, 174], [200, 246], [230, 314], 7]],
 };
 const AXIS = [[222, -50, 74], [170, 90, 60], [156, 166, 52], [186, 250, 46], [220, 330, 38], [238, 372, 50], [246, 396, 50]];
-const ROOTS = [[206, 392], [232, 404], [258, 402], [280, 388]];
-const TIPS = [[150, 462], [222, 486], [290, 482], [344, 436]];
-const THICK = 13;
+const ROOTS = [[202, 392], [230, 406], [262, 404], [284, 386]];
+const TIPS = [[138, 458], [212, 482], [296, 478], [356, 430]];
+const THICK = 17;
 
 const along = (p, a, b) => {
   const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
@@ -228,9 +248,9 @@ const arm = () => {
     if (part >= 0) {
       const joint = Math.abs(far - 38) < 3.5;
       const [off] = along(p, ROOTS[part], TIPS[part]);
-      return off < 4.6 && !joint && far > 4;
+      return off < 5.4 && !joint && far > 4;
     }
-    if (BONES.arm.some(([a, b, c, thick]) => min(along(p, a, b)[0], b === c ? Infinity : along(p, b, c)[0]) < thick)) return true;
+    if (BONES.arm.some(([a, b, c, thick]) => min(along(p, a, b)[0], along(p, b, c)[0]) < thick)) return true;
     if (hypot(p[0] - 222, p[1] - 344) < 9 || hypot(p[0] - 240, p[1] - 340) < 7 || hypot(p[0] - 206, p[1] - 340) < 6) return true;
     return p[1] > 356 && ROOTS.some((root, n) => along(p, root, [222 + (n - 1.5) * 13, 360])[0] < 4.4);
   };

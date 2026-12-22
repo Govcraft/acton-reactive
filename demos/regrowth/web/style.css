@@ -47,7 +47,7 @@ a {
 main {
   display: grid;
   gap: clamp(0.75rem, 2.2vh, 2rem);
-  max-width: 100rem;
+  max-width: max(100rem, 165vh);
   min-height: 100vh;
   margin: 0 auto;
   padding: clamp(0.9rem, 2.4vh, 2rem) var(--gutter);
@@ -56,24 +56,19 @@ main {
 
 header {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: auto minmax(0, 36em) auto;
   gap: 0.75rem var(--gutter);
   align-items: end;
+  justify-content: space-between;
 }
 
 h1 {
   max-width: 14em;
-  font-size: clamp(2rem, 3.6vw, 3.4rem);
+  font-size: clamp(2rem, 2.9vw, 3.2rem);
   font-weight: 500;
   line-height: 1;
   letter-spacing: -0.02em;
   text-wrap: balance;
-}
-
-.start {
-  display: grid;
-  gap: 0.6rem;
-  justify-items: start;
 }
 
 #trouble:empty {
@@ -82,23 +77,22 @@ h1 {
 
 .tissues {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, max(19rem, 43vh)));
   gap: var(--gutter);
+  justify-content: space-between;
 }
 
 /* The rows of all three line up. */
 .tissue {
   display: grid;
-  grid-row: span 5;
+  grid-row: span 4;
   grid-template-rows: subgrid;
-  gap: 0.3rem;
+  gap: 0.35rem;
 }
 
 canvas {
   display: block;
-  justify-self: center;
-  width: min(100%, 46vh);
-  min-width: min(100%, 18rem);
+  width: 100%;
   aspect-ratio: 420 / 500;
   border-radius: 0.35rem;
   background: var(--lamp);
@@ -113,6 +107,22 @@ h2 {
   font-size: 1.75rem;
   font-weight: 600;
   line-height: 1;
+}
+
+.name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+#heard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 b,
@@ -146,7 +156,7 @@ button:hover {
 }
 
 footer p {
-  max-width: 70em;
+  max-width: 90em;
 }
 
 @media (max-width: 60rem) {
@@ -160,8 +170,12 @@ footer p {
     grid-template-rows: none;
   }
 
-  canvas {
-    width: min(100%, 28rem);
+  .tissues {
+    max-width: 28rem;
+  }
+
+  button {
+    justify-self: start;
   }
 
   .says {

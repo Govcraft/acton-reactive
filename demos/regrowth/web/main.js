@@ -5,15 +5,19 @@ import { stain } from "./stain.js";
 const GROWN = 4;
 const [BORN, GREW, HURT, STOPPED, GAVE_UP] = [0, 1, 2, 3, 4];
 // How long a cell takes to fall apart. A group stops within milliseconds.
-// The page shows that in the order it happened, but spread over SPREAD.
-const FALL = 0.55;
-const SPREAD = 0.4;
+// The page shows that in the order it happened, but spread out: this long
+// between two cells of a group, or of the arm, which has far more of them.
+const FALL = 0.7;
+const APART = 0.02;
+const APART_IN_ARM = 0.0005;
 // How near the pointer must come to a cell, in the units of the layout.
 const NEAR = 6;
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const figure = new Intl.NumberFormat("en");
 const cells = (count) => `${figure.format(count)} ${count === 1 ? "cell" : "cells"}`;
+
+const unhurt = () => ({ hurt: 0, lost: 0, back: 0, gaveUp: 0, touched: new Set() });
 
 const start = async () => {
   await init();
@@ -24,16 +28,21 @@ const start = async () => {
     `A supervisor replaces the same cell ${slide.allowance} times within ${slide.span === 60 ? "a minute" : `${slide.span} seconds`}. If it fails once more, the supervisor gives up and is started again itself, with its whole group.`;
   document.getElementById("count").textContent = figure.format(fields.reduce((sum, it) => sum + it.cells.length, 0));
 
+  const heard = document.getElementById("heard");
   const tissues = fields.map((field, nth) => {
     const section = document.querySelector(`[data-tissue="${nth}"]`);
     const canvas = section.querySelector("canvas");
     const count = field.cells.length;
     const paint = stain(canvas, field);
+    // The graphics card can take everything back, for instance after sleep.
+    canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
+    canvas.addEventListener("webglcontextrestored", () => location.reload());
     const tissue = {
       ...field,
       count,
       canvas,
       paint,
+      name: section.querySelector("h2").textContent,
       alive: section.querySelector(".alive"),
       says: section.querySelector(".says"),
       // What the actors said: the stage of each cell, or -1.
@@ -43,8 +52,9 @@ const start = async () => {
       fell: new Float64Array(count).fill(-1),
       struck: new Uint8Array(count),
       over: -1,
-      wound: { hurt: 0, lost: 0, back: 0, gaveUp: 0 },
-      settled: true,
+      wound: unhurt(),
+      // When the last cell of each group began to fall apart.
+      latest: new Map(),
       // Which cells are near a point.
       grid: new Map(),
     };
@@ -103,9 +113,9 @@ const start = async () => {
   document.getElementById("one").addEventListener("click", () => {
     for (const it of tissues) {
       // Somewhere in the middle of the arm, where there's something to lose.
-      const [from, to] = it === tissues[2] ? [0.3, 0.6] : [0, 1];
-      const n = Math.floor((from + Math.random() * (to - from)) * it.count);
-      slide.poke(it.first + n);
+      const [top, bottom] = it === tissues[2] ? [0.35, 0.6] : [0.1, 0.9];
+      const seen = it.cells.flatMap(({ at: [x, y] }, n) => (x > 20 && x < WIDE - 20 && y > top * HIGH && y < bottom * HIGH ? [n] : []));
+      slide.poke(it.first + seen[Math.floor(Math.random() * seen.length)]);
     }
   });
 
@@ -113,19 +123,22 @@ const start = async () => {
 
   const tell = (it) => {
     const { hurt, lost, back, gaveUp } = it.wound;
-    it.alive.textContent = `${figure.format(it.living)} of ${cells(it.count)} alive`;
+    it.alive.textContent = it.living === it.count ? `${cells(it.count)} alive` : `${figure.format(it.living)} of ${cells(it.count)} alive`;
     if (hurt === 0) return;
     const taken = lost - hurt;
     const parts = [`You hurt ${figure.format(hurt)}.`];
     if (taken > 0) parts.push(`The supervisors stopped ${figure.format(taken)} more.`);
     if (gaveUp > 0) parts.push("One of them gave up on a cell and was replaced with its whole group.");
-    parts.push(back < lost ? `${figure.format(back)} of ${figure.format(lost)} are back.` : `All ${figure.format(lost)} are back, and ${figure.format(it.count - it.wound.touched.size)} never stopped.`);
+    const rest = `${figure.format(it.count - it.wound.touched.size)} never stopped.`;
+    if (back < lost) parts.push(`${figure.format(back)} of ${figure.format(lost)} back so far.`);
+    else parts.push(lost === 1 ? `It's back, and ${rest}` : `All ${figure.format(lost)} are back, and ${rest}`);
     it.says.textContent = parts.join(" ");
+    // Read out only what it came to, not every step.
+    if (it.living === it.count) heard.textContent = `${it.name}: ${it.says.textContent}`;
   };
 
   const hear = (now) => {
     const words = slide.events();
-    const falling = new Map();
     for (let at = 0; at < words.length; at += 3) {
       const [what, cell, more] = [words[at], words[at + 1], words[at + 2]];
       const it = tissueOf(cell);
@@ -134,29 +147,30 @@ const start = async () => {
       if (what === BORN) {
         it.stage[n] = 0;
         it.living += 1;
-        it.wound.back += 1;
+        if (it.wound.touched.has(n)) it.wound.back += 1;
         it.paint.states[n * 4] = 0;
       } else if (what === GREW) {
         it.stage[n] = more;
       } else if (what === HURT) {
-        if (it.living === it.count) it.wound = { hurt: 0, lost: 0, back: 0, gaveUp: 0, touched: new Set() };
+        if (it.living === it.count) it.wound = unhurt();
         it.wound.hurt += 1;
         it.struck[n] = 1;
       } else if (what === STOPPED) {
         it.stage[n] = -1;
         it.living -= 1;
         it.wound.lost += 1;
-        it.wound.touched?.add(n);
-        falling.set(it, [...(falling.get(it) ?? []), n]);
-        if (it.struck[n]) it.fell[n] = now;
+        it.wound.touched.add(n);
+        if (it.struck[n]) {
+          it.fell[n] = now;
+        } else {
+          const whole = it === tissues[2];
+          const group = whole ? 0 : it.starts.findLastIndex((from) => cell >= from);
+          it.fell[n] = Math.max(now + 0.12, (it.latest.get(group) ?? 0) + (whole ? APART_IN_ARM : APART));
+          it.latest.set(group, it.fell[n]);
+        }
       } else if (what === GAVE_UP) {
         it.wound.gaveUp += 1;
       }
-    }
-    for (const [it, gone] of falling) {
-      const others = gone.filter((n) => !it.struck[n]);
-      const apart = Math.min(0.03, SPREAD / others.length);
-      others.forEach((n, i) => (it.fell[n] = now + 0.12 + i * apart));
     }
     for (const it of tissues) if (it.stale) {
       it.stale = false;
