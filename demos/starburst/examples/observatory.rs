@@ -2,20 +2,18 @@
 //! the laws play out before anyone watches.
 //!
 //! ```sh
-//! cargo run --release --example observatory -- 15 2400 0 30 4000 3 4
+//! cargo run --release --example observatory -- 15 2400 30 4000 3 4
 //! ```
 //!
 //! The arguments are the number of two-second rounds, the number of
-//! stars, how clusters restart their stars (0 one for one, 1 one for
-//! all, 2 rest for one), then the four dials: shock, cooling, giants and
-//! wind.
+//! stars, then the four dials: shock, cooling, giants and wind.
 
 use acton_reactive::prelude::*;
 use runtime::mpsc::unbounded_channel;
 use runtime::time::sleep;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
-use starburst::space::{huddle, scatter, span, Care, Extent, Point};
+use starburst::space::{huddle, scatter, span, Extent, Point};
 use starburst::stellar::{Kind, Laws};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -178,17 +176,11 @@ async fn main() -> Result<(), Trouble> {
         .collect();
     let number = |index: usize, usual: u32| numbers.get(index).copied().unwrap_or(usual);
     let (rounds, stars) = (number(0, 15), number(1, 4800));
-    let care = match number(2, 0) {
-        0 => Care::OneForOne,
-        1 => Care::OneForAll,
-        _ => Care::RestForOne,
-    };
-    let laws = Laws::from_dials(number(3, 30), number(4, 4000), number(5, 0), number(6, 4));
+    let laws = Laws::from_dials(number(2, 30), number(3, 4000), number(4, 0), number(5, 4));
     let extent = Extent::of(stars, SHAPE);
     let dawn = Dawn {
         extent,
         stars: scatter(stars, extent, &mut Dice::new(7)),
-        care,
         seed: 7,
         ..Dawn::default()
     };
@@ -199,7 +191,7 @@ async fn main() -> Result<(), Trouble> {
     let (post, _letters) = unbounded_channel();
     let tending = runtime::spawn(tend(dawn, laws, watch.clone(), desk, reporter, post));
 
-    println!("{stars} stars, clusters restart {care:?}, {laws:?}");
+    println!("{stars} stars, {laws:?}");
     println!("  time  messages/s   free  bound  clusters  founded  ended  joined  thrown  met  burst  super  shed  largest  radius  middle       giants  dwarfs  neutron  holes  heaviest  fastest  matter: free  bound  clouds  between  all");
     let mut handled = watch.handled();
     let mut chart = Chart {

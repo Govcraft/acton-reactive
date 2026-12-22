@@ -119,11 +119,13 @@ schedule the next call from `Runtime::on_wake`.
 
 ## Watch a system run
 
-The repository holds a demo page in which every star of a night sky is a
-supervised actor. Run `make starburst` in a checkout and open the address
-it prints. The stars pull on each other with messages and gather into
-clusters that supervise them. One that explodes stops its actor, and its
-cluster starts a new one.
+Two demos run in this site, with every actor in your browser:
+
+- In [Starburst](/docs/demos/starburst) every star of a night sky is an
+  actor. Up to 500,000 of them share as many as sixteen Web Workers, each
+  with a runtime of its own.
+- In [Regrowth](/docs/demos/regrowth) every cell of a living tissue is an
+  actor. Hurt one to see which others its supervisor restarts.
 
 ## Test in Node
 

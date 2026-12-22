@@ -5,7 +5,7 @@
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Letter, Order, Portrait, Punctuality, Report, Sighting, Watch};
 use crate::patch::{Borders, Patch};
-use crate::space::{horizon, scatter, Care, Extent, GRAIN, ROOMY};
+use crate::space::{horizon, scatter, Extent, GRAIN, ROOMY};
 use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
@@ -29,31 +29,17 @@ pub struct Field {
 #[wasm_bindgen]
 impl Field {
     /// Starts a sky of `stars` stars, `shape` times as wide as it is
-    /// high and as large as so many stars need, or larger if they are few. `care` says how every
-    /// cluster will restart its stars: 0 one for one, 1 one for all, 2 rest
-    /// for one. The same `seed` scatters the stars the same way.
+    /// high and as large as so many stars need, or larger if they are few. The
+    /// same `seed` scatters the stars the same way.
     ///
     /// Several of these can share the sky. Then each looks after patch
     /// `nth`, counted by rows, of so many `across` and `down`.
     #[wasm_bindgen(constructor)]
-    pub fn open(
-        stars: u32,
-        shape: f64,
-        care: u32,
-        seed: u32,
-        nth: u32,
-        across: u32,
-        down: u32,
-    ) -> Self {
+    pub fn open(stars: u32, shape: f64, seed: u32, nth: u32, across: u32, down: u32) -> Self {
         let extent = Extent::around(stars, shape.clamp(1.0 / WIDEST, WIDEST));
         let begun = Dawn {
             extent,
             stars: scatter(stars, extent, &mut Dice::new(u64::from(seed))),
-            care: match care {
-                0 => Care::OneForOne,
-                1 => Care::OneForAll,
-                _ => Care::RestForOne,
-            },
             seed,
             patch: Patch::new(nth, across, down),
         };
@@ -263,7 +249,7 @@ impl From<Portrait> for Likeness {
     fn from(portrait: Portrait) -> Self {
         Self {
             star: portrait.star,
-            cluster: portrait.bound.map(|(cluster, _)| cluster),
+            cluster: portrait.cluster,
             life: portrait.life,
             kind: portrait.kind.code(),
             mass: portrait.matter.mass(),

@@ -114,8 +114,6 @@ memory. It asks for 22 threads and 4 GB to start with all 500,000.
 - Wait a minute. Clusters merge into galaxies, and a singularity of
   hundreds of suns settles in the middle of some of them.
 - Hold the pointer on a star to pour heat into it until it explodes.
-- Choose **One for all**, which starts the same sky over. Now every
-  explosion makes its whole cluster form again.
 - Move the **Stars** slider, which starts a new sky with that many
   actors. A sky with more stars is larger, not more crowded.
 - Point at a star to ask it for its mass, its elements and its
@@ -138,8 +136,8 @@ memory. It asks for 22 threads and 4 GB to start with all 500,000.
 Everything outside `engine/` and `page.rs` is plain arithmetic, tested
 without a clock or an actor. The actors compile for any target.
 `tests/cosmos.rs` runs whole skies on a native runtime. It checks that
-stars attract each other, that each supervision strategy restarts the
-right ones, and that a busy sky still holds all its matter.
+stars attract each other, that a cluster restarts the star that exploded
+and no other, and that a busy sky still holds all its matter.
 `tests/patches.rs` does the same for a sky that two hosts share.
 
 ```shell

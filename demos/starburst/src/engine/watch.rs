@@ -4,7 +4,7 @@ use super::abroad::Letter;
 use crate::flight::Feeler;
 use crate::matter::Matter;
 use crate::patch::{Borders, Patch};
-use crate::space::{Care, Extent, Point};
+use crate::space::{Extent, Point};
 use crate::stellar::{level, steps, Kind, Laws, Light};
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -79,8 +79,6 @@ pub enum Sighting {
         star: u32,
         /// The cluster.
         cluster: u32,
-        /// How many stars the cluster had taken in before it.
-        turn: u32,
     },
     /// A star got away from its cluster and is free again.
     Thrown {
@@ -187,11 +185,7 @@ impl Sighting {
             Self::Shed { star, matter } => [15 << 28 | star & WHO, gas(matter), 0, 0],
             Self::Faded(star) => [4 << 28 | star & WHO, 0, 0, 0],
             Self::Founded { cluster, at } => [5 << 28 | cluster & WHO, place(at), 0, 0],
-            Self::Enrolled {
-                star,
-                cluster,
-                turn,
-            } => [6 << 28 | star & WHO, cluster, turn, 0],
+            Self::Enrolled { star, cluster } => [6 << 28 | star & WHO, cluster, 0, 0],
             Self::Formed { star, life } => [7 << 28 | star & WHO, life, 0, 0],
             Self::Weighed {
                 cluster,
@@ -322,8 +316,6 @@ pub struct Dawn {
     pub extent: Extent,
     /// Where each star begins.
     pub stars: Vec<Point>,
-    /// How every cluster looks after its stars.
-    pub care: Care,
     /// What makes one sky differ from the next.
     pub seed: u32,
     /// The part of it that is looked after here.
@@ -366,9 +358,8 @@ pub struct Portrait {
     pub star: u32,
     /// How many stars had this number before it.
     pub life: u32,
-    /// The cluster that supervises it and how many joined that before
-    /// it, unless it is free.
-    pub bound: Option<(u32, u32)>,
+    /// The cluster that supervises it, unless it is free.
+    pub cluster: Option<u32>,
     /// What it is.
     pub kind: Kind,
     /// What it is made of.
@@ -471,11 +462,10 @@ mod tests {
         let enrolled = Sighting::Enrolled {
             star: 7,
             cluster: 2,
-            turn: 9,
         };
         assert_eq!(
             enrolled.packed(Extent::default()),
-            [0x6000_0007, 2, 9, 0, 0, 0, 0]
+            [0x6000_0007, 2, 0, 0, 0, 0, 0]
         );
         let thrown = Sighting::Thrown {
             star: 7,

@@ -9,7 +9,7 @@ use runtime::time::sleep;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Books, Dawn, Letter, Order, Report, Sighting, Watch};
 use starburst::patch::Patch;
-use starburst::space::{scatter, Care, Extent};
+use starburst::space::{scatter, Extent};
 use starburst::stellar::Laws;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -91,7 +91,6 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
     let dawn = |nth: u32| Dawn {
         extent,
         stars: scatter(STARS, extent, &mut Dice::new(11)),
-        care: Care::OneForOne,
         seed: 11,
         patch: Patch::new(nth, 2, 1),
     };

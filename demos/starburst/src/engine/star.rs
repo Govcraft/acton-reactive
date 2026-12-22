@@ -103,8 +103,6 @@ pub struct Star {
     followed: u32,
     // What it shares with all the stars of its region.
     home: Option<Arc<Home>>,
-    // How many stars its region had taken in before it.
-    turn: u32,
     // It came to its region as it is, and does not form of gas there.
     joined: bool,
     stage: Stage,
@@ -633,7 +631,7 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let portrait = Portrait {
             star: model.id,
             life: model.life,
-            bound: model.cluster().map(|cluster| (cluster, model.turn)),
+            cluster: model.cluster(),
             kind: model.kind,
             matter: model.matter,
             core: model.core(),
@@ -827,7 +825,6 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
 pub struct Place {
     home: Arc<Home>,
     star: u32,
-    turn: u32,
     // How often a star here has begun a life.
     life: AtomicU32,
     // The star as it joined, or as the region formed it, until it starts.
@@ -835,11 +832,10 @@ pub struct Place {
 }
 
 impl Place {
-    pub fn new(home: Arc<Home>, turn: u32, first: Enrol) -> Self {
+    pub fn new(home: Arc<Home>, first: Enrol) -> Self {
         Self {
             home,
             star: first.star,
-            turn,
             life: AtomicU32::new(first.life),
             first: Mutex::new(Some(Box::new((first.kind, first.bulk)))),
         }
@@ -862,7 +858,6 @@ impl Place {
             model.pace = dice.swing();
             model.dice = dice;
             model.home = Some(Arc::clone(&self.home));
-            model.turn = self.turn;
             model.joined = first.is_some();
             if let Some((kind, bulk)) = first.map(|first| *first) {
                 model.kind = kind;

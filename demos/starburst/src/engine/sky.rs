@@ -33,7 +33,6 @@ async fn begin(
     post: &Post,
 ) -> Result<ActorHandle, Trouble> {
     let making = Making {
-        care: dawn.care,
         broker: app.broker(),
         watch: watch.clone(),
         habits: habits(watch),
@@ -183,7 +182,7 @@ pub async fn tend(
 mod tests {
     use super::super::messages::{Enrol, Find, Found, Gone, Left};
     use super::{begin, tell, Bulk, Dawn, Kind, Laws, Matter, Sighting, Watch};
-    use crate::space::{Care, Extent};
+    use crate::space::Extent;
     use acton_reactive::prelude::{ActonApp, ActorHandle, ActorHandleInterface};
     use acton_reactive::runtime::mpsc::unbounded_channel;
     use acton_test::prelude::*;
@@ -204,7 +203,6 @@ mod tests {
         let dawn = Dawn {
             extent: Extent::default(),
             stars: vec![(0.2, 0.2), (0.8, 0.8)],
-            care: Care::OneForOne,
             seed: 7,
             ..Dawn::default()
         };
