@@ -17,9 +17,9 @@
 
 use core::future::{poll_fn, ready, Future};
 use core::num::NonZeroUsize;
-use core::ops::ControlFlow;
-use core::pin::pin;
-use core::task::Poll;
+use core::pin::Pin;
+use core::task::{Context, Poll};
+use pin_project_lite::pin_project;
 
 mod mailbox;
 #[cfg(feature = "std")]
@@ -124,52 +124,72 @@ pub trait Driver {
 /// future cancels execution immediately without running asynchronous cleanup.
 pub async fn run<D: Driver>(driver: &mut D, budget: TurnBudget) -> D::Exit {
     let mut draining = None;
-    let mut remaining = budget.get();
+    let mut turns = Turns {
+        budget,
+        remaining: budget.get(),
+    };
     loop {
-        let outcome = {
-            let mut turn = pin!(take_turn(driver, &mut draining));
-            poll_fn(|cx| {
-                let result = turn.as_mut().poll(cx);
-                if result.is_pending() {
-                    remaining = budget.get();
-                }
-                result
-            })
-            .await
-        };
-        if let ControlFlow::Break(reason) = outcome {
-            return reason;
+        let outcome = turns.observe(driver.turn()).await;
+        match outcome {
+            Turn::Continue => {}
+            Turn::Flush => turns.observe(driver.flush()).await,
+            Turn::Drain(reason) => {
+                turns.observe(driver.flush()).await;
+                turns.observe(driver.close(&reason)).await;
+                draining = Some(reason);
+            }
+            Turn::Stop(reason) => {
+                driver.flush().await;
+                return reason;
+            }
+            Turn::Closed(reason) => {
+                driver.flush().await;
+                return draining.unwrap_or(reason);
+            }
         }
-        remaining -= 1;
-        if remaining == 0 {
+        turns.remaining -= 1;
+        if turns.remaining == 0 {
             driver.yield_now().await;
-            remaining = budget.get();
+            turns.remaining = budget.get();
         }
     }
 }
 
-async fn take_turn<D: Driver>(
-    driver: &mut D,
-    draining: &mut Option<D::Exit>,
-) -> ControlFlow<D::Exit> {
-    match driver.turn().await {
-        Turn::Continue => {}
-        Turn::Flush => driver.flush().await,
-        Turn::Drain(reason) => {
-            driver.flush().await;
-            driver.close(&reason).await;
-            *draining = Some(reason);
-        }
-        Turn::Stop(reason) => {
-            driver.flush().await;
-            return ControlFlow::Break(reason);
-        }
-        Turn::Closed(reason) => {
-            driver.flush().await;
-            return ControlFlow::Break(draining.take().unwrap_or(reason));
+struct Turns {
+    budget: TurnBudget,
+    remaining: usize,
+}
+
+impl Turns {
+    const fn observe<F: Future>(&mut self, future: F) -> Observed<'_, F> {
+        Observed {
+            future,
+            turns: self,
         }
     }
-    ControlFlow::Continue(())
+}
+
+pin_project! {
+    // Observe each operation in place so the actor only stores the future
+    // it is waiting for. A pending flush or close also resets the budget.
+    struct Observed<'a, F> {
+        #[pin]
+        future: F,
+        turns: &'a mut Turns,
+    }
+}
+
+impl<F: Future> Future for Observed<'_, F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        let result = this.future.poll(cx);
+        if result.is_pending() {
+            this.turns.remaining = this.turns.budget.get();
+        }
+        result
+    }
 }
 
 async fn yield_once() {

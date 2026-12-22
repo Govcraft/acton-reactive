@@ -132,6 +132,63 @@ fn drain_closes_after_flush_then_finishes_the_backlog_across_yields() {
 }
 
 #[test]
+fn a_suspended_flush_or_close_starts_a_fresh_budget() {
+    struct Drain {
+        turns: VecDeque<Turn<Exit>>,
+        stall_on_close: bool,
+        stalled: bool,
+    }
+    impl Drain {
+        async fn stall_once(&mut self, closing: bool) {
+            poll_fn(|cx| {
+                if !self.stalled && self.stall_on_close == closing {
+                    self.stalled = true;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+        }
+    }
+    impl Driver for Drain {
+        type Exit = Exit;
+
+        fn turn(&mut self) -> impl Future<Output = Turn<Exit>> {
+            ready(self.turns.pop_front().unwrap())
+        }
+
+        fn flush(&mut self) -> impl Future<Output = ()> {
+            self.stall_once(false)
+        }
+
+        fn close(&mut self, _: &Exit) -> impl Future<Output = ()> {
+            self.stall_once(true)
+        }
+    }
+
+    for stall_on_close in [false, true] {
+        let mut script = Drain {
+            turns: [
+                Turn::Continue,
+                Turn::Drain(Exit::Requested),
+                Turn::Closed(Exit::Disconnected),
+            ]
+            .into(),
+            stall_on_close,
+            stalled: false,
+        };
+        let mut actor = pin!(run(&mut script, TurnBudget::new(2).unwrap()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(actor.as_mut().poll(&mut cx).is_pending());
+        // Without a reset, completing Drain would exhaust the budget
+        // and defer the Closed event to a third poll.
+        assert_eq!(actor.as_mut().poll(&mut cx), Poll::Ready(Exit::Requested));
+    }
+}
+
+#[test]
 fn cancellation_overrides_a_drain_and_leaves_the_backlog_alone() {
     let mut script = Script {
         events: [
