@@ -13,6 +13,10 @@ pub const LIMIT: f64 = 1.0;
 /// The heat above which a star blows a wind.
 pub const WINDY: f64 = 0.5;
 
+/// A star that runs out of hydrogen within this many beats of forming
+/// never had enough of it to count as having burned out.
+const YOUTH: u32 = 12;
+
 /// The mass from which a star collapses and goes supernova once its
 /// hydrogen is burned. A lighter star just goes dark.
 pub const MASSIVE: f64 = 1.0;
@@ -180,10 +184,31 @@ pub fn thirst(mass: f64) -> f64 {
     THIRST * mass.clamp(0.0, 4.0).powf(3.5)
 }
 
-/// Whether a star of this mass collapses now, having `burnt` less
-/// hydrogen on this beat than the `wanted` it needs to hold itself up.
-pub fn collapses(mass: f64, wanted: f64, burnt: f64) -> bool {
-    mass >= MASSIVE && burnt < wanted
+/// How a star ends that has run out of hydrogen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// It is massive: it collapses and goes supernova.
+    Collapse,
+    /// It is light: it lets go of what it is made of and goes out.
+    Fade,
+    /// It never had enough to burn: it stays as it is, dark unless
+    /// something heats it.
+    Smoulder,
+}
+
+/// How a star of this mass ends on a beat on which it `burnt` less
+/// hydrogen than the `wanted` it needs to hold itself up, having beaten
+/// `beats` times before. `None` while it has enough.
+pub fn ending(mass: f64, beats: u32, wanted: f64, burnt: f64) -> Option<Ending> {
+    if burnt >= wanted {
+        None
+    } else if mass >= MASSIVE {
+        Some(Ending::Collapse)
+    } else if beats < YOUTH {
+        Some(Ending::Smoulder)
+    } else {
+        Some(Ending::Fade)
+    }
 }
 
 /// What is left of `amount` after `elapsed`, when it loses about two
@@ -267,8 +292,8 @@ pub fn level(share: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        collapses, faded, lean, level, overloaded, rest, steps, sweep, temperature, thirst, thrown,
-        tug, Dice, Duration, Laws, LIMIT, MASSIVE, THIRST,
+        ending, faded, lean, level, overloaded, rest, steps, sweep, temperature, thirst, thrown,
+        tug, Dice, Duration, Ending, Laws, LIMIT, MASSIVE, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -354,10 +379,21 @@ mod tests {
         assert!((25.0..45.0).contains(&beats(1.3)), "{}", beats(1.3));
         assert!((60.0..80.0).contains(&beats(1.0)));
         assert!(beats(0.35) > 800.0);
-        // Only a massive star collapses, and only once it runs short.
-        assert!(collapses(MASSIVE, 0.01, 0.009) && collapses(2.0, 0.01, 0.0));
-        assert!(!collapses(2.0, 0.01, 0.01) && !collapses(0.99, 0.01, 0.0));
-        assert!(!collapses(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_star_out_of_hydrogen_ends_by_its_mass() {
+        // A massive star collapses, however young.
+        assert_eq!(ending(MASSIVE, 500, 0.01, 0.009), Some(Ending::Collapse));
+        assert_eq!(ending(2.0, 0, 0.01, 0.0), Some(Ending::Collapse));
+        // A light one goes out, unless it never had anything to burn.
+        assert_eq!(ending(0.99, 12, 0.01, 0.0), Some(Ending::Fade));
+        assert_eq!(ending(0.4, 900, 0.001, 0.0005), Some(Ending::Fade));
+        assert_eq!(ending(0.4, 11, 0.001, 0.0), Some(Ending::Smoulder));
+        // None of it while there is enough.
+        assert_eq!(ending(2.0, 500, 0.01, 0.01), None);
+        assert_eq!(ending(0.4, 500, 0.001, 0.001), None);
+        assert_eq!(ending(2.0, 500, 0.0, 0.0), None);
     }
 
     #[test]

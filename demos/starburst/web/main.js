@@ -140,10 +140,16 @@ function blank() {
     alive: new Uint8Array(MOST),
     placed: new Uint8Array(MOST),
     formed: new Uint8Array(MOST),
+    life: new Uint32Array(MOST),
     cluster: new Int32Array(MOST).fill(-1),
     order: new Int32Array(MOST),
     turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
+    // Where a star of a cluster is drawn, measured from the middle of a
+    // cluster that has not turned, and whether that is still to be worked
+    // out from where it was drawn as a free star.
+    local: new Float32Array(MOST * 2),
+    fresh: new Uint8Array(MOST),
     told: { x: floats(), y: floats(), vx: floats(), vy: floats(), heat: floats(), warmth: floats(), mass: floats(), leanX: floats(), leanY: floats() },
     drawn: { heat: floats(), warmth: floats(), mass: floats(), leanX: floats(), leanY: floats() },
     burstAt: new Float64Array(MOST).fill(-1e9),
@@ -151,6 +157,7 @@ function blank() {
     clusters: [],
     novae: 0,
     reformed: 0,
+    merged: 0,
     medium: 0,
     ready: false,
   };
@@ -261,9 +268,15 @@ async function open() {
       } else if (kind === 9) {
         s.medium = b / 256;
       } else if (kind === 5) {
+        const [x, y] = [((b & 0xffff) / 65535) * wide, (b >>> 16) / 65535];
         s.clusters[who] = {
-          x: ((b & 0xffff) / 65535) * wide,
-          y: (b >>> 16) / 65535,
+          x,
+          y,
+          // What it last said: where it was, how it drifted and turned.
+          told: { x, y, vx: 0, vy: 0, angle: 0, spin: 0, at: now },
+          angle: 0,
+          cos: 1,
+          sin: 0,
           members: [],
           stars: 0,
           cloud: 0,
@@ -277,6 +290,29 @@ async function open() {
         cluster.stars = (b & 0xffff) / 256;
         cluster.cloud = (b >>> 16) / 256;
         cluster.metals = ((c >>> 16) & 255) / 255;
+      } else if (kind === 12) {
+        const cluster = s.clusters[who];
+        if (!cluster) continue;
+        cluster.told = {
+          x: ((b & 0xffff) / 65535) * wide,
+          y: (b >>> 16) / 65535,
+          vx: (((c & 0xffff) / 65535) * 2 - 1) * 0.25,
+          vy: (((c >>> 16) / 65535) * 2 - 1) * 0.25,
+          angle: ((d & 0xffff) / 65535) * Math.PI * 2,
+          spin: ((d >>> 16) / 65535) * 4 - 2,
+          at: now,
+        };
+      } else if (kind === 13) {
+        // It ran into a heavier cluster and let its stars go. Any that
+        // are still here drift on from where they are drawn.
+        const cluster = s.clusters[who];
+        if (!cluster) continue;
+        for (const star of cluster.members) {
+          if (star === undefined || s.cluster[star] !== who) continue;
+          setFree(s, star, now);
+        }
+        delete s.clusters[who];
+        s.merged += 1;
       } else if (who >= MOST) {
         continue;
       } else if (kind === 1) {
@@ -317,24 +353,32 @@ async function open() {
         s.order[who] = c;
         s.turn[who] = d;
         s.told.leanX[who] = s.told.leanY[who] = s.drawn.leanX[who] = s.drawn.leanY[who] = 0;
+        s.fresh[who] = 1;
         cluster.members[c] = who;
       } else if (kind === 11) {
         // Thrown out of its cluster: it is a free star again.
         const cluster = s.clusters[b];
         if (cluster && cluster.members[s.order[who]] === who) delete cluster.members[s.order[who]];
-        s.state[who] = 1;
-        s.cluster[who] = -1;
-        s.seenAt[who] = now;
-        s.told.x[who] = places[who * 2] / (width / wide);
-        s.told.y[who] = places[who * 2 + 1] / height;
-        s.told.vx[who] = s.told.vy[who] = 0;
+        setFree(s, who, now);
       } else if (kind === 7) {
         if (!s.alive[who]) s.drawn.heat[who] = 0;
         s.alive[who] = 1;
-        s.reformed += s.formed[who];
+        // A star that only changed clusters is the same star as before.
+        s.reformed += s.formed[who] && s.life[who] !== b ? 1 : 0;
         s.formed[who] = 1;
+        s.life[who] = b;
       }
     }
+  }
+
+  /** A star of a cluster is free again: it drifts on from where it is drawn. */
+  function setFree(s, star, now) {
+    s.state[star] = 1;
+    s.cluster[star] = -1;
+    s.seenAt[star] = now;
+    s.told.x[star] = places[star * 2] / (width / wide);
+    s.told.y[star] = places[star * 2 + 1] / height;
+    s.told.vx[star] = s.told.vy[star] = 0;
   }
 
   // The pointer.
@@ -503,6 +547,19 @@ async function open() {
     const glide = 1 - Math.exp(-passed * 9);
     const settle = 1 - Math.exp(-passed * 2.6);
     const across = width / wide;
+    // Each cluster drifts and turns on from what it last said.
+    for (const cluster of s.clusters) {
+      if (!cluster) continue;
+      const told = cluster.told;
+      const since = Math.min(1, (now - told.at) / 1000);
+      cluster.x += (told.x + told.vx * since - cluster.x) * glide;
+      cluster.y += (told.y + told.vy * since - cluster.y) * glide;
+      // The short way round to the angle it should have.
+      const ahead = told.angle + told.spin * since - cluster.angle;
+      cluster.angle += Math.atan2(Math.sin(ahead), Math.cos(ahead)) * glide;
+      cluster.cos = Math.cos(cluster.angle);
+      cluster.sin = Math.sin(cluster.angle);
+    }
     for (let star = 0; star < MOST; star += 1) {
       const look = star * 4;
       const blast = (now - s.burstAt[star]) / NOVA_MS;
@@ -517,18 +574,37 @@ async function open() {
       let y;
       if (cluster) {
         const order = s.order[star];
-        // Heavy neighbours draw it a little out of its place.
-        x = cluster.x * across + (slots[order * 2] + s.drawn.leanX[star] * grain * 0.8) * height;
-        y = cluster.y * height + (slots[order * 2 + 1] + s.drawn.leanY[star] * grain * 0.8) * height;
+        const [cx, cy] = [cluster.x * across, cluster.y * height];
+        // Its place turns with the cluster. Heavy neighbours draw it a
+        // little out of it.
+        const tx = slots[order * 2] + s.drawn.leanX[star] * grain * 0.8;
+        const ty = slots[order * 2 + 1] + s.drawn.leanY[star] * grain * 0.8;
+        if (s.fresh[star] && s.placed[star]) {
+          // It slides into its place from where it joined.
+          const [dx, dy] = [(places[star * 2] - cx) / height, (places[star * 2 + 1] - cy) / height];
+          s.local[star * 2] = dx * cluster.cos + dy * cluster.sin;
+          s.local[star * 2 + 1] = dy * cluster.cos - dx * cluster.sin;
+        } else if (s.fresh[star]) {
+          s.local[star * 2] = tx;
+          s.local[star * 2 + 1] = ty;
+        }
+        s.fresh[star] = 0;
+        s.local[star * 2] += (tx - s.local[star * 2]) * settle;
+        s.local[star * 2 + 1] += (ty - s.local[star * 2 + 1]) * settle;
+        const [lx, ly] = [s.local[star * 2], s.local[star * 2 + 1]];
+        places[star * 2] = cx + (lx * cluster.cos - ly * cluster.sin) * height;
+        places[star * 2 + 1] = cy + (lx * cluster.sin + ly * cluster.cos) * height;
+        s.placed[star] = 1;
+        x = places[star * 2];
+        y = places[star * 2 + 1];
       } else {
         const since = Math.min(1.5, (now - s.seenAt[star]) / 1000);
         x = (s.told.x[star] + s.told.vx[star] * since) * across;
         y = (s.told.y[star] + s.told.vy[star] * since) * height;
       }
       if (s.placed[star]) {
-        const pace = cluster ? settle : glide;
-        places[star * 2] += (x - places[star * 2]) * pace;
-        places[star * 2 + 1] += (y - places[star * 2 + 1]) * pace;
+        places[star * 2] += (x - places[star * 2]) * glide;
+        places[star * 2 + 1] += (y - places[star * 2 + 1]) * glide;
       } else {
         places[star * 2] = x;
         places[star * 2 + 1] = y;
@@ -557,13 +633,11 @@ async function open() {
 
     // The gas of each cluster: blue while it is as the universe made it,
     // rose once supernovae have enriched it.
-    const count = Math.min(mostClusters, s.clusters.length);
-    for (let index = 0; index < count; index += 1) {
-      const cluster = s.clusters[index];
-      if (!cluster) {
-        glows.fill(0, index * 4, index * 4 + 4);
-        continue;
-      }
+    let count = 0;
+    for (const cluster of s.clusters) {
+      if (!cluster || count >= mostClusters) continue;
+      const index = count;
+      count += 1;
       const members = Math.max(1, cluster.members.length);
       cluster.cloudDrawn += (cluster.cloud - cluster.cloudDrawn) * ease * 0.4;
       cluster.grown += (members - cluster.grown) * ease * 0.3;
