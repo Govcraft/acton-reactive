@@ -79,12 +79,12 @@ impl Chart {
         match sighting {
             Sighting::Seen {
                 star,
-                at,
-                speed,
+                path,
                 mass,
                 kind,
                 ..
             } => {
+                let (at, speed) = (path.at, path.speed);
                 let seen = self.stars.entry(star).or_default();
                 (seen.kind, seen.mass, seen.at) = (kind, mass, at);
                 seen.pace = speed.0.hypot(speed.1);

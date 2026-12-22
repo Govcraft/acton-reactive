@@ -104,8 +104,8 @@ pub struct Laws {
     pub giants: f64,
     /// The share of its mass the hottest star sheds as wind on each beat.
     pub wind: f64,
-    /// The share of its own heat a star adds to each neighbour's resting
-    /// heat by shining on it.
+    /// The share of its own heat a star adds to the resting heat of another
+    /// one right next to it by shining on it.
     pub glow: f64,
     /// The time between two beats of a star. On each beat it burns and
     /// shines.
@@ -142,9 +142,13 @@ impl Laws {
         }
     }
 
-    /// What is left of `heat` after cooling for `elapsed`.
-    pub fn cooled(&self, heat: f64, elapsed: Duration) -> f64 {
-        faded(heat, elapsed, self.cooling)
+    /// What has become of `heat` after some time in a body that settles at
+    /// `rest` when nothing else happens to it.
+    ///
+    /// It is the same however many steps that time is cut into, so a star
+    /// may live through a long time at once.
+    pub fn settled(&self, heat: f64, rest: f64, elapsed: Duration) -> f64 {
+        rest + faded(heat - rest, elapsed, self.cooling)
     }
 
     /// The mass a newborn star tries to gather from its cluster's cloud.
@@ -162,18 +166,6 @@ impl Laws {
         }
     }
 
-    /// The share of its heat a star loses between two beats.
-    fn lost_per_beat(&self) -> f64 {
-        1.0 - faded(1.0, self.beat, self.cooling)
-    }
-
-    /// The heat a star of this mass gives itself on each beat that it
-    /// has hydrogen to burn. It is exactly what a star at its resting
-    /// heat loses between beats, so a star left alone settles there.
-    pub fn burn(&self, mass: f64) -> f64 {
-        rest(mass) * self.lost_per_beat()
-    }
-
     /// The mass a star this heavy and this hot sheds as wind on one beat.
     /// Only a hot star blows a wind, and the hotter the stronger.
     pub fn shed(&self, mass: f64, heat: f64) -> f64 {
@@ -181,9 +173,10 @@ impl Laws {
         self.wind * mass.max(0.0) * gale
     }
 
-    /// The heat a star this hot throws at each neighbour on each beat.
+    /// How much higher the resting heat of a star is right next to one
+    /// this hot.
     pub fn radiance(&self, heat: f64) -> f64 {
-        self.glow * heat * self.lost_per_beat()
+        self.glow * heat.max(0.0)
     }
 
     /// The heat a supernova of this mass throws at each neighbour. A
@@ -610,15 +603,18 @@ mod tests {
     }
 
     #[test]
-    fn heat_fades_by_the_same_share_in_every_span() {
+    fn heat_settles_the_same_way_in_one_step_as_in_many() {
         let laws = Laws::from_dials(40, 2000, 5, 2);
-        assert!(close(laws.cooled(0.8, ms(0)), 0.8));
+        assert!(close(laws.settled(0.8, 0.0, ms(0)), 0.8));
         assert!(close(
-            laws.cooled(0.8, ms(2000)),
+            laws.settled(0.8, 0.0, ms(2000)),
             0.8 / core::f64::consts::E
         ));
-        let twice = laws.cooled(laws.cooled(0.8, ms(700)), ms(700));
-        assert!(close(twice, laws.cooled(0.8, ms(1400))));
+        for rest in [0.0, 0.5, 0.95] {
+            let whole = laws.settled(0.8, rest, ms(3600));
+            let steps = (0..4).fold(0.8, |heat, _| laws.settled(heat, rest, ms(900)));
+            assert!(close(whole, steps), "{whole} {steps}");
+        }
         assert!(close(faded(3.0, ms(500), ms(0)), 0.0));
     }
 
@@ -644,11 +640,7 @@ mod tests {
         let laws = Laws::from_dials(40, 4000, 5, 2);
         let mut last = 0.0;
         for mass in [0.2, 0.7, 1.3, 4.0] {
-            let mut heat = 0.0;
-            for _ in 0..400 {
-                heat = laws.cooled(heat, laws.beat) + laws.burn(mass);
-                assert!(!overloaded(heat));
-            }
+            let heat = laws.settled(0.0, rest(mass), 400 * laws.beat);
             assert!(
                 (heat - rest(mass)).abs() < 1e-6,
                 "mass {mass} settled at {heat}"
@@ -684,15 +676,7 @@ mod tests {
             glow: 0.05,
             ..Laws::default()
         };
-        // A neighbour resting at 0.8 shines on a star of mass 0.4.
-        let mut heat = 0.0;
-        for _ in 0..400 {
-            heat = laws.cooled(heat, laws.beat) + laws.burn(0.4) + laws.radiance(0.8);
-        }
-        assert!(
-            (heat - 0.05f64.mul_add(0.8, rest(0.4))).abs() < 1e-6,
-            "{heat}"
-        );
+        assert!(close(laws.radiance(0.8), 0.04));
         let dark = Laws { glow: 0.0, ..laws };
         assert!(close(dark.radiance(0.8), 0.0));
     }

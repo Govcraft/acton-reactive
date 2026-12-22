@@ -1,0 +1,1671 @@
+//! A region: the sky, or a cluster, which is a smaller version of it.
+//!
+//! It supervises its stars and keeps the gas between them. Each star leaves
+//! its mark there: where it is and which way it takes. The region holds
+//! those feelers against each other, tells the few stars whose ways cross,
+//! and adds all of them up to the field that every star feels.
+
+use super::fabric::{between, seconds, Fabric, Site, View};
+use super::messages::{
+    Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Enrol, Fallback, Find, FirstLight,
+    Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger, Left, Lights, Move, Opened,
+    Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome, Where, Wind,
+};
+use super::star::{newborn, Place};
+use super::watch::{Sighting, Watch};
+use super::{carry, recover, tell, Work};
+use crate::dice::Dice;
+use crate::flight::Feeler;
+use crate::marks::{crossings, meets, reach, swerves, Mark, Meeting};
+use crate::matter::Matter;
+use crate::space::{
+    force, gathered, huddle, length, plus, scaled, shove, span, Body, Bulk, Care, Currents, Extent,
+    Gathering, Numbered, Point, Well, BLAST, CLEARANCE, COMMON, HUDDLE, QUORUM,
+};
+use crate::stellar::{steps, sweep, Kind, Laws, EJECTED, NURSERY, RAIN, SEED};
+use acton_reactive::prelude::*;
+use acton_reactive::runtime::sync::watch::{Receiver, Sender};
+use acton_reactive::runtime::time::Instant;
+use core::f64::consts::TAU;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// A region forms a new star this long after the old one stopped. The
+/// limit is far above what a sky can do, so no region gives up.
+const PATIENCE: RestartLimiterConfig = RestartLimiterConfig {
+    enabled: true,
+    max_restarts: 1_000_000,
+    window_secs: 1,
+    initial_backoff_ms: 700,
+    max_backoff_ms: 700,
+    backoff_multiplier: 1.0,
+};
+
+/// How many messages can wait for a region: as many as there are.
+///
+/// A region waits for others to take what it sends them. Were they to wait
+/// for it as well, because it has no room, both would wait forever.
+const ROOM: usize = usize::MAX;
+
+/// How many messages a region handles before it lets others go on. Each of
+/// its stars leaves a mark with it now and then, and all of them together
+/// that is a great many.
+const SITTING: usize = 1024;
+
+/// How a region is set up, whether it is the sky or a cluster.
+pub const fn regional(config: ActorConfig) -> ActorConfig {
+    let config = config.with_inbox_capacity(ROOM);
+    match TurnBudget::new(SITTING) {
+        Some(sitting) => config.with_turn_budget(sitting),
+        None => config,
+    }
+}
+
+/// How often a region holds the feelers of its stars against each other and
+/// adds up its marks anew.
+pub const TICK: Duration = Duration::from_millis(400);
+
+/// How long a region waits for a star it told to move before it listens
+/// to it again.
+const PATIENT: Duration = Duration::from_secs(3);
+
+/// Two stars that meet within this many seconds are together already.
+const SOON: f64 = 0.03;
+
+/// How long after two stars were to become one they may meet others, in
+/// case that has come to nothing.
+const BEAT_LATE: Duration = Duration::from_millis(200);
+
+/// After this many looks a cluster with fewer stars than this is none.
+const SETTLED: u32 = 20;
+const FEW: usize = 4;
+
+/// How many times its size a cluster takes stars in, and how far out it
+/// lets go of one that is too fast to come back. A disc filled evenly
+/// ends at 1.4 times its size. Were the first much more, a cluster would
+/// grow by its own reach and not by its gravity.
+const REACH: f64 = 1.6;
+const FAR: f64 = 3.0;
+
+/// How much harder than its own cluster another has to pull on a star
+/// for that star to be let go.
+const TIDAL: f64 = 1.5;
+
+/// How many singularities of a cluster count each by itself for the way in
+/// which a star that forms there goes round.
+const GIANTS: usize = 4;
+
+/// How many of the stars near a supernova take its heat and its matter.
+/// The others near it are only pushed away.
+const TOUCHED: usize = 6;
+
+/// How many stars the gas between the stars can gather into at a time.
+const LITTER: u32 = 5;
+
+/// How many clusters around one may tear stars out of it: those that pull
+/// on it the hardest.
+const RIVALS: usize = 6;
+
+/// How far a star near an explosion may have come since its region last
+/// added up its marks.
+const STRAYED: f64 = 0.04;
+
+/// The share of the stars of a cluster that its gas falls on each time, and
+/// how many that are at least.
+const SHOWER: usize = 8;
+
+/// How many first stars start before the onlooker hears of it again.
+const HERALD: u32 = 250;
+
+const fn strategy(care: Care) -> SupervisionStrategy {
+    match care {
+        Care::OneForOne => SupervisionStrategy::OneForOne,
+        Care::OneForAll => SupervisionStrategy::OneForAll,
+        Care::RestForOne => SupervisionStrategy::RestForOne,
+    }
+}
+
+/// The last mark a star left.
+#[derive(Clone, Copy, Debug)]
+struct Trail {
+    kind: Kind,
+    // How hard it pulls and how it shines on others.
+    weight: f64,
+    glow: f64,
+    path: Feeler,
+    laid_at: Instant,
+}
+
+impl Trail {
+    /// The mark of a star that has not said yet where it goes.
+    fn straight(enrol: &Enrol, now: Instant) -> Self {
+        let bulk = &enrol.bulk;
+        Self {
+            kind: enrol.kind,
+            weight: bulk.weight(),
+            glow: 0.0,
+            path: Feeler::straight(bulk.at, bulk.speed, TICK.as_secs_f64()),
+            laid_at: now,
+        }
+    }
+
+    /// Where its star is now, how heavy and how fast.
+    fn body(&self, now: Instant) -> (Body, Point) {
+        let (at, speed) = self.path.by(between(self.laid_at, now));
+        let mass = self.weight;
+        (Body { at, mass }, speed)
+    }
+
+    fn mark(&self, star: u32, now: Instant) -> Mark {
+        let (body, speed) = self.body(now);
+        Mark {
+            who: star,
+            kind: self.kind,
+            well: Well::of(body, speed),
+            glow: self.glow,
+            path: self.path,
+            gone: between(self.laid_at, now),
+        }
+    }
+}
+
+/// A star of a region.
+#[derive(Clone, Debug, Default)]
+struct Member {
+    // Nobody is there while it starts, or starts again.
+    handle: Option<Arc<ActorHandle>>,
+    // Its mark, for as long as it is there.
+    trail: Option<Trail>,
+    // Where it was last and how fast, for the one started in its place.
+    at: Point,
+    speed: Point,
+    // The matter it holds.
+    mass: f64,
+    // What the one before it left.
+    remains: Option<Remains>,
+    // When it was told to move.
+    sent: Option<Instant>,
+    // Until when it is to meet another star.
+    fated: Option<Instant>,
+}
+
+impl Member {
+    /// Takes its mark away: it is no more, or not there yet.
+    fn vanish(&mut self) {
+        if let Some(trail) = self.trail.take() {
+            let (body, speed) = trail.body(Instant::now());
+            (self.at, self.speed) = (body.at, speed);
+        }
+        (self.handle, self.mass) = (None, 0.0);
+    }
+
+    /// Whether it is still free to go elsewhere, or on its way already.
+    fn stays(&self, now: Instant) -> bool {
+        let leaving = |since: Instant| now.saturating_duration_since(since) < PATIENT;
+        self.handle.is_some() && !self.sent.is_some_and(leaving)
+    }
+}
+
+/// Something a region has found out and tells one of its stars.
+#[derive(Clone, Debug)]
+enum Errand {
+    Go(Move),
+    /// In how long it meets another.
+    Meet(Fuse, Duration),
+    Look,
+}
+
+type Errands = Vec<(Arc<ActorHandle>, Errand)>;
+
+/// Tells the stars what their region has found out.
+async fn run(errands: Errands) {
+    for (star, errand) in errands {
+        match errand {
+            Errand::Go(to) => tell(&star, to).await,
+            Errand::Meet(fuse, Duration::ZERO) => tell(&star, fuse).await,
+            // The timer keeps running when its handle is dropped.
+            Errand::Meet(fuse, wait) => drop(star.send_after(fuse, wait)),
+            Errand::Look => tell(&star, Heed).await,
+        }
+    }
+}
+
+/// A cluster, as the region around it knows it.
+#[derive(Clone, Debug, Default)]
+struct Inner {
+    hub: Gathering,
+    // When it last said what it adds up to.
+    heard: Option<Instant>,
+    handle: Option<Arc<ActorHandle>>,
+    // Stars that are to move in once it has started.
+    waiting: Vec<u32>,
+    // It takes in no more stars.
+    closing: bool,
+}
+
+/// The first stars of a sky, which begin to shine together.
+///
+/// Did each begin as it starts, the first would meet and burn while the
+/// last still wait for their turn, and so many burning stars would leave
+/// little time to start the others.
+#[derive(Clone, Debug, Default)]
+pub struct First {
+    arrived: u32,
+    // How many there will be, and who wants to know when they shine.
+    awaited: Option<(u32, OutboundEnvelope)>,
+}
+
+/// A part of space with stars in it: the whole sky, or a cluster.
+#[acton_actor]
+pub struct Region {
+    pub id: u32,
+    pub seed: u32,
+    pub extent: Extent,
+    pub laws: Laws,
+    pub dice: Dice,
+    // How the gas between the stars flows. A cluster has none of its own.
+    pub currents: Currents,
+    // The region around it. The sky has none.
+    around: Option<Arc<ActorHandle>>,
+    gas: Matter,
+    stars: Numbered<Member>,
+    // The marks of its stars, added up. The stars feel this, and nobody but
+    // the region writes it. A cluster feels that of the sky.
+    pub fabric: Option<Sender<Fabric>>,
+    outside: Option<Receiver<Fabric>>,
+    // The clusters in it, and which star is in which. A star it lists
+    // here is supervised by that cluster and not by this region.
+    clusters: BTreeMap<u32, Inner>,
+    homes: Numbered<u32>,
+    founded: u32,
+    // The numbers no star has, and how often each has been given out.
+    spare: BTreeSet<u32>,
+    lives: Numbered<u32>,
+    // What the stars and the gas of a cluster add up to.
+    hub: Gathering,
+    // Its first stars, for as long as they wait for each other.
+    pub first: Option<First>,
+    // Stars that wait for gas to form of.
+    hopeful: Vec<Gather>,
+    // How many stars it has taken in, and how often it has looked.
+    taken: u32,
+    looks: u32,
+    // It has too little hold on its stars to go on, or has stopped.
+    closing: bool,
+    gone: bool,
+    // What the onlooker was last told: its stars and gas.
+    told: (usize, f64, f64),
+}
+
+impl Region {
+    /// The marks of all its stars, as they are now.
+    fn marks(&self, now: Instant) -> Vec<Mark> {
+        let trails = self.stars.iter();
+        trails
+            .filter_map(|(star, member)| Some(member.trail?.mark(*star, now)))
+            .collect()
+    }
+
+    /// Lets the stars feel something else from now on.
+    fn publish(&self, fabric: Fabric) {
+        if let Some(sender) = &self.fabric {
+            sender.send_replace(fabric);
+        }
+    }
+
+    /// What its stars can feel.
+    fn view(&self) -> Option<View> {
+        Some(View {
+            around: self.fabric.as_ref()?.subscribe(),
+            outside: self.outside.clone().map(|sky| (self.id, sky)),
+        })
+    }
+
+    /// What pulls inside this cluster: its heaviest singularities, and
+    /// all the rest as one mass.
+    fn within(&self, now: Instant) -> Vec<Well> {
+        let trails = self.stars.values().filter_map(|member| member.trail);
+        let holes = trails.filter(|trail| trail.kind == Kind::Hole);
+        let mut holes: Vec<Well> = holes
+            .map(|trail| {
+                let (body, speed) = trail.body(now);
+                Well::of(body, speed)
+            })
+            .collect();
+        holes.sort_by(|a, b| b.body.mass.total_cmp(&a.body.mass));
+        holes.truncate(GIANTS);
+        let hub = self.hub.well();
+        let body = holes
+            .iter()
+            .fold(hub.body, |rest, hole| rest.without(hole.body));
+        holes.push(Well { body, ..hub });
+        holes
+    }
+
+    /// Sends the free stars that a cluster holds into it.
+    ///
+    /// A star inside a cluster is one of its own. The pull there says
+    /// little, because in the very middle it is nothing at all. Outside
+    /// it counts which one pulls the hardest. The next best will not do,
+    /// because it would lose the star to the best at once.
+    fn capture(&mut self, fabric: &Fabric, now: Instant) -> Errands {
+        let open = || fabric.sites.iter().filter(|site| !site.closing);
+        let mut held: BTreeMap<u32, (Mark, Option<Site>)> = BTreeMap::new();
+        for site in open() {
+            let hub = &site.hub;
+            fabric
+                .masses
+                .near(hub.body.at, REACH * hub.radius, |mark, square| {
+                    if !hub.captures(mark.well.body, mark.well.speed) {
+                        return;
+                    }
+                    let (_, inside) = held.entry(mark.who).or_insert((*mark, None));
+                    let heavier = inside.is_none_or(|best| hub.body.mass > best.hub.body.mass);
+                    if heavier && square <= hub.radius * hub.radius {
+                        *inside = Some(*site);
+                    }
+                });
+        }
+        let mut moving = Vec::new();
+        for (star, (mark, inside)) in held {
+            let (body, speed) = (mark.well.body, mark.well.speed);
+            let hardest = || {
+                open()
+                    .map(|site| (length(site.hub.well().field(body.at)), site))
+                    .max_by(|(a, _), (b, _)| a.total_cmp(b))
+                    .map(|(_, site)| *site)
+                    .filter(|Site { hub, .. }| {
+                        span(hub.body.at, body.at) <= REACH * hub.radius
+                            && hub.captures(body, speed)
+                    })
+            };
+            let free = self.stars.get(&star).is_some_and(|it| it.stays(now));
+            if let Some(site) = inside.or_else(hardest).filter(|_| free) {
+                moving.extend(self.send(star, site.cluster));
+            }
+        }
+        moving
+    }
+
+    /// The clusters that could tear stars out of this one, or take it in.
+    fn rivals(&self, now: Instant) -> Vec<Well> {
+        let Some(outside) = self.outside.as_ref().map(Receiver::borrow) else {
+            return Vec::new();
+        };
+        let age = outside.age(now);
+        let others = outside.sites.iter().filter(|it| it.cluster != self.id);
+        let mut others: Vec<(f64, Well)> = others
+            .map(|site| site.hub.later(age).well())
+            .map(|well| (length(well.field(self.hub.body.at)), well))
+            .collect();
+        others.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        others.truncate(RIVALS);
+        others.into_iter().map(|(_, well)| well).collect()
+    }
+
+    /// Lets go of the stars this cluster has no hold on any more: they got
+    /// away, or something outside pulls harder.
+    fn release(&mut self, marks: &[Mark], rivals: &[Well], now: Instant) -> Errands {
+        let Some(to) = self.around.clone() else {
+            return Vec::new();
+        };
+        let well = self.hub.well();
+        let mut leaving = Vec::new();
+        for mark in marks {
+            let (at, speed) = (mark.well.body.at, mark.well.speed);
+            let far = span(self.hub.body.at, at) / self.hub.radius.max(1e-9);
+            let own = length(well.field(at));
+            let torn = || {
+                let mut pulls = rivals.iter().map(|other| length(other.field(at)));
+                pulls.any(|pull| pull > TIDAL * own)
+            };
+            if !(self.closing || far > FAR && !well.holds(at, speed) || far > 1.0 && torn()) {
+                continue;
+            }
+            let member = self.stars.get_mut(&mark.who).filter(|it| it.stays(now));
+            if let Some(member) = member {
+                member.sent = Some(now);
+                let to = Arc::clone(&to);
+                let out = Errand::Go(Move { to, cluster: None });
+                leaving.extend(member.handle.clone().map(|star| (star, out)));
+            }
+        }
+        leaving
+    }
+
+    /// Holds the feelers of all its stars against each other, and tells
+    /// those that meet to become one when they do. One that will be drawn
+    /// off its way by another it knew nothing of looks where it goes again.
+    ///
+    /// No star looks for others and none tells another where it is. Only
+    /// the two that cross ever hear of each other.
+    fn cross(&mut self, marks: &[Mark], now: Instant) -> Errands {
+        let ahead = 1.2 * TICK.as_secs_f64();
+        let mut errands = Vec::new();
+        let mut busy = BTreeSet::new();
+        for crossing in crossings(marks, ahead, reach) {
+            let (one, other) = (&marks[crossing.one], &marks[crossing.other]);
+            if let Some(meeting) = meets(one, other, &crossing) {
+                errands.extend(self.join(meeting, &mut busy, now));
+                continue;
+            }
+            for (mark, other) in [(one, other), (other, one)] {
+                if swerves(mark, other, &crossing) && self.surprised(mark.who, other.who, now) {
+                    let handle = self.stars.get(&mark.who).and_then(|it| it.handle.clone());
+                    errands.extend(handle.map(|star| (star, Errand::Look)));
+                }
+            }
+        }
+        errands
+    }
+
+    /// Whether a star laid out its feeler without knowing that of another.
+    fn surprised(&self, star: u32, other: u32, now: Instant) -> bool {
+        let laid = |star: u32| Some(self.stars.get(&star)?.trail?.laid_at);
+        laid(star).zip(laid(other)).is_some_and(|(mine, its)| {
+            its + TICK > mine && now.saturating_duration_since(mine) > TICK
+        })
+    }
+
+    /// Has one star become part of another, unless either is to meet
+    /// someone else before. A singularity can swallow any number.
+    fn join(
+        &mut self,
+        meeting: Meeting,
+        busy: &mut BTreeSet<u32>,
+        now: Instant,
+    ) -> Option<(Arc<ActorHandle>, Errand)> {
+        let Meeting { goes, stays, when } = meeting;
+        let free = |star: u32| {
+            let member = self.stars.get(&star)?;
+            let fated = member.fated.is_some_and(|until| until > now);
+            let hole = member.trail?.kind == Kind::Hole;
+            (member.stays(now) && !fated).then(|| (member.handle.clone(), hole))
+        };
+        let ((going, _), (into, swallows)) = free(goes).zip(free(stays))?;
+        if busy.contains(&goes) || busy.contains(&stays) && !swallows {
+            return None;
+        }
+        let into = into?;
+        busy.extend([goes, stays]);
+        let wait = if when > SOON {
+            seconds(when)
+        } else {
+            Duration::ZERO
+        };
+        for (star, meets) in [(goes, true), (stays, !swallows)] {
+            if let Some(member) = self.stars.get_mut(&star).filter(|_| meets) {
+                member.fated = Some(now + wait + BEAT_LATE);
+            }
+        }
+        Some((going?, Errand::Meet(Fuse { star: stays, into }, wait)))
+    }
+
+    /// The stars an explosion of this might at this place reaches, each
+    /// with the share of its force that gets there and the push it gives.
+    fn struck(&self, at: Point, might: f64) -> Vec<(Arc<ActorHandle>, f64, Point)> {
+        let Some(fabric) = self.fabric.as_ref().map(Sender::borrow) else {
+            return Vec::new();
+        };
+        let (now, far) = (Instant::now(), BLAST * might);
+        let mut close = Vec::new();
+        fabric.masses.near(at, far + STRAYED, |mark, _| {
+            let member = self.stars.get(&mark.who);
+            let Some((handle, trail)) = member.and_then(|it| it.handle.clone().zip(it.trail))
+            else {
+                return;
+            };
+            let (body, _) = trail.body(now);
+            let away = span(at, body.at);
+            if away <= far {
+                close.push((away, body, trail.kind, handle));
+            }
+        });
+        close.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        let each = close.into_iter().enumerate();
+        each.map(|(nth, (away, body, kind, handle))| {
+            let force = force(away / might);
+            // Nearest first: the first few take the heat as well.
+            let heat = if nth < TOUCHED { force } else { 0.0 };
+            // A heavy star is harder to push, and what has collapsed
+            // is too small to catch any of the blast.
+            let push = if matches!(kind, Kind::Neutron | Kind::Hole) {
+                0.0
+            } else {
+                force / (body.mass / COMMON).max(1.0)
+            };
+            (handle, heat, scaled(shove(at, body.at, push), might))
+        })
+        .collect()
+    }
+
+    /// Tells a star to move into a cluster, or has it wait until that
+    /// has started.
+    fn send(&mut self, star: u32, cluster: u32) -> Option<(Arc<ActorHandle>, Errand)> {
+        let inner = self.clusters.get_mut(&cluster)?;
+        let member = self.stars.get_mut(&star)?;
+        member.sent = Some(Instant::now());
+        let Some(to) = inner.handle.clone() else {
+            inner.waiting.push(star);
+            return None;
+        };
+        let cluster = Some(cluster);
+        Some((member.handle.clone()?, Errand::Go(Move { to, cluster })))
+    }
+
+    /// Forgets a star for good. Its number is free, which the sky keeps
+    /// and a cluster passes outwards.
+    fn strike(&mut self, star: u32) -> Option<(Arc<ActorHandle>, Gone)> {
+        let known = self.stars.remove(&star).is_some() | self.homes.remove(&star).is_some();
+        if !known {
+            return None;
+        }
+        let free = self.free(star);
+        if free.is_none() {
+            self.spare.insert(star);
+        }
+        free
+    }
+
+    /// What tells the region around a cluster that a number is free.
+    fn free(&self, star: u32) -> Option<(Arc<ActorHandle>, Gone)> {
+        let cluster = Some(self.id);
+        Some((self.around.clone()?, Gone { star, cluster }))
+    }
+
+    /// The matter its stars hold.
+    fn held(&self) -> f64 {
+        self.stars
+            .values()
+            .map(|member| member.mass + member.remains.map_or(0.0, |left| left.matter.mass()))
+            .sum()
+    }
+}
+
+/// What every region is built with, and what its handlers share.
+#[derive(Clone, Debug)]
+pub struct Making {
+    pub care: Care,
+    pub broker: BrokerRef,
+    pub watch: Watch,
+}
+
+/// What a cluster begins with.
+#[derive(Clone, Debug)]
+struct Founding {
+    cluster: u32,
+    hub: Gathering,
+    extent: Extent,
+    seed: u32,
+    laws: Laws,
+    around: Arc<ActorHandle>,
+    outside: Option<Receiver<Fabric>>,
+}
+
+impl Making {
+    /// How to build a cluster.
+    fn blueprint(
+        self,
+        founding: Founding,
+    ) -> impl Fn(&mut ManagedActor<Idle, Region>) + Send + Sync + 'static {
+        move |region| {
+            let cluster = founding.cluster;
+            let model = &mut region.model;
+            model.id = cluster;
+            model.seed = founding.seed;
+            model.extent = founding.extent;
+            model.laws = founding.laws;
+            model.hub = founding.hub;
+            model.around = Some(founding.around.clone());
+            model.outside.clone_from(&founding.outside);
+            model.fabric = Some(Sender::new(Fabric::default()));
+            model.dice = Dice::new(u64::from(founding.seed) << 32 ^ u64::from(cluster) ^ 0x4355);
+            // Clusters do not all rain at the same moment.
+            let first = founding.laws.rain.mul_f64(model.dice.roll());
+            let around = founding.around.clone();
+            region.after_start(move |actor| {
+                let (me, around) = (actor.handle().clone(), around.clone());
+                drop(me.send_after(Rain, first));
+                drop(me.send_after(Survey, TICK));
+                async move {
+                    let handle = Arc::new(me);
+                    tell(&around, Opened { cluster, handle }).await;
+                }
+            });
+            region.after_stop(|actor| {
+                // Whatever still reached it at its very end goes outwards.
+                let model = &actor.model;
+                let left = model.stars.values().filter_map(|member| member.remains);
+                let gas = left.fold(model.gas, |gas, left| gas + left.matter);
+                let around = model.around.clone();
+                async move { recover(around.as_deref(), gas).await }
+            });
+            self.equip(region);
+        }
+    }
+
+    /// Everything a region can do.
+    pub fn equip(&self, region: &mut ManagedActor<Idle, Region>) {
+        self.track(region);
+        self.part(region);
+        self.scatter(region);
+        self.keep(region);
+        self.adopt(region);
+        self.surround(region);
+        self.survey(region);
+        self.serve(region);
+    }
+
+    /// Takes the mark a star leaves, and the gas it gave off on its way.
+    fn track(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Where>(move |actor, ctx| {
+            count.count();
+            let here = ctx.message();
+            let model = &mut actor.model;
+            model.gas += here.gas;
+            if let Some(member) = model.stars.get_mut(&here.star) {
+                member.mass = here.mass;
+                member.trail = Some(Trail {
+                    kind: here.kind,
+                    weight: here.well.body.mass,
+                    glow: here.glow,
+                    path: here.path,
+                    laid_at: here.laid_at,
+                });
+            }
+            Reply::ready()
+        });
+    }
+
+    /// Founds a cluster wherever enough free stars are close to each other.
+    fn gather(&self, actor: &mut ManagedActor<Started, Region>, fabric: &Fabric, now: Instant) {
+        // A singularity gathers stars from further away the heavier it
+        // is, and next to another cluster too as long as that would not
+        // swallow the new one at once.
+        let holes = fabric.masses.each().iter();
+        let holes = holes.filter(|mark| mark.kind == Kind::Hole);
+        let holes = holes.map(|hole| {
+            let body = hole.well.body;
+            (body.at, huddle(body.mass), 1.0, 0.0)
+        });
+        let crowds = fabric.masses.crowded(HUDDLE, QUORUM);
+        let crowds = crowds.map(|at| (at, HUDDLE, REACH, CLEARANCE));
+        for (at, within, reach, room) in holes.chain(crowds) {
+            let mut crowd = Vec::new();
+            let stars = &actor.model.stars;
+            fabric.masses.near(at, within, |mark, _| {
+                if stars.get(&mark.who).is_some_and(|it| it.stays(now)) {
+                    crowd.push(*mark);
+                }
+            });
+            if crowd.len() >= QUORUM {
+                self.found(actor, crowd, reach, room);
+            }
+        }
+    }
+
+    /// Founds a cluster of these stars, or of as many of them as hold each
+    /// other by their gravity. That has to be enough of them, and clear of
+    /// every other cluster.
+    fn found(
+        &self,
+        actor: &mut ManagedActor<Started, Region>,
+        mut crowd: Vec<Mark>,
+        reach: f64,
+        room: f64,
+    ) {
+        let model = &actor.model;
+        let sum = |crowd: &[Mark]| {
+            let parts = crowd.iter().map(|it| (it.well.body, it.well.speed));
+            gathered(&parts.collect::<Vec<(Body, Point)>>())
+        };
+        let well = sum(&crowd).well();
+        crowd.retain(|star| well.holds(star.well.body.at, star.well.speed));
+        let clear = model.clusters.values().all(|inner| {
+            let far = span(inner.hub.body.at, well.body.at);
+            far - room > inner.hub.radius * reach
+        });
+        if crowd.len() < QUORUM || !clear {
+            return;
+        }
+        let me = actor.handle().clone();
+        let (cluster, hub) = (model.founded, sum(&crowd));
+        let founding = Founding {
+            cluster,
+            hub,
+            extent: model.extent,
+            seed: model.seed,
+            laws: model.laws,
+            around: Arc::new(me.clone()),
+            outside: model.fabric.as_ref().map(Sender::subscribe),
+        };
+        let name = format!("cluster-{cluster}");
+        let supervised = ActorConfig::for_supervised_child(name, me, Some(self.broker.clone()))
+            .ok()
+            .map(|config| {
+                // The cluster restarts its stars the way the sky was told.
+                // It is not started again itself once it has dissolved.
+                regional(config)
+                    .with_supervision_strategy(strategy(self.care))
+                    .with_restart_policy(RestartPolicy::Transient)
+                    .with_restart_limiter(PATIENCE)
+            })
+            .and_then(|config| {
+                let blueprint = self.clone().blueprint(founding);
+                actor.supervise_deferred(config, blueprint).ok()
+            });
+        if supervised.is_none() {
+            return;
+        }
+        let model = &mut actor.model;
+        model.founded = model.founded.saturating_add(1);
+        self.watch.report(Sighting::Founded {
+            cluster,
+            at: hub.body.at,
+        });
+        let now = Instant::now();
+        let inner = Inner {
+            hub,
+            heard: Some(now),
+            ..Inner::default()
+        };
+        model.clusters.insert(cluster, inner);
+        for star in crowd {
+            // The cluster has not started, so each of them waits.
+            model.send(star.who, cluster);
+        }
+    }
+
+    /// Hears of stars that leave: for another region, for good, or to be
+    /// started again.
+    fn part(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Left>(move |actor, ctx| {
+            count.count();
+            let Left {
+                star,
+                actor: who,
+                cluster,
+            } = ctx.message().clone();
+            let model = &mut actor.model;
+            let one = model.stars.get(&star).and_then(|it| it.handle.as_ref());
+            if one.is_none_or(|one| one.id() != who) {
+                return Reply::ready();
+            }
+            model.stars.remove(&star);
+            if let Some(cluster) = cluster {
+                model.homes.insert(star, cluster);
+            }
+            Reply::ready()
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Gone>(move |actor, ctx| {
+            count.count();
+            let Gone { star, cluster } = *ctx.message();
+            let model = &mut actor.model;
+            if cluster.is_some() && model.homes.get(&star) != cluster.as_ref() {
+                return Reply::ready();
+            }
+            let outwards = model.strike(star);
+            Reply::pending(async move { outward(outwards).await })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Stopped>(move |actor, ctx| {
+            count.count();
+            let Stopped { star, remains } = *ctx.message();
+            let model = &mut actor.model;
+            let member = model.stars.get_mut(&star);
+            match member {
+                Some(member) if remains.kind != Kind::Star => {
+                    member.vanish();
+                    member.remains = Some(remains);
+                }
+                Some(member) => {
+                    member.vanish();
+                    model.gas += remains.matter;
+                }
+                None => model.gas += remains.matter,
+            }
+            Reply::ready()
+        });
+    }
+
+    /// Passes a supernova on to the stars that are near, and keeps the
+    /// rest of what it threw off as gas.
+    fn scatter(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Burst>(move |actor, ctx| {
+            count.count();
+            let burst = *ctx.message();
+            let me = actor.handle().clone();
+            let model = &mut actor.model;
+            let around = model.around.clone();
+            if let Some(member) = model.stars.get_mut(&burst.star) {
+                member.trail = None;
+                member.at = burst.at;
+            }
+            let hit = model.struck(burst.at, burst.might);
+            let mut matter = burst.matter;
+            let weights: Vec<f64> = hit.iter().map(|(_, force, _)| *force).collect();
+            let parts = if hit.is_empty() {
+                Vec::new()
+            } else {
+                matter.take(matter.mass() * EJECTED).split(&weights)
+            };
+            model.gas += matter;
+            Reply::pending(async move {
+                let mut lost = Matter::default();
+                for ((star, force, kick), matter) in hit.iter().zip(parts) {
+                    let shock = Shock {
+                        heat: burst.heat * force,
+                        matter,
+                        kick: *kick,
+                    };
+                    carry(star, shock, matter, &mut lost).await;
+                }
+                recover(Some(&me), lost).await;
+                if let Some(around) = around {
+                    let blast = Blast {
+                        at: burst.at,
+                        heat: burst.heat,
+                        might: burst.might,
+                    };
+                    tell(&around, blast).await;
+                }
+            })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Blast>(move |actor, ctx| {
+            count.count();
+            let blast = *ctx.message();
+            let hit = actor.model.struck(blast.at, blast.might);
+            Reply::pending(async move {
+                for (star, force, kick) in &hit {
+                    // Its matter stays in the cluster. Out here it is
+                    // only felt.
+                    let shock = Shock {
+                        heat: blast.heat * force,
+                        matter: Matter::default(),
+                        kick: *kick,
+                    };
+                    tell(star, shock).await;
+                }
+            })
+        });
+    }
+
+    /// Keeps the gas: takes back what falls back, hands it to stars that
+    /// form, and lets some of a cluster's fall on the stars that are
+    /// there.
+    fn keep(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Fallback>(move |actor, ctx| {
+            count.count();
+            actor.model.gas += ctx.message().0;
+            Reply::ready()
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Gather>(move |actor, ctx| {
+            count.count();
+            actor.model.hopeful.push(ctx.message().clone());
+            let me = actor.handle().clone();
+            let served = endow(&mut actor.model);
+            Reply::pending(async move { endowed(served, &me).await })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Rain>(move |actor, _| {
+            count.count();
+            let me = actor.handle().clone();
+            let model = &mut actor.model;
+            drop(me.send_after(Rain, model.laws.rain));
+            // It never falls on all of them at once. The heavier a star, the
+            // more of the gas it sweeps up.
+            let stars = model.stars.len();
+            let first = steps(
+                model.dice.roll() * f64::from(u32::try_from(stars).unwrap_or(0)),
+                24,
+            );
+            let first = usize::try_from(first).unwrap_or(0);
+            let (reached, weights): (Vec<Arc<ActorHandle>>, Vec<f64>) = model
+                .stars
+                .values()
+                .cycle()
+                .skip(first)
+                .take(stars.min(SHOWER + stars / SHOWER))
+                .filter(|member| member.mass > 0.0)
+                .filter_map(|member| Some((member.handle.clone()?, sweep(member.mass))))
+                .unzip();
+            let parts = if reached.is_empty() {
+                Vec::new()
+            } else {
+                let falling = RAIN * model.gas.mass();
+                model.gas.take(falling).split(&weights)
+            };
+            Reply::pending(async move {
+                let mut lost = Matter::default();
+                for (star, matter) in reached.iter().zip(parts) {
+                    carry(star, Wind { matter }, matter, &mut lost).await;
+                }
+                recover(Some(&me), lost).await;
+            })
+        });
+    }
+
+    /// Takes stars in: one that joins, one that started, and one formed
+    /// of its own gas under a number it was given.
+    fn adopt(&self, region: &mut ManagedActor<Idle, Region>) {
+        let making = self.clone();
+        region.mutate_on::<Enrol>(move |actor, ctx| {
+            making.watch.count();
+            let enrol = *ctx.message();
+            actor.model.spare.remove(&enrol.star);
+            if let Some(cluster) = actor.model.homes.remove(&enrol.star) {
+                making.watch.report(Sighting::Thrown {
+                    star: enrol.star,
+                    cluster,
+                });
+            }
+            let outwards = making.enrol(actor, enrol);
+            Reply::pending(async move { outward(outwards).await })
+        });
+        let making = self.clone();
+        region.mutate_on::<Grant>(move |actor, ctx| {
+            making.watch.count();
+            let outwards = making.form(actor, *ctx.message());
+            Reply::pending(async move { outward(outwards).await })
+        });
+        let making = self.clone();
+        region.mutate_on::<FirstLight>(move |actor, ctx| {
+            making.watch.count();
+            if let Some(first) = &mut actor.model.first {
+                first.awaited = Some((ctx.message().0, ctx.reply_envelope()));
+            }
+            let lit = actor.model.lights();
+            Reply::pending(async move { shone(lit).await })
+        });
+        let making = self.clone();
+        region.mutate_on::<Arrived>(move |actor, ctx| {
+            making.watch.count();
+            let Arrived { star, handle } = ctx.message().clone();
+            let me = actor.handle().clone();
+            let model = &mut actor.model;
+            let laws = model.laws;
+            let member = model.stars.entry(star).or_default();
+            member.handle = Some(handle.clone());
+            member.fated = None;
+            if let Some(first) = &mut model.first {
+                first.arrived += 1;
+                if first.arrived % HERALD == 0 {
+                    making.watch.report(Sighting::Waiting(first.arrived));
+                }
+                let lit = model.lights();
+                return Reply::pending(async move { shone(lit).await });
+            }
+            let remains = member.remains.take();
+            let matter = remains.map_or_else(Matter::default, |left| left.matter);
+            member.mass += matter.mass();
+            if model.around.is_none() && remains.is_none() {
+                // The gas between the stars gathers anywhere.
+                member.at = model.extent.anywhere(&mut model.dice);
+                member.speed = model.currents.at(member.at);
+            }
+            let welcome = Welcome {
+                laws,
+                at: member.at,
+                speed: member.speed,
+                remains,
+            };
+            Reply::pending(async move {
+                let mut lost = Matter::default();
+                carry(&handle, welcome, matter, &mut lost).await;
+                recover(Some(&me), lost).await;
+            })
+        });
+    }
+
+    /// Forms a new star of its gas under the number it was given, or
+    /// gives the number back if there is not enough. Out in the sky gas
+    /// gathers anywhere. In a cluster it goes round as the stars do, and
+    /// so does what forms of it.
+    fn form(
+        &self,
+        actor: &mut ManagedActor<Started, Region>,
+        grant: Grant,
+    ) -> Option<(Arc<ActorHandle>, Gone)> {
+        let Grant { star, life } = grant;
+        let model = &mut actor.model;
+        if model.gone || model.closing || model.gas.mass() < SEED {
+            return model.free(star);
+        }
+        let rank = model.dice.roll();
+        let matter = model.gas.take(model.laws.appetite(rank));
+        let (at, speed) = if model.around.is_some() {
+            let far = model.hub.radius * 1.5f64.mul_add(model.dice.roll(), 0.3);
+            let (sin, cos) = (TAU * model.dice.roll()).sin_cos();
+            let at = plus(model.hub.body.at, scaled((cos, sin), far));
+            (at, model.hub.swirl(at, &model.within(Instant::now())))
+        } else {
+            let at = model.extent.anywhere(&mut model.dice);
+            (at, model.currents.at(at))
+        };
+        let enrol = Enrol {
+            star,
+            life,
+            kind: Kind::Star,
+            bulk: Bulk {
+                matter,
+                heat: newborn(matter),
+                at,
+                speed,
+                ghost: 0.0,
+                swell: 0.0,
+                ash: 0.0,
+            },
+        };
+        self.enrol(actor, enrol)
+    }
+
+    /// Starts a star under this region's supervision. From now on the
+    /// region starts another whenever this one stops. If it cannot, the
+    /// matter stays as gas and the number goes back.
+    fn enrol(
+        &self,
+        actor: &mut ManagedActor<Started, Region>,
+        enrol: Enrol,
+    ) -> Option<(Arc<ActorHandle>, Gone)> {
+        let me = actor.handle().clone();
+        let region = Arc::new(me.clone());
+        let model = &mut actor.model;
+        let (star, bulk) = (enrol.star, enrol.bulk);
+        let Some(view) = model.view().filter(|_| !model.gone) else {
+            model.gas += bulk.matter;
+            self.watch.report(Sighting::Faded(star));
+            return model.strike(star).or_else(|| model.free(star));
+        };
+        let place = Place {
+            view,
+            bound: model.around.is_some().then_some((model.id, model.taken)),
+            seed: model.seed,
+            extent: model.extent,
+            first: enrol,
+            sky: model.around.clone().unwrap_or_else(|| Arc::clone(&region)),
+            region,
+            watch: self.watch.clone(),
+        };
+        // A star that comes back is another actor, and needs a name that no
+        // actor here ever had. The end of the one it was before may still
+        // be on its way, and would be taken for its own.
+        let name = format!("star-{star}-{}", model.taken);
+        let supervised = ActorConfig::for_supervised_child(name, me, Some(self.broker.clone()))
+            .ok()
+            .map(|config| config.with_restart_limiter(PATIENCE))
+            .and_then(|config| actor.supervise_deferred(config, place.blueprint()).ok());
+        let model = &mut actor.model;
+        if supervised.is_none() {
+            model.gas += bulk.matter;
+            self.watch.report(Sighting::Faded(star));
+            return model.strike(star).or_else(|| model.free(star));
+        }
+        let member = Member {
+            at: bulk.at,
+            speed: bulk.speed,
+            mass: bulk.matter.mass(),
+            trail: Some(Trail::straight(&enrol, Instant::now())),
+            ..Member::default()
+        };
+        model.stars.insert(star, member);
+        if model.around.is_some() {
+            self.watch.report(Sighting::Enrolled {
+                star,
+                cluster: model.id,
+                turn: model.taken,
+            });
+        }
+        model.taken = model.taken.saturating_add(1);
+        None
+    }
+
+    /// Hears from the clusters in it: one has started and can take in the
+    /// stars that wait for it, one says what it adds up to, one has gas
+    /// for a new star, and one has dissolved.
+    fn surround(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Opened>(move |actor, ctx| {
+            count.count();
+            let Opened { cluster, handle } = ctx.message().clone();
+            let model = &mut actor.model;
+            let laws = model.laws;
+            let waiting = model.clusters.get_mut(&cluster).map(|inner| {
+                inner.handle = Some(handle.clone());
+                std::mem::take(&mut inner.waiting)
+            });
+            let moving: Errands = waiting
+                .into_iter()
+                .flatten()
+                .filter_map(|star| model.send(star, cluster))
+                .collect();
+            Reply::pending(async move {
+                // A decree may have gone out while it was starting.
+                tell(&handle, Decree(laws)).await;
+                run(moving).await;
+            })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Roamed>(move |actor, ctx| {
+            count.count();
+            let roamed = *ctx.message();
+            let model = &mut actor.model;
+            let Some(inner) = model.clusters.get_mut(&roamed.cluster) else {
+                return Reply::ready();
+            };
+            inner.hub = roamed.hub;
+            inner.closing = roamed.closing;
+            inner.heard = Some(Instant::now());
+            Reply::ready()
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Want>(move |actor, ctx| {
+            count.count();
+            let Want { cluster, stars } = *ctx.message();
+            let model = &mut actor.model;
+            let handle = model
+                .clusters
+                .get(&cluster)
+                .and_then(|inner| inner.handle.clone());
+            let Some(handle) = handle else {
+                return Reply::ready();
+            };
+            let grants: Vec<Grant> = (0..stars).map_while(|_| model.number()).collect();
+            for grant in &grants {
+                model.homes.insert(grant.star, cluster);
+            }
+            Reply::pending(async move {
+                for grant in grants {
+                    tell(&handle, grant).await;
+                }
+            })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Dissolved>(move |actor, ctx| {
+            count.count();
+            let dissolved = *ctx.message();
+            let model = &mut actor.model;
+            model.gas += dissolved.matter;
+            model.clusters.remove(&dissolved.cluster);
+            // Whoever was still on its way there is gone with it.
+            let gone: Vec<u32> = model
+                .homes
+                .iter()
+                .filter(|(_, cluster)| **cluster == dissolved.cluster)
+                .map(|(star, _)| *star)
+                .collect();
+            for star in gone {
+                model.strike(star);
+            }
+            Reply::ready()
+        });
+    }
+
+    /// Looks now and then at the marks of its stars: who meets whom, what
+    /// they add up to, and what its gas has gathered into.
+    fn survey(&self, region: &mut ManagedActor<Idle, Region>) {
+        let making = self.clone();
+        region.mutate_on::<Survey>(move |actor, _| {
+            making.watch.count();
+            if actor.model.gone {
+                return Reply::ready();
+            }
+            drop(actor.handle().send_after(Survey, TICK));
+            actor.model.looks = actor.model.looks.saturating_add(1);
+            if let Some(around) = actor.model.around.clone() {
+                making.add_up(actor, around)
+            } else {
+                making.condense(actor)
+            }
+        });
+    }
+
+    /// Adds up what the stars of a cluster make of it, and tells the
+    /// region around it. A cluster that has too few left, or whose middle
+    /// is inside a heavier one, lets go of its stars, and stops when the
+    /// last of them has left.
+    fn add_up(&self, actor: &mut ManagedActor<Started, Region>, around: Arc<ActorHandle>) -> Work {
+        let me = actor.handle().clone();
+        let model = &mut actor.model;
+        let now = Instant::now();
+        let marks = model.marks(now);
+        let living = marks.len();
+        let gas = model.gas.mass();
+        if living > 0 {
+            let parts = marks.iter().map(|it| (it.well.body, it.well.speed));
+            let parts: Vec<(Body, Point)> = parts.collect();
+            model.hub = gathered(&parts).after(model.hub);
+            // The gas lies among the stars and pulls as they do.
+            model.hub.body.mass += gas;
+        }
+        let rivals = model.rivals(now);
+        let swallowed = rivals
+            .iter()
+            .any(|it| it.body.mass > model.hub.body.mass && model.hub.joins(it));
+        model.closing |= swallowed || model.looks > SETTLED && model.stars.len() < FEW;
+        let mut errands = model.release(&marks, &rivals, now);
+        errands.extend(model.cross(&marks, now));
+        model.publish(Fabric::cluster(marks, model.hub, gas, now));
+        self.watch.report(Sighting::Moved {
+            cluster: model.id,
+            at: model.hub.body.at,
+            radius: model.hub.radius,
+        });
+        self.weigh(model);
+        if model.closing && living == 0 {
+            model.gone = true;
+            self.watch.report(Sighting::Dissolved(model.id));
+            let mut matter = std::mem::take(&mut model.gas);
+            for member in model.stars.values_mut() {
+                matter += member.remains.take().unwrap_or_default().matter;
+            }
+            let dissolved = Dissolved {
+                cluster: model.id,
+                matter,
+            };
+            return Box::pin(async move {
+                tell(&around, dissolved).await;
+                tell(&me, SystemSignal::Terminate).await;
+            });
+        }
+        let roamed = Roamed {
+            cluster: model.id,
+            hub: model.hub,
+            closing: model.closing,
+        };
+        let served = endow(model);
+        // The more gas it has, the more stars form of it at a time.
+        let spare = if model.closing {
+            0.0
+        } else {
+            model.gas.mass() / NURSERY
+        };
+        let want = Want {
+            cluster: model.id,
+            stars: steps(spare - 0.5, 8).min(LITTER),
+        };
+        Box::pin(async move {
+            run(errands).await;
+            endowed(served, &me).await;
+            tell(&around, roamed).await;
+            if want.stars > 0 {
+                tell(&around, want).await;
+            }
+        })
+    }
+
+    /// Tells the onlooker what a cluster holds, if that has changed
+    /// enough to see.
+    fn weigh(&self, model: &mut Region) {
+        let (members, stars, gas) = (model.stars.len(), model.held(), model.gas.mass());
+        let moved = (stars - model.told.1).abs() + (gas - model.told.2).abs();
+        if moved < 0.02 && members == model.told.0 {
+            return;
+        }
+        model.told = (members, stars, gas);
+        self.watch.report(Sighting::Weighed {
+            cluster: model.id,
+            members: u32::try_from(members).unwrap_or(u32::MAX),
+            stars,
+            cloud: gas,
+            metals: model.gas.metal_share(),
+        });
+    }
+
+    /// Makes stars of the gas between the stars, under the numbers of
+    /// stars that became part of others. The more gas there is, the more
+    /// of them at once. Then sees which stars meet, which are inside a cluster
+    /// and which are close enough to found one.
+    fn condense(&self, actor: &mut ManagedActor<Started, Region>) -> Work {
+        let me = actor.handle().clone();
+        let model = &mut actor.model;
+        let mass = model.gas.mass();
+        if (mass - model.told.2).abs() > 0.05 {
+            model.told.2 = mass;
+            self.watch.report(Sighting::Medium(mass));
+        }
+        let served = endow(model);
+        let litter = steps(mass / SEED / 40.0, 8).clamp(1, LITTER);
+        for _ in 0..litter {
+            if actor.model.gas.mass() < SEED {
+                break;
+            }
+            let Some(grant) = actor.model.number() else {
+                break;
+            };
+            self.form(actor, grant);
+        }
+        let errands = self.sort(actor);
+        Box::pin(async move {
+            run(errands).await;
+            endowed(served, &me).await;
+        })
+    }
+
+    /// Adds up the marks of the sky, and finds out what comes of them.
+    fn sort(&self, actor: &mut ManagedActor<Started, Region>) -> Errands {
+        let model = &mut actor.model;
+        if model.first.is_some() {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        let marks = model.marks(now);
+        let fabric = Fabric::sky(marks.clone(), model.sites(now), now);
+        let mut errands = model.capture(&fabric, now);
+        errands.extend(model.cross(&marks, now));
+        self.gather(actor, &fabric, now);
+        actor.model.publish(fabric);
+        errands
+    }
+
+    /// Answers the onlooker: passes heat on, says where a star is, takes
+    /// new laws and opens its books.
+    fn serve(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Pour>(move |actor, ctx| {
+            count.count();
+            let Pour { stars, heat } = ctx.message();
+            let (heat, model) = (*heat, &actor.model);
+            let mut here = Vec::new();
+            let mut within: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for star in stars {
+                if let Some(member) = model.stars.get(star) {
+                    here.extend(member.handle.clone());
+                } else if let Some(cluster) = model.homes.get(star) {
+                    within.entry(*cluster).or_default().push(*star);
+                }
+            }
+            let within: Vec<(Arc<ActorHandle>, Pour)> = within
+                .into_iter()
+                .filter_map(|(cluster, stars)| {
+                    let handle = model.clusters.get(&cluster)?.handle.clone()?;
+                    Some((handle, Pour { stars, heat }))
+                })
+                .collect();
+            Reply::pending(async move {
+                for star in &here {
+                    tell(star, Heat { heat }).await;
+                }
+                for (cluster, pour) in within {
+                    tell(&cluster, pour).await;
+                }
+            })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Find>(move |actor, ctx| {
+            count.count();
+            let (star, model) = (ctx.message().0, &actor.model);
+            let here = model.stars.get(&star).and_then(|star| star.handle.clone());
+            let within = || {
+                let cluster = model.clusters.get(model.homes.get(&star)?)?;
+                cluster.handle.clone()
+            };
+            let found = here
+                .map(Found::Star)
+                .or_else(|| within().map(Found::Within))
+                .unwrap_or(Found::Nobody);
+            let reply = ctx.reply_envelope();
+            Reply::pending(async move { reply.send(found).await })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Decree>(move |actor, ctx| {
+            count.count();
+            let decree = *ctx.message();
+            let model = &mut actor.model;
+            model.laws = decree.0;
+            // One that has yet to say that it started is told then.
+            let stars = model.stars.values().map(|member| &member.handle);
+            let clusters = model.clusters.values().map(|inner| &inner.handle);
+            let inside: Vec<Arc<ActorHandle>> = stars.chain(clusters).flatten().cloned().collect();
+            // Only the onlooker waits for an answer.
+            let reply = model.around.is_none().then(|| ctx.reply_envelope());
+            Reply::pending(async move {
+                for other in &inside {
+                    tell(other, decree).await;
+                }
+                if let Some(reply) = reply {
+                    reply.send(Decreed).await;
+                }
+            })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Audit>(move |actor, ctx| {
+            count.count();
+            let model = &actor.model;
+            let ledger = Ledger {
+                gas: model.gas,
+                stars: model.held(),
+                members: u32::try_from(model.stars.len()).unwrap_or(u32::MAX),
+                bound: u32::try_from(model.homes.len()).unwrap_or(u32::MAX),
+                clusters: model
+                    .clusters
+                    .values()
+                    .filter_map(|inner| inner.handle.clone())
+                    .collect(),
+            };
+            let reply = ctx.reply_envelope();
+            Reply::pending(async move { reply.send(ledger).await })
+        });
+    }
+}
+
+/// The first stars with what makes each of them shine, and who waits for
+/// that.
+type Lit = Option<(Vec<(Arc<ActorHandle>, Welcome)>, OutboundEnvelope)>;
+
+/// Lights the first stars, and says so.
+async fn shone(lit: Lit) {
+    if let Some((stars, reply)) = lit {
+        for (star, welcome) in &stars {
+            tell(star, *welcome).await;
+        }
+        reply.send(Lights).await;
+    }
+}
+
+impl Region {
+    /// Lets the first stars shine once every one of them has started and
+    /// someone waits for that.
+    fn lights(&mut self) -> Lit {
+        let first = self.first.as_ref()?;
+        let all = first.awaited.as_ref().map(|(all, _)| *all)?;
+        if first.arrived < all {
+            return None;
+        }
+        let (_, reply) = self.first.take()?.awaited?;
+        let (laws, now) = (self.laws, Instant::now());
+        // They have been where they are until now, and feel each other as
+        // soon as they shine.
+        for member in self.stars.values_mut() {
+            if let Some(trail) = &mut member.trail {
+                trail.laid_at = now;
+            }
+        }
+        self.publish(Fabric::sky(self.marks(now), Vec::new(), now));
+        let lit = self.stars.values().filter_map(|member| {
+            let welcome = Welcome {
+                laws,
+                at: member.at,
+                speed: member.speed,
+                remains: None,
+            };
+            Some((member.handle.clone()?, welcome))
+        });
+        Some((lit.collect(), reply))
+    }
+
+    /// The clusters in it, as they are now.
+    fn sites(&self, now: Instant) -> Vec<Site> {
+        let clusters = self.clusters.iter();
+        clusters
+            .map(|(cluster, inner)| Site {
+                cluster: *cluster,
+                hub: inner
+                    .hub
+                    .later(inner.heard.map_or(0.0, |at| between(at, now))),
+                closing: inner.closing,
+            })
+            .collect()
+    }
+
+    /// A number for a new star, with how many stars had it before.
+    fn number(&mut self) -> Option<Grant> {
+        let star = self.spare.pop_first()?;
+        let life = self.lives.entry(star).or_default();
+        *life = life.saturating_add(1);
+        Some(Grant { star, life: *life })
+    }
+}
+
+/// Tells the region around a cluster of a number that is free.
+async fn outward(gone: Option<(Arc<ActorHandle>, Gone)>) {
+    if let Some((around, gone)) = gone {
+        tell(&around, gone).await;
+    }
+}
+
+/// Gives gas to the stars that wait for it, the first to ask first, as
+/// long as there is enough for a star.
+fn endow(model: &mut Region) -> Vec<(Arc<ActorHandle>, Matter)> {
+    let mut served = Vec::new();
+    while model.gas.mass() >= SEED && !model.hopeful.is_empty() {
+        let Gather { star, mass, handle } = model.hopeful.remove(0);
+        let matter = model.gas.take(mass);
+        if let Some(member) = model.stars.get_mut(&star) {
+            member.mass = matter.mass();
+        }
+        served.push((handle, matter));
+    }
+    served
+}
+
+/// Sends the gas on its way. What a star that stopped meanwhile does not
+/// get falls back.
+async fn endowed(served: Vec<(Arc<ActorHandle>, Matter)>, me: &ActorHandle) {
+    let mut lost = Matter::default();
+    for (star, matter) in served {
+        carry(&star, Gathered(matter), matter, &mut lost).await;
+    }
+    recover(Some(me), lost).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Body, Duration, Errand, Feeler, Instant, Kind, Member, Region, Trail, TICK};
+    use crate::space::Point;
+    use acton_reactive::prelude::*;
+    use acton_test::prelude::*;
+    use std::sync::Arc;
+
+    /// A star that has just said where it goes.
+    fn member(handle: &Arc<ActorHandle>, at: Point, speed: Point, mass: f64) -> Member {
+        let trail = Trail {
+            kind: Kind::Star,
+            weight: mass,
+            glow: 0.0,
+            path: Feeler::straight(at, speed, 2.0),
+            laid_at: Instant::now(),
+        };
+        Member {
+            handle: Some(Arc::clone(handle)),
+            trail: Some(trail),
+            mass,
+            ..Member::default()
+        }
+    }
+
+    #[acton_test]
+    async fn a_region_tells_the_lighter_of_two_that_run_into_each_other() {
+        let mut app = ActonApp::launch_async().await;
+        let handle = Arc::new(app.new_actor::<Region>().start().await);
+        let mut region = Region::default();
+        // The second comes straight for the first, and so does the third,
+        // which is there a little later.
+        for (star, x, speed, mass) in [
+            (1, 0.5, 0.0, 1.0),
+            (2, 0.488, 0.05, 0.4),
+            (3, 0.514, -0.05, 0.4),
+        ] {
+            let one = member(&handle, (x, 0.5), (speed, 0.0), mass);
+            region.stars.insert(star, one);
+        }
+        let now = Instant::now();
+        let errands = region.cross(&region.marks(now), now);
+        let meets = errands.iter().filter_map(|(_, errand)| match errand {
+            Errand::Meet(fuse, wait) => Some((fuse.star, *wait)),
+            _ => None,
+        });
+        let meets: Vec<(u32, Duration)> = meets.collect();
+        assert_eq!(meets.len(), 1, "{meets:?}");
+        assert_eq!(meets[0].0, 1);
+        assert!(meets[0].1 < Duration::from_millis(260), "{meets:?}");
+        // Until then both are spoken for, and nobody is told twice.
+        let fated = |star: u32| region.stars[&star].fated.is_some();
+        assert!(fated(1) && fated(2) && !fated(3));
+        assert!(region
+            .cross(&region.marks(now), now)
+            .iter()
+            .all(|(_, errand)| !matches!(errand, Errand::Meet(..))));
+        app.shutdown_all().await.expect("the runtime stops");
+    }
+
+    #[acton_test]
+    async fn only_a_star_that_did_not_know_of_another_looks_again() {
+        let mut app = ActonApp::launch_async().await;
+        let handle = Arc::new(app.new_actor::<Region>().start().await);
+        let mut region = Region::default();
+        // A heavy one passes the first by, a good way off.
+        let first = member(&handle, (0.5, 0.5), (0.0, 0.0), 0.4);
+        region.stars.insert(1, first);
+        let heavy = member(&handle, (0.49, 0.502), (0.03, 0.0), 60.0);
+        region.stars.insert(2, heavy);
+        let told = |region: &mut Region, now: Instant| {
+            let errands = region.cross(&region.marks(now), now);
+            let look = |(_, errand): &(_, Errand)| matches!(errand, Errand::Look);
+            errands.iter().filter(|errand| look(errand)).count()
+        };
+        // Both have only just laid out their feelers.
+        let now = Instant::now();
+        assert_eq!(told(&mut region, now), 0);
+        // The first did so long before the heavy one was there.
+        for (star, later) in [(1, Duration::ZERO), (2, 3 * TICK)] {
+            let trail = region.stars.get_mut(&star).and_then(|it| it.trail.as_mut());
+            trail.expect("it is there").laid_at = now + later;
+        }
+        assert_eq!(told(&mut region, now + 3 * TICK), 1);
+        app.shutdown_all().await.expect("the runtime stops");
+    }
+
+    #[test]
+    fn a_star_that_is_no_more_is_kept_where_it_was() {
+        let trail = Trail {
+            kind: Kind::Star,
+            weight: 1.0,
+            glow: 0.0,
+            path: Feeler::straight((0.2, 0.3), (0.0, 0.0), 1.0),
+            laid_at: Instant::now(),
+        };
+        let (body, _) = trail.body(Instant::now());
+        assert_eq!(
+            body,
+            Body {
+                at: (0.2, 0.3),
+                mass: 1.0
+            }
+        );
+        let mut member = Member {
+            trail: Some(trail),
+            mass: 1.0,
+            ..Member::default()
+        };
+        member.vanish();
+        assert!(member.trail.is_none() && member.at == (0.2, 0.3));
+    }
+}

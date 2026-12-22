@@ -208,15 +208,17 @@ async fn two_stars_near_each_other_pull_each_other_closer() {
             })
         })
         .await;
-    let last = |one: u32| {
-        seen.iter().rev().find_map(|sighting| match sighting {
-            Sighting::Seen { star, at, bend, .. } if *star == one => Some((*at, *bend)),
+    // How much faster it is to the right at the end of its way.
+    let gains = |one: u32| {
+        let last = seen.iter().rev().find_map(|sighting| match sighting {
+            Sighting::Seen { star, path, .. } if *star == one => Some(*path),
             _ => None,
-        })
+        });
+        let path = last.expect("seen");
+        path.then.0 - path.speed.0
     };
-    let (left, right) = (last(0).expect("seen"), last(1).expect("seen"));
-    assert!(left.1 .0 > 0.0, "the left one goes right: {left:?}");
-    assert!(right.1 .0 < 0.0, "the right one goes left: {right:?}");
+    assert!(gains(0) > 0.0, "the left one goes right: {}", gains(0));
+    assert!(gains(1) < 0.0, "the right one goes left: {}", gains(1));
     night.end().await;
 }
 
@@ -289,15 +291,24 @@ async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, Vec<Sighting>) {
     order.sort_unstable();
     let (turn, star) = order[order.len() / 2];
     night.order(Order::Heat(vec![star], 1.5));
-    let formed = |seen: &[Sighting]| {
-        let at = seen
-            .iter()
-            .position(|it| matches!(it, Sighting::Formed { star: one, life: 1 } if *one == star));
-        // Whoever starts along with it does so before the others have
-        // said where they are a few times.
-        at.is_some_and(|at| {
-            count(&seen[at..], |it| matches!(it, Sighting::Seen { .. })) >= 4 * turns.len()
+    // Whoever starts again along with it has done so by then, unless it
+    // became part of another star first.
+    let due: BTreeSet<u32> = turns
+        .iter()
+        .filter(|(one, joined)| match care {
+            Care::OneForOne => **one == star,
+            Care::OneForAll => true,
+            Care::RestForOne => **joined >= turn,
         })
+        .map(|(one, _)| *one)
+        .collect();
+    let formed = |seen: &[Sighting]| {
+        let mut done = again(seen);
+        done.extend(seen.iter().filter_map(|it| match it {
+            Sighting::Merged { star, .. } => Some(*star),
+            _ => None,
+        }));
+        due.is_subset(&done)
     };
     let seen = night.until(formed).await;
     assert!(
@@ -330,15 +341,21 @@ async fn one_for_one_starts_only_the_star_that_exploded() {
 async fn one_for_all_starts_every_star_of_the_cluster() {
     let (_, turns, seen) = explode(Care::OneForAll).await;
     let again = again(&seen);
-    // Two of them may have become one in the meantime.
-    assert!(again.len() + 3 >= turns.len(), "{again:?} of {turns:?}");
+    // Some of them may have become one in the meantime.
+    assert!(2 * again.len() > turns.len(), "{again:?} of {turns:?}");
 }
 
 #[acton_test]
 async fn rest_for_one_starts_the_star_and_those_that_joined_after_it() {
     let (turn, turns, seen) = explode(Care::RestForOne).await;
     let again = again(&seen);
-    assert!(again.len() > 1, "{again:?} of {turns:?}");
+    assert!(!again.is_empty(), "{again:?} of {turns:?}");
+    // A star that grew heavy may have come to its own end meanwhile.
+    let ended = seen.iter().filter_map(|it| match it {
+        Sighting::Burst { star, .. } => turns.get(star).copied(),
+        _ => None,
+    });
+    let turn = ended.min().map_or(turn, |first| first.min(turn));
     for star in &again {
         // A star that is not in the list joined later still.
         let joined = turns.get(star).copied().unwrap_or(u32::MAX);

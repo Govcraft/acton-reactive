@@ -13,6 +13,8 @@ const CARE = [
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
 const MOST = 12000;
+// How many words the actors say one thing in.
+const WORDS = 7;
 // How many stars fill a window. A sky of more is drawn no smaller: it goes
 // on further beyond the edges, and the window never shows more than half of
 // its width.
@@ -444,6 +446,9 @@ function blank() {
     cluster: new Int32Array(MOST).fill(-1),
     turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
+    // The way it said it would take, from where it is told to be: how the
+    // pull on it bends that, where it ends, and how fast it is by then.
+    way: { bendX: floats(), bendY: floats(), turnX: floats(), turnY: floats(), toX: floats(), toY: floats(), thenX: floats(), thenY: floats(), lasts: floats() },
     fadedAt: new Float64Array(MOST).fill(-1e9),
     // How many stars are within its disc now, if it is a singularity, and
     // the same number as its glow follows it.
@@ -451,7 +456,7 @@ function blank() {
     feast: floats(),
     // The star it has become part of.
     into: new Int32Array(MOST).fill(-1),
-    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), light: floats(), warmth: floats(), mass: floats(), swell: floats() },
+    told: { x: floats(), y: floats(), vx: floats(), vy: floats(), light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     drawn: { light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     // Where and when stars exploded, the newest over the oldest.
     blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, supernova: false, vigour: 0, form: 0, hydrogen: 0, helium: 0 })),
@@ -686,11 +691,32 @@ async function open() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
+  /** Two halves of a word, each a share of the most either way. */
+  const moves = (word) => [((word & 0xffff) / 65535) * 2 - 1, ((word >>> 16) / 65535) * 2 - 1];
+
+  /** Takes in the way that a star is going to take until its next report. */
+  function follow(who, words, index) {
+    const [x, y] = settle(words[index + 1]);
+    const [vx, vy] = moves(words[index + 2]);
+    const [toX, toY] = settle(words[index + 4]);
+    const [thenX, thenY] = moves(words[index + 5]);
+    const lasts = Math.max(1, words[index + 6] & 0xffff) / 8192;
+    const { told, way } = s;
+    [told.x[who], told.y[who], told.vx[who], told.vy[who]] = [x, y, vx, vy];
+    [way.toX[who], way.toY[who], way.thenX[who], way.thenY[who], way.lasts[who]] = [toX, toY, thenX, thenY, lasts];
+    // The one cubic that begins and ends where and as fast as it says.
+    const [wholeX, wholeY] = [(toX - x) / lasts, (toY - y) / lasts];
+    way.bendX[who] = (3 * wholeX - 2 * vx - thenX) / lasts;
+    way.bendY[who] = (3 * wholeY - 2 * vy - thenY) / lasts;
+    way.turnX[who] = (vx + thenX - 2 * wholeX) / lasts ** 2;
+    way.turnY[who] = (vy + thenY - 2 * wholeY) / lasts ** 2;
+  }
+
   /** Takes in everything the actors reported since the last call. */
   function listen(now) {
     const words = field.sightings();
-    for (let index = 0; index + 4 < words.length; index += 5) {
-      const [first, b, c, d, e] = words.subarray(index, index + 5);
+    for (let index = 0; index + WORDS <= words.length; index += WORDS) {
+      const [first, b, c, d] = [words[index], words[index + 1], words[index + 2], words[index + 3]];
       const kind = first >>> 28;
       const who = first & 0xffffff;
       if (kind === 2) {
@@ -723,11 +749,7 @@ async function open() {
       } else if (who >= MOST) {
         continue;
       } else if (kind === 1) {
-        [s.told.x[who], s.told.y[who]] = settle(b);
-        s.told.vx[who] = (((c & 0xffff) / 65535) * 2 - 1) * 0.25;
-        s.told.vy[who] = (((c >>> 16) / 65535) * 2 - 1) * 0.25;
-        s.told.ax[who] = ((e & 0xffff) / 65535) * 2 - 1;
-        s.told.ay[who] = ((e >>> 16) / 65535) * 2 - 1;
+        follow(who, words, index);
         s.seenAt[who] = now;
         // How much light it gives off and how hot it is, both by factors.
         s.told.light[who] = (d & 255) / 255;
@@ -984,15 +1006,25 @@ async function open() {
         continue;
       }
       if (s.alive[star]) {
-        // Where it said it was, plus how far its velocity has taken it
-        // since, along the curve that the pull on it bends that into. What
-        // is left of the last error is made up for gently.
+        // It is on the way that it said it would take, or if that has
+        // ended goes straight on from there. What is left of the last
+        // error is made up for gently.
+        const { told, way } = s;
         const since = (now - s.seenAt[star]) / 1000;
-        const bent = Math.min(1, since);
-        const vx = (s.told.vx[star] + s.told.ax[star] * bent) * across;
-        const vy = (s.told.vy[star] + s.told.ay[star] * bent) * down;
-        const x = s.told.x[star] * across + vx * since - (s.told.ax[star] * bent * bent * across) / 2;
-        const y = s.told.y[star] * down + vy * since - (s.told.ay[star] * bent * bent * down) / 2;
+        const over = since - way.lasts[star];
+        let x, y, vx, vy;
+        if (over > 0) {
+          vx = way.thenX[star] * across;
+          vy = way.thenY[star] * down;
+          x = way.toX[star] * across + vx * over;
+          y = way.toY[star] * down + vy * over;
+        } else {
+          const [bendX, bendY, turnX, turnY] = [way.bendX[star], way.bendY[star], way.turnX[star], way.turnY[star]];
+          vx = (told.vx[star] + since * (2 * bendX + 3 * since * turnX)) * across;
+          vy = (told.vy[star] + since * (2 * bendY + 3 * since * turnY)) * down;
+          x = (told.x[star] + since * (told.vx[star] + since * (bendX + since * turnX))) * across;
+          y = (told.y[star] + since * (told.vy[star] + since * (bendY + since * turnY))) * down;
+        }
         if (s.placed[star]) {
           places[px] += vx * passed;
           places[py] += vy * passed;

@@ -11,7 +11,6 @@ use core::f64::consts::TAU;
 use core::hash::{BuildHasherDefault, Hasher};
 use core::ops::Add;
 use std::collections::HashMap;
-use std::time::Duration;
 
 /// How a cluster looks after its stars. Each matches an Acton supervision
 /// strategy of the same name.
@@ -44,13 +43,8 @@ pub const CLEARANCE: f64 = 0.08;
 /// The speed a supernova gives a star right next to it.
 pub const KICK: f64 = 0.02;
 
-/// How far a free star drifts between two reports of where it is.
-pub const STRIDE: f64 = 0.02;
-
-/// How far a pull bends the way of a star before it says again where it
-/// is, and the shortest it ever waits for that, in seconds.
-const BEND: f64 = 0.002;
-const SHORTEST: f64 = 0.1;
+/// The shortest time a star plans ahead, in seconds.
+pub const SHORTEST: f64 = 0.1;
 
 /// How far back and ahead two singularities look for the moment they are
 /// closest, in seconds.
@@ -92,7 +86,7 @@ pub const NEARBY: f64 = 0.065;
 pub const BLAST: f64 = 0.04;
 
 /// The speed of light in this sky: nothing moves faster.
-const LIGHT: f64 = 0.2;
+pub const LIGHT: f64 = 0.2;
 
 /// How hard a mass pulls, for masses in suns, distances in sky heights
 /// and time in seconds. It sets the pace of everything: a star goes
@@ -106,13 +100,6 @@ const WAKE: f64 = 10.0;
 /// A body with one part in this many of the mass of its cluster is
 /// slowed as much as any.
 const CLUMP: f64 = 10.0;
-
-/// How many of the bodies that pull on a star it follows one by one.
-const CLOSE: usize = 4;
-
-/// How far a star goes round the hardest pull, in radians, before it
-/// works out anew which way it is pulled.
-const TURN: f64 = 0.12;
 
 /// Two bodies closer than this become one if they are too slow to get
 /// away from each other.
@@ -159,7 +146,7 @@ pub fn scaled(one: Point, times: f64) -> Point {
     (one.0 * times, one.1 * times)
 }
 
-fn dot(one: Point, other: Point) -> f64 {
+pub fn dot(one: Point, other: Point) -> f64 {
     let (x, y) = (one.0 * other.0, one.1 * other.1);
     x + y
 }
@@ -425,107 +412,6 @@ pub fn spirals(one: (Body, Point), other: (Body, Point)) -> bool {
     captures((one.0, (0.0, 0.0)), (closest, slowed), reach)
 }
 
-/// Everything that pulls on a star, as it was last told.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pulls {
-    /// What is far off or light changes its speed by this much in a
-    /// second. That is much the same all the way to the next beat.
-    pub steady: Point,
-    /// What pulls the hardest. A star that passes it by has to know at
-    /// every moment where it is.
-    pub wells: Vec<Well>,
-    /// The bodies close by that said themselves how they pull, each by
-    /// its number.
-    pub close: Vec<(u32, Well)>,
-}
-
-impl Pulls {
-    /// What these make up together for a star at this place.
-    pub fn of(at: Point, wells: Vec<Well>) -> Self {
-        Self::along(at, (0.0, 0.0), 0.0, wells)
-    }
-
-    /// What these make up together for a star on its way from this place
-    /// for the next `ahead` seconds. What it passes closely counts as
-    /// close, however far off that still is.
-    pub fn along(at: Point, speed: Point, ahead: f64, wells: Vec<Well>) -> Self {
-        let mut by_strength: Vec<(f64, Well)> = wells
-            .into_iter()
-            .map(|well| {
-                let (_, far) = approach((at, speed), (well.body.at, well.speed), ahead);
-                let room = dot((far, well.soft), (far, well.soft)).max(1e-12);
-                (well.body.mass / room, well)
-            })
-            .collect();
-        let far = if by_strength.len() > CLOSE {
-            by_strength.select_nth_unstable_by(CLOSE, |(a, _), (b, _)| b.total_cmp(a));
-            by_strength.split_off(CLOSE)
-        } else {
-            Vec::new()
-        };
-        Self {
-            steady: far
-                .iter()
-                .fold((0.0, 0.0), |sum, (_, well)| well.adds(sum, at)),
-            wells: by_strength.into_iter().map(|(_, well)| well).collect(),
-            close: Vec::new(),
-        }
-    }
-
-    /// Takes over what a region says pulls on a star. Of the bodies that
-    /// say so themselves only those it `names` still count. One that has
-    /// not said so yet pulls the way the region says until it does.
-    pub fn renew(&mut self, news: Self, names: &[(u32, Well)]) {
-        (self.steady, self.wells) = (news.steady, news.wells);
-        let told = std::mem::take(&mut self.close);
-        self.close.extend(names.iter().map(|(star, well)| {
-            let own = told.iter().find(|(other, _)| other == star);
-            own.map_or((*star, *well), |own| *own)
-        }));
-    }
-
-    /// Takes in how a body close by pulls now.
-    pub fn hear(&mut self, star: u32, well: Well) {
-        self.close.retain(|(other, _)| *other != star);
-        self.close.push((star, well));
-    }
-
-    /// Moves everything in it on by `seconds`.
-    pub fn pass(&mut self, seconds: f64) {
-        let close = self.close.iter_mut().map(|(_, well)| well);
-        for well in self.wells.iter_mut().chain(close) {
-            *well = well.later(seconds);
-        }
-    }
-
-    fn each(&self) -> impl Iterator<Item = &Well> {
-        self.wells
-            .iter()
-            .chain(self.close.iter().map(|(_, well)| well))
-    }
-
-    /// How much a star at this place changes its speed in a second, some
-    /// `seconds` from now.
-    fn bend(&self, at: Point, seconds: f64) -> Point {
-        self.each()
-            .fold(self.steady, |sum, well| well.later(seconds).adds(sum, at))
-    }
-
-    /// How long a star at this place may go before the pull on it is
-    /// another one.
-    fn pace(&self, at: Point) -> f64 {
-        let quickest = self
-            .each()
-            .map(|well| {
-                let way = plus(at, scaled(well.body.at, -1.0));
-                let square = (dot(way, way) + dot((well.soft, 0.0), (well.soft, 0.0))).max(1e-12);
-                GRAVITY * well.body.mass.max(0.0) / (square * square.sqrt())
-            })
-            .fold(0.0, f64::max);
-        (TURN / quickest.sqrt().max(1e-9)).clamp(0.01, 0.1)
-    }
-}
-
 /// How the expansion of space carries a body away from the others, given
 /// all the mass that pulls on it in a sky `wide` wide.
 ///
@@ -569,86 +455,16 @@ pub fn halo(at: Point, sky: Extent) -> Point {
     (pull * off.0 / core.0, pull * off.1 / core.1)
 }
 
-/// How much the dark matter slows a body that moves through it in a second.
+/// How much of its speed a body of this mass loses to the dark matter in a
+/// second.
 ///
-/// It gathers behind a heavy body that passes and pulls it back. A star
+/// That gathers behind a heavy body that passes and pulls it back. A star
 /// hardly notices. A singularity of hundreds of suns gives up its speed and
 /// sinks to the middle, as the heaviest one of a real galaxy does.
-pub fn drag(body: Body, speed: Point, sky: Extent) -> Point {
-    let (off, _) = depth(body.at, sky);
-    let mass = body.mass.max(0.0);
-    scaled(
-        speed,
-        -DRAG * mass / (mass + BURDEN) / (1.0 + dot(off, off)),
-    )
-}
-
-/// Where a star is after some time, how fast it moves, and how much that
-/// changes in a second.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Flight {
-    /// Where it is.
-    pub at: Point,
-    /// How fast it moves.
-    pub speed: Point,
-    /// How much its speed changes in a second.
-    pub bend: Point,
-}
-
-/// The way a star takes for `seconds` through everything that pulls on it.
-///
-/// Nothing but these pulls changes its speed, so it keeps its energy and
-/// goes round and round. It takes steps short enough for its orbit, half
-/// of each pull before and half of it after every move.
-pub fn fly(at: Point, speed: Point, pulls: &Pulls, seconds: f64, sky: Extent) -> Flight {
-    let seconds = seconds.clamp(0.0, 2.0);
-    let halfway = |speed: Point, bend: Point, step: f64| plus(speed, scaled(bend, step / 2.0));
-    let mut flight = Flight {
-        at,
-        speed,
-        bend: pulls.bend(at, 0.0),
-    };
-    let mut gone = 0.0;
-    // No step is shorter than a hundredth of a second, so these are enough
-    // for the longest flight.
-    for _ in 0..=200 {
-        let left = seconds - gone;
-        if left < 1e-9 {
-            break;
-        }
-        // What counts is the pull halfway. Judged by where a step begins,
-        // the way in and the way out would differ, and energy with them.
-        let half = pulls.pace(flight.at) / 2.0;
-        let midway = plus(flight.at, scaled(flight.speed, half));
-        let step = pulls.pace(midway).min(left);
-        gone += step;
-        let pulled = halfway(flight.speed, flight.bend, step);
-        let (at, speed) = drift(flight.at, pulled, step, sky);
-        let bend = pulls.bend(at, gone);
-        flight = Flight {
-            at,
-            speed: halfway(speed, bend, step),
-            bend,
-        };
-    }
-    flight
-}
-
-/// How long a star waits before it says again where it is.
-///
-/// That is its usual beat, or less when it is fast enough to get far in
-/// that time or is pulled hard enough to change its course. `pull` is how
-/// much its speed changes in a second.
-pub fn stride(usual: Duration, speed: Point, pull: f64) -> Duration {
-    let pace = length(speed);
-    let usual = usual.as_secs_f64();
-    let straight = if pace > 0.0 { STRIDE / pace } else { usual };
-    let steady = if pull > 0.0 {
-        (BEND / pull).sqrt()
-    } else {
-        usual
-    };
-    Duration::from_secs_f64(straight.min(steady).clamp(SHORTEST, usual.max(SHORTEST)))
+pub fn dragged(at: Point, sky: Extent, mass: f64) -> f64 {
+    let (off, _) = depth(at, sky);
+    let mass = mass.max(0.0);
+    DRAG * mass / (mass + BURDEN) / (1.0 + dot(off, off))
 }
 
 /// Slow currents in the gas the first stars formed of. Stars that begin
@@ -695,24 +511,6 @@ impl Currents {
             y * shore(place.1, self.sky.tall),
         )
     }
-}
-
-/// Where a body is and how fast it drifts after `seconds` in which
-/// nothing pulled on it. It never exceeds the swiftest drift, and turns
-/// back at the edges of the sky.
-pub fn drift(at: Point, speed: Point, seconds: f64, sky: Extent) -> (Point, Point) {
-    let seconds = seconds.clamp(0.0, 2.0);
-    let pace = dot(speed, speed).sqrt();
-    let speed = scaled(speed, LIGHT / pace.max(LIGHT));
-    let (mut vx, mut vy) = speed;
-    let (mut x, mut y) = plus(at, scaled(speed, seconds));
-    if x < 0.0 || x > sky.wide {
-        (x, vx) = (x.clamp(0.0, sky.wide), -vx);
-    }
-    if y < 0.0 || y > sky.tall {
-        (y, vy) = (y.clamp(0.0, sky.tall), -vy);
-    }
-    ((x, y), (vx, vy))
 }
 
 /// A body that pulls: a place and a mass.
@@ -768,264 +566,6 @@ impl Hasher for Spread {
 
 /// Things that are looked up by their number.
 pub type Numbered<T> = HashMap<u32, T, BuildHasherDefault<Spread>>;
-
-/// What is known of each star, by where it last said it was. Finding the
-/// ones near a place does not mean looking at all of them.
-#[derive(Clone, Debug)]
-pub struct Swarm<T> {
-    // The square each star is in, and which of the stars there it is.
-    stars: Numbered<(u32, usize)>,
-    squares: Numbered<Vec<Spotted<T>>>,
-}
-
-/// A star in a square, where it is, and what it said.
-#[derive(Clone, Copy, Debug)]
-struct Spotted<T> {
-    star: u32,
-    at: Point,
-    known: T,
-}
-
-impl<T> Default for Swarm<T> {
-    fn default() -> Self {
-        Self {
-            stars: Numbered::default(),
-            squares: Numbered::default(),
-        }
-    }
-}
-
-/// How wide the squares are that the stars are sorted into.
-const SQUARE: f64 = 0.03;
-
-/// The column and the row of the square this place is in.
-fn square(at: Point) -> (u32, u32) {
-    // The largest whole number that is not above a positive float.
-    let whole = |length: f64| steps(length / SQUARE - 0.5, 16);
-    (whole(at.0), whole(at.1))
-}
-
-/// One number for a square.
-const fn numbered(col: u32, row: u32) -> u32 {
-    col << 16 | row
-}
-
-impl<T: Copy> Swarm<T> {
-    /// The number of stars.
-    pub fn len(&self) -> usize {
-        self.stars.len()
-    }
-
-    /// Whether there is no star.
-    pub fn is_empty(&self) -> bool {
-        self.stars.is_empty()
-    }
-
-    /// What this star last said.
-    pub fn get(&self, star: u32) -> Option<T> {
-        let (square, nth) = self.stars.get(&star)?;
-        let spotted = self.squares.get(square)?.get(*nth)?;
-        Some(spotted.known)
-    }
-
-    /// Every star, with what it last said, in no order.
-    pub fn each(&self) -> impl Iterator<Item = (u32, T)> + '_ {
-        let stars = self.squares.values().flatten();
-        stars.map(|spotted| (spotted.star, spotted.known))
-    }
-
-    /// Notes where a star is now, and what it says.
-    pub fn place(&mut self, star: u32, at: Point, known: T) {
-        let (col, row) = square(at);
-        let key = numbered(col, row);
-        let now = Spotted { star, at, known };
-        // Mostly it is still in the square it was in.
-        if let Some((_, nth)) = self.stars.get(&star).filter(|(was, _)| *was == key) {
-            let inside = self.squares.get_mut(&key);
-            if let Some(spotted) = inside.and_then(|inside| inside.get_mut(*nth)) {
-                *spotted = now;
-                return;
-            }
-        }
-        self.remove(star);
-        let inside = self.squares.entry(key).or_default();
-        self.stars.insert(star, (key, inside.len()));
-        inside.push(now);
-    }
-
-    /// Forgets a star.
-    pub fn remove(&mut self, star: u32) {
-        let Some((key, nth)) = self.stars.remove(&star) else {
-            return;
-        };
-        let Some(inside) = self.squares.get_mut(&key) else {
-            return;
-        };
-        inside.swap_remove(nth);
-        // The last one there has taken its place.
-        if let Some(moved) = inside.get(nth) {
-            self.stars.insert(moved.star, (key, nth));
-        }
-        if inside.is_empty() {
-            self.squares.remove(&key);
-        }
-    }
-
-    /// Shows `each` star within `radius` of a place, in no order.
-    pub fn near(&self, at: Point, radius: f64, mut each: impl FnMut(u32, &T)) {
-        let (left, top) = square(plus(at, (-radius, -radius)));
-        let (right, bottom) = square(plus(at, (radius, radius)));
-        let most = radius * radius;
-        for col in left..=right {
-            for row in top..=bottom {
-                let Some(inside) = self.squares.get(&numbered(col, row)) else {
-                    continue;
-                };
-                for spotted in inside {
-                    let way = plus(spotted.at, scaled(at, -1.0));
-                    if dot(way, way) <= most {
-                        each(spotted.star, &spotted.known);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// How many times its own width a part of the sky has to be away before
-/// everything in it pulls as one mass.
-const OPEN: f64 = 2.0;
-
-/// Masses sorted by where they are, so that the pull of a great many adds
-/// up quickly.
-///
-/// The sky is halved again and again until each part holds a single mass.
-/// Seen from far away a whole part pulls as one. That is how Barnes and
-/// Hut add up galaxies.
-#[derive(Clone, Debug)]
-pub struct Masses<T> {
-    // Each part is followed by all the parts inside it.
-    parts: Vec<Part<T>>,
-}
-
-/// A part of the sky with masses in it.
-#[derive(Clone, Copy, Debug)]
-struct Part<T> {
-    // All of its mass as one, and its corners.
-    whole: Well,
-    low: Point,
-    high: Point,
-    // Where the first part begins that is not inside this one.
-    past: usize,
-    // What the mass is, if there is only one.
-    one: Option<T>,
-}
-
-impl<T> Default for Masses<T> {
-    fn default() -> Self {
-        Self { parts: Vec::new() }
-    }
-}
-
-impl<T: Copy> Part<T> {
-    fn holds(&self, at: Point) -> bool {
-        let inside = |at: f64, low: f64, high: f64| (low..=high).contains(&at);
-        inside(at.0, self.low.0, self.high.0) && inside(at.1, self.low.1, self.high.1)
-    }
-
-    /// Whether it is so far from a place that it pulls there as one.
-    fn distant(&self, at: Point) -> bool {
-        let across = plus(self.high, scaled(self.low, -1.0));
-        let room = OPEN * across.0.max(across.1);
-        let way = plus(self.whole.body.at, scaled(at, -1.0));
-        dot(way, way) > room * room
-    }
-
-    /// Sorts some masses into `parts`, halving the longer side.
-    fn sort(masses: &mut [(Well, T)], parts: &mut Vec<Self>) {
-        let Some((first, others)) = masses.split_first() else {
-            return;
-        };
-        let at = first.0.body.at;
-        let mut part = Self {
-            whole: first.0,
-            low: at,
-            high: at,
-            past: parts.len() + 1,
-            one: Some(first.1),
-        };
-        if others.is_empty() {
-            parts.push(part);
-            return;
-        }
-        for (well, _) in others {
-            let at = well.body.at;
-            part.low = (part.low.0.min(at.0), part.low.1.min(at.1));
-            part.high = (part.high.0.max(at.0), part.high.1.max(at.1));
-        }
-        let bodies: Vec<Body> = masses.iter().map(|(well, _)| well.body).collect();
-        part.whole = Well {
-            body: middle(&bodies),
-            ..Well::default()
-        };
-        part.one = None;
-        let here = parts.len();
-        parts.push(part);
-        let across = plus(part.high, scaled(part.low, -1.0));
-        let along = |(well, _): &(Well, T)| {
-            if across.0 > across.1 {
-                well.body.at.0
-            } else {
-                well.body.at.1
-            }
-        };
-        let half = masses.len() / 2;
-        masses.select_nth_unstable_by(half, |a, b| along(a).total_cmp(&along(b)));
-        let (left, right) = masses.split_at_mut(half);
-        Self::sort(left, parts);
-        Self::sort(right, parts);
-        let end = parts.len();
-        if let Some(whole) = parts.get_mut(here) {
-            whole.past = end;
-        }
-    }
-}
-
-impl<T: Copy> Masses<T> {
-    /// Sorts masses, each with what it is.
-    pub fn new(mut masses: Vec<(Well, T)>) -> Self {
-        let mut parts = Vec::with_capacity(2 * masses.len());
-        Part::sort(&mut masses, &mut parts);
-        Self { parts }
-    }
-
-    /// All of them together.
-    pub fn mass(&self) -> f64 {
-        self.parts.first().map_or(0.0, |all| all.whole.body.mass)
-    }
-
-    /// Each of them, with what it is.
-    pub fn each(&self) -> impl Iterator<Item = (Well, T)> + '_ {
-        let parts = self.parts.iter();
-        parts.filter_map(|part| Some((part.whole, part.one?)))
-    }
-
-    /// Shows everything that pulls at a place, and all of it once: a mass
-    /// with what it is, or a distant part of the sky as one mass. The one
-    /// at the place `known` is never part of another.
-    pub fn seen(&self, at: Point, known: Option<Point>, mut see: impl FnMut(Well, Option<T>)) {
-        let mut next = 0;
-        while let Some(part) = self.parts.get(next) {
-            let whole = part.distant(at) && !known.is_some_and(|known| part.holds(known));
-            if part.one.is_some() || whole {
-                see(part.whole, part.one);
-                next = part.past;
-            } else {
-                next += 1;
-            }
-        }
-    }
-}
 
 /// The middle of some bodies, by mass, and their mass together.
 pub fn middle(bodies: &[Body]) -> Body {
@@ -1260,13 +800,11 @@ impl Add for Bulk {
 #[cfg(test)]
 mod tests {
     use super::{
-        apart, approach, captures, dot, drag, drift, fly, force, gathered, halo, horizon, huddle,
-        middle, plus, pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears,
-        width, Body, Bulk, Currents, Dice, Duration, Extent, Flight, Gathering, Masses, Matter,
-        Point, Pulls, Swarm, Well, BLAST, CLOSE, COMMON, DENSITY, GRAVITY, HEFT, HUDDLE, KICK,
-        LIGHT, NEARBY, SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
+        apart, approach, captures, dot, force, gathered, horizon, huddle, middle, plus, pull,
+        scaled, scatter, shove, span, tears, width, Body, Bulk, Currents, Dice, Extent, Gathering,
+        Matter, Point, Well, BLAST, COMMON, DENSITY, GRAVITY, HUDDLE, KICK, LIGHT, NEARBY, SOFT,
+        TIGHT, TOUCH,
     };
-    use crate::stellar::steps;
 
     const SKY: Extent = Extent {
         wide: 1.6,
@@ -1386,113 +924,6 @@ mod tests {
     }
 
     #[test]
-    fn a_star_follows_the_hardest_pulls_and_adds_up_the_rest() {
-        let at = (0.8, 0.5);
-        let wells: Vec<Well> = (1..=9u32)
-            .map(|nth| well(f64::from(nth).mul_add(0.05, 0.8), 0.5, 10.0))
-            .collect();
-        let pulls = Pulls::of(at, wells.iter().rev().copied().collect());
-        assert_eq!(pulls.wells.len(), CLOSE);
-        assert!(wells[..CLOSE].iter().all(|near| pulls.wells.contains(near)));
-        // None is lost.
-        let all: f64 = wells.iter().map(|well| well.field(at).0 * GRAVITY).sum();
-        assert!(close(pulls.bend(at, 0.0).0, all) && pulls.steady.0 > 0.0);
-        assert_eq!(Pulls::of(at, Vec::new()), Pulls::default());
-    }
-
-    #[test]
-    fn a_star_forgets_a_neighbour_that_its_region_no_longer_names() {
-        let mut pulls = Pulls::default();
-        pulls.hear(3, well(0.5, 0.5, 1.0));
-        pulls.hear(4, well(0.6, 0.5, 1.0));
-        pulls.hear(3, well(0.7, 0.5, 2.0));
-        assert_eq!(pulls.close.len(), 2);
-        let news = Pulls::of((0.1, 0.1), vec![well(0.2, 0.2, 5.0)]);
-        let named = [(3, well(0.1, 0.1, 9.0)), (9, well(0.4, 0.5, 3.0))];
-        pulls.renew(news.clone(), &named);
-        // What one has said itself counts for more than what the region
-        // says of it.
-        assert_eq!(pulls.close, vec![(3, well(0.7, 0.5, 2.0)), named[1]]);
-        assert_eq!(pulls.wells, news.wells);
-        // Everything in it goes on moving until it is heard of again.
-        pulls.close[0].1.speed = (0.1, -0.2);
-        pulls.pass(0.5);
-        let on = pulls.close[0].1.body.at;
-        assert!(close(on.0, 0.75) && close(on.1, 0.4));
-    }
-
-    #[test]
-    fn a_star_keeps_its_energy_and_its_way_round_on_a_long_orbit() {
-        let heavy = Well::of(well(0.8, 0.5, 200.0).body, (0.0, 0.0));
-        let start = (0.9, 0.5);
-        let circle = heavy.orbit(start).1;
-        let energy = |flight: &Flight| {
-            let pace = flight.speed.0.hypot(flight.speed.1);
-            let far = span(flight.at, heavy.body.at).hypot(heavy.soft);
-            pace * pace / 2.0 - GRAVITY * 200.0 / far
-        };
-        let round = |flight: &Flight| {
-            let (x, y) = (flight.at.0 - 0.8, flight.at.1 - 0.5);
-            x.mul_add(flight.speed.1, -y * flight.speed.0)
-        };
-        let pulls = Pulls::of(start, vec![heavy]);
-        // Far too slow for a circle, it falls close past the middle and
-        // comes back out as far as it was, however uneven its beats are.
-        let mut flight = Flight {
-            at: start,
-            speed: (0.0, 0.35 * circle),
-            ..Flight::default()
-        };
-        let (first, spin) = (energy(&flight), round(&flight));
-        let (mut least, mut most, mut seconds) = (f64::MAX, 0.0f64, 0.0);
-        for beat in 0..600u32 {
-            let step = [0.9, 0.25, 0.6, 0.31][usize::try_from(beat % 4).unwrap_or(0)];
-            flight = fly(flight.at, flight.speed, &pulls, step, SKY);
-            seconds += step;
-            let far = span(flight.at, heavy.body.at);
-            (least, most) = (least.min(far), most.max(far));
-            assert!(
-                (energy(&flight) / first - 1.0).abs() < 0.02,
-                "after {seconds} s"
-            );
-            assert!(
-                (round(&flight) / spin - 1.0).abs() < 0.02,
-                "after {seconds} s"
-            );
-        }
-        assert!(
-            least < 0.03 && most > 0.095 && most < 0.105,
-            "{least} to {most}"
-        );
-    }
-
-    #[test]
-    fn a_star_without_a_pull_never_slows_down() {
-        let flight = fly((0.1, 0.5), (0.05, 0.0), &Pulls::default(), 2.0, SKY);
-        assert!(close(flight.at.0, 0.2) && close(flight.speed.0, 0.05));
-        assert_eq!(flight.bend, (0.0, 0.0));
-    }
-
-    #[test]
-    fn a_star_follows_a_cluster_that_moves() {
-        // Both move alike, so to the star the cluster stands still.
-        let along = (0.03, 0.01);
-        let heavy = Well {
-            speed: along,
-            ..well(0.3, 0.3, 200.0)
-        };
-        let mut pulls = Pulls::of((0.36, 0.3), vec![heavy]);
-        let (mut at, mut speed) = ((0.36, 0.3), heavy.orbit((0.36, 0.3)));
-        for _ in 0..60 {
-            let flight = fly(at, speed, &pulls, 0.4, SKY);
-            (at, speed) = (flight.at, flight.speed);
-            pulls.pass(0.4);
-        }
-        let far = span(at, pulls.wells[0].body.at);
-        assert!((far - 0.06).abs() < 0.002, "it is {far} away");
-    }
-
-    #[test]
     fn a_well_holds_what_is_slower_than_its_escape_speed() {
         let heavy = well(0.5, 0.5, 100.0);
         // The speed that just gets away from a place a tenth of the sky
@@ -1511,66 +942,6 @@ mod tests {
         };
         assert!(passing.holds((0.6, 0.5), (0.0, escape * 2.0)));
         assert!(!passing.holds((0.6, 0.5), (0.0, 0.0)));
-    }
-
-    #[test]
-    fn a_star_at_orbital_speed_goes_round_and_comes_back() {
-        let heavy = well(0.8, 0.5, 130.0);
-        let start = (0.85, 0.5);
-        let speed = heavy.orbit(start);
-        // Straight across the way to the well, anticlockwise.
-        assert!(close(speed.0, 0.0) && speed.1 > 0.0);
-        assert_eq!(heavy.orbit((0.8, 0.5)), (0.0, 0.0));
-        // It stays as far from the well as it started for a whole turn.
-        let turn = core::f64::consts::TAU * 0.05 / speed.1;
-        let mut state = (start, speed);
-        let (mut nearest, mut furthest) = (f64::INFINITY, 0.0f64);
-        let pulls = Pulls::of(start, vec![heavy]);
-        for _ in 0..steps(turn / 0.25, 16) {
-            let flight = fly(state.0, state.1, &pulls, 0.25, SKY);
-            state = (flight.at, flight.speed);
-            let far = span(state.0, (0.8, 0.5));
-            nearest = nearest.min(far);
-            furthest = furthest.max(far);
-        }
-        assert!(
-            nearest > 0.0495 && furthest < 0.0505,
-            "{nearest} to {furthest}"
-        );
-        assert!(span(state.0, start) < 0.03, "ended at {:?}", state.0);
-        assert!(turn > 5.0 && turn < 60.0, "a turn takes {turn} s");
-    }
-
-    #[test]
-    fn a_star_passing_close_to_something_heavy_is_not_thrown_about() {
-        let still = (0.0, 0.0);
-        let light = Body {
-            at: (0.8, 0.5),
-            mass: 0.4,
-        };
-        let faint = Body { mass: 0.2, ..light };
-        assert!(close(Well::of(faint, still).soft, SOFT));
-        // Through the middle of a hundred suns and out the other side, a
-        // beat at a time: it comes out no faster than it went in.
-        let heavy = Well::of(
-            Body {
-                mass: 100.0,
-                ..light
-            },
-            still,
-        );
-        let start = (0.74, 0.503);
-        let pulls = Pulls::of(start, vec![heavy]);
-        let (mut at, mut speed) = (start, still);
-        let mut fastest = 0.0f64;
-        for _ in 0..240 {
-            let flight = fly(at, speed, &pulls, SHORTEST, SKY);
-            (at, speed) = (flight.at, flight.speed);
-            fastest = fastest.max(speed.0.hypot(speed.1));
-            let far = span(at, heavy.body.at);
-            assert!(far < 1.02 * span(start, heavy.body.at), "it got {far} away");
-        }
-        assert!(fastest > 0.03 && fastest < 0.12, "it reached {fastest}");
     }
 
     #[test]
@@ -1652,90 +1023,6 @@ mod tests {
         assert!(close(rest.at.0, 0.2) && close(rest.at.1, 0.1));
         assert_eq!(heavy.without(heavy).mass, 0.0);
         assert_eq!(light.without(heavy).mass, 0.0);
-    }
-
-    #[test]
-    fn only_a_heavy_body_sinks_to_the_middle_of_its_cluster() {
-        assert!(close(sinks(COMMON), 0.0) && close(sinks(HEFT), 0.0));
-        assert!(close(sinks(4.0 * HEFT), 0.75) && sinks(200.0) < 1.0);
-        let turning = Gathering {
-            body: Body {
-                at: (0.5, 0.5),
-                mass: 100.0,
-            },
-            speed: (0.01, 0.0),
-            radius: 0.05,
-            turning: 1.0,
-        };
-        let at = (0.55, 0.5);
-        let light = Body { at, mass: COMMON };
-        let slowed = turning.wake(light, (0.3, 0.2));
-        assert!(close(slowed.0, 0.0) && close(slowed.1, 0.0));
-        // A light giant among many is slowed less than a singularity that
-        // makes up much of its cluster.
-        let push = |mass: f64| {
-            let push = turning.wake(Body { at, mass }, turning.speed);
-            dot(push, push).sqrt()
-        };
-        assert!(push(4.0) < 0.4 * push(20.0), "{} {}", push(4.0), push(20.0));
-        // Where all go round, it goes round with them.
-        let along = turning.wake(Body { at, mass: 50.0 }, turning.well().orbit(at));
-        assert!(close(along.0, 0.0) && close(along.1, 0.0));
-        // Where they do not, it gives up its way round and falls in, and
-        // stays with the cluster wherever that goes.
-        let mut hub = Gathering {
-            turning: 0.0,
-            ..turning
-        };
-        let mut body = Body { at, mass: 50.0 };
-        let mut speed = turning.well().orbit(at);
-        // Fifty seconds, a shortest beat at a time.
-        for _ in 0..500 {
-            let pulls = Pulls {
-                steady: hub.wake(body, speed),
-                ..Pulls::of(body.at, vec![hub.well()])
-            };
-            let flight = fly(body.at, speed, &pulls, SHORTEST, SKY);
-            (body.at, speed) = (flight.at, flight.speed);
-            (hub.body.at, hub.speed) = drift(hub.body.at, hub.speed, SHORTEST, SKY);
-        }
-        let far = span(body.at, hub.body.at);
-        assert!(far < 0.2 * hub.radius, "it is still {far} away");
-    }
-
-    #[test]
-    fn two_singularities_that_fall_towards_each_other_end_as_one() {
-        for (mass, start) in [(3.0, 0.06), (10.0, 0.08), (60.0, 0.12)] {
-            let body = |x: f64| Body { at: (x, 0.5), mass };
-            let (mut one, mut other) = (body(0.8 - start), body(0.8 + start));
-            // They do not head straight for each other.
-            let aside = Well::of(other, (0.0, 0.0)).orbit(one.at).1.abs() * 0.15;
-            let (mut fast, mut slow) = ((0.0, aside), (0.0, -aside));
-            let mut met = None;
-            for beat in 0..2000 {
-                if spirals((one, fast), (other, slow)) {
-                    met = Some(beat);
-                    break;
-                }
-                let there = Pulls::of(one.at, vec![Well::of(other, slow)]);
-                let back = Pulls::of(other.at, vec![Well::of(one, fast)]);
-                let flight = fly(one.at, fast, &there, SHORTEST, SKY);
-                (one.at, fast) = (flight.at, flight.speed);
-                let flight = fly(other.at, slow, &back, SHORTEST, SKY);
-                (other.at, slow) = (flight.at, flight.speed);
-            }
-            assert!(met.is_some_and(|beat| beat > 0), "{mass} suns: {met:?}");
-        }
-        // Two that only pass each other by at high speed do not.
-        let light = |x: f64| Body {
-            at: (x, 0.5),
-            mass: 3.0,
-        };
-        assert!(!spirals(
-            (light(0.8), (0.0, 0.0)),
-            (light(0.81), (0.0, 0.2))
-        ));
-        assert!(close(spiral(0.0), SPIRAL) && spiral(500.0) > 1.5 * SPIRAL);
     }
 
     #[test]
@@ -1846,19 +1133,6 @@ mod tests {
         let leaving = ((0.45, 0.51), (-0.1, 0.0));
         assert!(close(approach(still, leaving, 0.9).0, 0.0));
         assert!(close(approach(still, still, 0.9).1, 0.0));
-        // What a star will pass by counts as close, even if something
-        // heavier is nearer now.
-        let passed = Well {
-            soft: SOFT,
-            ..well(0.54, 0.5, 0.4)
-        };
-        let others = (1..=6u32).map(|nth| well(0.5, f64::from(nth).mul_add(0.01, 0.51), 1.0));
-        let wells: Vec<Well> = others.chain([passed]).collect();
-        let at = (0.5, 0.5);
-        assert!(!Pulls::of(at, wells.clone()).wells.contains(&passed));
-        assert!(Pulls::along(at, (0.05, 0.0), 0.9, wells)
-            .wells
-            .contains(&passed));
     }
 
     #[test]
@@ -1916,23 +1190,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_star_says_where_it_is_more_often() {
-        let usual = Duration::from_millis(900);
-        assert_eq!(stride(usual, (0.0, 0.0), 0.0), usual);
-        assert_eq!(stride(usual, (0.01, 0.0), 0.0), usual);
-        assert_eq!(stride(usual, (0.0, -0.05), 0.0), Duration::from_millis(400));
-        let shortest = Duration::from_millis(100);
-        assert_eq!(stride(usual, (0.2, 0.0), 0.0), shortest);
-        // So does one that is pulled hard, even while it is slow.
-        assert_eq!(
-            stride(usual, (0.0, 0.0), 0.0125),
-            Duration::from_millis(400)
-        );
-        assert_eq!(stride(usual, (0.01, 0.0), 9.0), shortest);
-        assert_eq!(stride(usual, (0.01, 0.0), 1e-6), usual);
-    }
-
-    #[test]
     fn stars_that_begin_close_together_begin_to_move_alike() {
         let currents = Currents::new(SKY, &mut Dice::new(3));
         let here = currents.at((0.5, 0.5));
@@ -1962,74 +1219,6 @@ mod tests {
     }
 
     #[test]
-    fn dark_matter_brings_the_heaviest_bodies_to_the_middle_of_the_sky() {
-        // How far from the middle each still gets after a minute and a half,
-        // from the same place and with the same speed.
-        let swing = |mass: f64| {
-            let (mut at, mut speed, mut most) = ((0.3, 0.5), (0.0, 0.02), 0.0f64);
-            for step in 0..3600 {
-                let body = Body { at, mass };
-                let (dark, drag) = (halo(at, SKY), drag(body, speed, SKY));
-                let pulls = Pulls {
-                    steady: plus(dark, drag),
-                    ..Pulls::default()
-                };
-                let flight = fly(at, speed, &pulls, 0.05, SKY);
-                (at, speed) = (flight.at, flight.speed);
-                if step >= 1800 {
-                    most = most.max((at.0 - SKY.wide / 2.0).hypot(at.1 - SKY.tall / 2.0));
-                }
-            }
-            most
-        };
-        let (star, giant) = (swing(1.0), swing(500.0));
-        assert!(star > 0.3, "a star slowed down: {star}");
-        assert!(giant < 0.5 * star, "{giant} against {star}");
-        // It slows them all, whichever way they go, and never pushes.
-        let body = Body {
-            at: (0.4, 0.4),
-            mass: 200.0,
-        };
-        let slowed = drag(body, (0.03, -0.01), SKY);
-        assert!(slowed.0 < 0.0 && slowed.1 > 0.0);
-        assert_eq!(drag(body, (0.0, 0.0), SKY), (0.0, 0.0));
-    }
-
-    #[test]
-    fn dark_matter_holds_the_sky_together_but_gently() {
-        let middle = (SKY.wide / 2.0, SKY.tall / 2.0);
-        assert!(close(halo(middle, SKY).0, 0.0) && close(halo(middle, SKY).1, 0.0));
-        assert!(halo((0.1, 0.9), SKY).0 > 0.0 && halo((0.1, 0.9), SKY).1 < 0.0);
-        // A small cluster pulls harder on the stars close to it.
-        let cluster = Well::of(
-            Body {
-                at: (0.35, 0.3),
-                mass: 60.0,
-            },
-            (0.0, 0.0),
-        );
-        let cluster = cluster.adds((0.0, 0.0), (0.3, 0.3));
-        let dark = halo((0.3, 0.3), SKY);
-        assert!(dot(dark, dark).sqrt() < 0.2 * dot(cluster, cluster).sqrt());
-        // What flies off from the middle turns round before the edge, and
-        // comes back as fast as it left.
-        for way in [(0.02, 0.0), (0.0, -0.02), (0.014, 0.014)] {
-            let (mut at, mut speed, mut least) = (middle, way, f64::MAX);
-            for _ in 0..4000 {
-                let pulls = Pulls {
-                    steady: halo(at, SKY),
-                    ..Pulls::default()
-                };
-                let flight = fly(at, speed, &pulls, SHORTEST / 4.0, SKY);
-                (at, speed) = (flight.at, flight.speed);
-                let edge = at.0.min(SKY.wide - at.0).min(at.1).min(SKY.tall - at.1);
-                least = least.min(edge);
-            }
-            assert!(least > 0.02, "{way:?} came as close as {least}");
-        }
-    }
-
-    #[test]
     fn a_cluster_keeps_the_way_it_turns() {
         let turns = |turning: f64| Gathering {
             turning,
@@ -2048,72 +1237,6 @@ mod tests {
             hub = turns(-0.4).after(hub);
         }
         assert!(hub.turning < -0.3, "{}", hub.turning);
-    }
-
-    #[test]
-    fn gas_goes_round_faster_close_to_a_singularity() {
-        let hub = Gathering {
-            body: Body {
-                at: (0.5, 0.5),
-                mass: 200.0,
-            },
-            radius: 0.05,
-            turning: 0.2,
-            ..Gathering::default()
-        };
-        let hole = Well::of(
-            Body {
-                at: (0.5, 0.5),
-                mass: 100.0,
-            },
-            (0.0, 0.0),
-        );
-        let rest = Well {
-            body: Body {
-                mass: 100.0,
-                ..hub.body
-            },
-            ..hub.well()
-        };
-        let at = (0.52, 0.5);
-        let (even, heavy) = (hub.swirl(at, &[hub.well()]), hub.swirl(at, &[hole, rest]));
-        assert!(heavy.1 > 1.5 * even.1, "{heavy:?} {even:?}");
-        // A star that forms there goes round for good.
-        let (mut here, mut speed) = (at, heavy);
-        for _ in 0..200 {
-            let flight = fly(
-                here,
-                speed,
-                &Pulls::of(here, vec![hole, rest]),
-                SHORTEST,
-                SKY,
-            );
-            (here, speed) = (flight.at, flight.speed);
-            assert!(
-                (0.018..0.022).contains(&span(here, hub.body.at)),
-                "{here:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_body_drifts_by_its_own_speed_and_turns_back_at_the_edges() {
-        let (at, speed) = drift((0.5, 0.5), (0.1, -0.05), 1.0, SKY);
-        assert!(close(at.0, 0.6) && close(at.1, 0.45));
-        assert_eq!(speed, (0.1, -0.05));
-        // Never past the swiftest drift.
-        let (_, speed) = drift((0.5, 0.5), (0.0, 50.0), 1.0, SKY);
-        assert!(close(speed.0, 0.0) && close(speed.1, 0.2));
-        // At an edge it stays inside and comes back as fast.
-        let (at, speed) = drift((1.59, 0.5), (0.2, 0.0), 1.0, SKY);
-        assert!(close(at.0, 1.6) && close(speed.0, -0.2));
-        let (at, speed) = drift((0.5, 0.01), (0.0, -0.2), 1.0, SKY);
-        assert!(close(at.1, 0.0) && close(speed.1, 0.2));
-        // No time, no change.
-        assert_eq!(
-            drift((0.5, 0.5), (0.1, 0.1), 0.0, SKY),
-            ((0.5, 0.5), (0.1, 0.1))
-        );
     }
 
     #[test]
@@ -2144,87 +1267,6 @@ mod tests {
             one(TOUCH.mul_add(1.1, 0.5), 0.0),
             TOUCH
         ));
-    }
-
-    #[test]
-    fn a_swarm_finds_the_stars_near_a_place() {
-        let mut swarm = Swarm::default();
-        assert!(swarm.is_empty());
-        swarm.place(1, (0.50, 0.50), 'a');
-        swarm.place(2, (0.53, 0.50), 'b');
-        swarm.place(3, (0.50, 0.58), 'c');
-        swarm.place(4, (1.20, 0.90), 'd');
-        // Across the line between two squares of the index.
-        swarm.place(5, (SQUARE.mul_add(15.0, -0.001), 0.50), 'e');
-        swarm.place(6, (SQUARE.mul_add(15.0, 0.001), 0.50), 'f');
-        assert_eq!(swarm.len(), 6);
-        let near = |swarm: &Swarm<char>, at: Point, radius: f64| {
-            let mut found = Vec::new();
-            swarm.near(at, radius, |star, known| found.push((star, *known)));
-            found.sort_unstable();
-            found
-        };
-        let around = near(&swarm, (0.5, 0.5), 0.085);
-        assert_eq!(around, [(1, 'a'), (2, 'b'), (3, 'c'), (5, 'e'), (6, 'f')]);
-        assert_eq!(near(&swarm, (0.5, 0.5), 0.04), [(1, 'a'), (2, 'b')]);
-
-        // A star that moves is found where it is now, and only there.
-        swarm.place(2, (1.21, 0.90), 'g');
-        assert_eq!(swarm.len(), 6);
-        assert_eq!(near(&swarm, (0.5, 0.5), 0.04), [(1, 'a')]);
-        assert_eq!(near(&swarm, (1.2, 0.9), 0.04), [(2, 'g'), (4, 'd')]);
-        assert_eq!(swarm.get(2), Some('g'));
-        swarm.remove(2);
-        swarm.remove(2);
-        assert_eq!((swarm.len(), swarm.get(2)), (5, None));
-        let mut left: Vec<u32> = swarm.each().map(|(star, _)| star).collect();
-        left.sort_unstable();
-        assert_eq!(left, [1, 3, 4, 5, 6]);
-        assert_eq!(near(&swarm, (1.2, 0.9), 0.04), [(4, 'd')]);
-        // A place at the very corner of the sky has neighbours too.
-        swarm.place(7, (0.0, 0.0), 'h');
-        assert_eq!(near(&swarm, (0.01, 0.01), 0.05), [(7, 'h')]);
-    }
-
-    #[test]
-    fn far_masses_pull_as_one_and_none_is_left_out_or_counted_twice() {
-        let mut dice = Dice::new(11);
-        let masses: Vec<(Well, u32)> = (0..400)
-            .map(|nth| {
-                let at = (6.0 * dice.roll(), 4.0 * dice.roll());
-                let mass = 200.0f64.mul_add(dice.roll(), 1.0);
-                (Well::of(Body { at, mass }, (0.0, 0.0)), nth)
-            })
-            .collect();
-        let whole: f64 = masses.iter().map(|(well, _)| well.body.mass).sum();
-        let sorted = Masses::new(masses.clone());
-        assert!((sorted.mass() - whole).abs() < 1e-6);
-        let mut each: Vec<u32> = sorted.each().map(|(_, nth)| nth).collect();
-        each.sort_unstable();
-        assert!(each.into_iter().eq(0..400));
-
-        let known = masses[7].0.body.at;
-        for _ in 0..50 {
-            let at = (6.0 * dice.roll(), 4.0 * dice.roll());
-            let exact = masses
-                .iter()
-                .fold((0.0, 0.0), |sum, (well, _)| well.adds(sum, at));
-            let (mut sum, mut mass, mut looks, mut alone) = ((0.0, 0.0), 0.0, 0, false);
-            sorted.seen(at, Some(known), |well, one| {
-                sum = well.adds(sum, at);
-                mass += well.body.mass;
-                looks += 1;
-                alone |= one == Some(7);
-            });
-            assert!((mass - whole).abs() < 1e-6, "{mass} of {whole}");
-            assert!(alone && looks < 150, "{looks} looks at {at:?}");
-            let off = plus(sum, scaled(exact, -1.0));
-            let share = (dot(off, off) / dot(exact, exact)).sqrt();
-            assert!(share < 0.1, "off by {share} at {at:?}");
-        }
-        let mut none = 0;
-        Masses::<u32>::default().seen((0.0, 0.0), None, |_, _| none += 1);
-        assert_eq!(none, 0);
     }
 
     #[test]
