@@ -1,7 +1,7 @@
 # Starburst
 
 A night sky in a web page, in which every star is an Acton actor. Up to
-6,000 of them run in one browser tab, with no server and no threads.
+12,000 of them run in one browser tab, with no server and no threads.
 
 ```shell
 make starburst
@@ -42,8 +42,10 @@ star a bright blue one that burns out first. Point at a star to read them.
 A star burns only the hydrogen in its core, some two fifths of it. When
 that is gone it swells up as a red giant. Its surface cools to a deep red,
 and yet it gives off far more light than before, because it is so large.
-A light one then lets its outer layers drift off as a small round nebula.
-A heavy one explodes. Either leaves its dead core behind as a white dwarf.
+A light one then lets its outer layers drift off as a shell of gas. Most
+shells stay small, a few grow eight times as large, and one whose star
+turned fast is laced up in the middle like an hourglass. A heavy one
+explodes. Either leaves its dead core behind as a white dwarf.
 
 Every star keeps count of what it has burned, because the mass of its dead
 core decides whether it goes supernova. Below 1.4 suns, the Chandrasekhar
@@ -57,8 +59,14 @@ core of that star. One that grows to 1.4 suns explodes and leaves nothing.
 A singularity is as wide on the page as the Schwarzschild
 radius of its mass, so one of twice the mass is twice as wide. It gives
 off no light. Its disc shines only while there are stars in it, and the
-more at a time the brighter. It tears a star apart first, and half of the gas
-gets away to form new ones.
+more at a time the brighter. It tears a star apart first, a wide one further
+out than a small dense one, and half of the gas gets away to form new
+ones.
+
+Most stars do not fall in. Those that move sideways fast enough go round
+the singularity, the closer the faster. The gas of a cluster keeps the way
+it turns, so the stars that form of it go round together, and in time a
+cluster becomes a disc.
 
 The gas of a supernova has the colours that real gas has at its
 temperature. For the first seconds it is so dense that it glows the way a
@@ -78,7 +86,7 @@ dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 - Choose **One for all**, which starts the same sky over. Now every
   explosion makes its whole cluster form again.
 - Move the **Stars** slider, which starts a new sky with that many
-  actors.
+  actors. A sky with more stars is larger, not more crowded.
 - Point at a star to ask it for its mass, its elements and its
   supervisor.
 
@@ -115,8 +123,9 @@ cargo run --release --example observatory -- 15 4800
 
 - The laws are real and the numbers are not. Light is slow and stars are
   few, so that a galaxy forms in a minute.
-- The sky has edges, and stars bounce off them. Space expands just enough
-  to keep an evenly filled sky from falling into its middle.
+- The sky has edges, and what reaches them bounces off. Space expands just
+  enough to keep an evenly filled sky from falling into its middle, and a
+  wide halo of dark matter gently pulls back what flies off.
 - A panic aborts a WebAssembly module, so a supernova stops the star's
   actor instead of making it panic. Its supervisor restarts it either way.
 - The page draws with WebGL and needs a browser that has it switched on.
