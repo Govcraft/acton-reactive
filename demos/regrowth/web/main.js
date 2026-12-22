@@ -1,227 +1,279 @@
 import init, { Slide } from "./pkg/regrowth.js";
-import { HIGH, WIDE, layout } from "./layout.js";
-import { stain } from "./stain.js";
+import { arbor } from "./arbor.js";
+import * as cysts from "./cysts.js";
+import { fibres } from "./fibres.js";
+import * as gut from "./gut.js";
+import { FLASHES, microscope } from "./microscope.js";
 
 const GROWN = 4;
 const [BORN, GREW, HURT, STOPPED, GAVE_UP] = [0, 1, 2, 3, 4];
-// How long a cell takes to fall apart. A group stops within milliseconds.
-// The page shows that in the order it happened, but spread out: this long
-// between two cells of a group, or of the arm, which has far more of them.
-const FALL = 0.7;
-const APART = 0.02;
-const APART_IN_ARM = 0.0005;
-// How near the pointer must come to a cell, in the units of the layout.
-const NEAR = 6;
+const FLASH = 0.7;
+// The most and the least that a pixel of the page shows of the field.
+const AREA = 1.6e6;
+const FINEST = 0.75;
+// The most pixels to draw. Light this soft gains nothing from more.
+const MOST = 2560 * 1440;
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const figure = new Intl.NumberFormat("en");
-const cells = (count) => `${figure.format(count)} ${count === 1 ? "cell" : "cells"}`;
+const get = (id) => document.getElementById(id);
 
-const unhurt = () => ({ hurt: 0, lost: 0, back: 0, gaveUp: 0, touched: new Set() });
+const several = (count, one, many) => (count === 1 ? one : many(figure.format(count)));
 
-const start = async () => {
-  await init();
-  const fields = layout();
-  const [gut, testis, arm] = fields;
-  const slide = new Slide(new Uint32Array(gut.sizes), new Uint32Array(testis.sizes), arm.sizes[0], new Uint32Array(arm.sizes.slice(1)), 16, 3);
-  document.getElementById("limit").textContent =
-    `A supervisor replaces the same cell ${slide.allowance} times within ${slide.span === 60 ? "a minute" : `${slide.span} seconds`}. If it fails once more, the supervisor gives up and is started again itself, with its whole group.`;
-  document.getElementById("count").textContent = figure.format(fields.reduce((sum, it) => sum + it.cells.length, 0));
+// What differs between the tissues. `takes` in a shape tells the first and
+// the last cell that stop when one is hurt. `fall` is how long one takes to
+// fall apart, in seconds, and `apart` how long after the first of them
+// another may begin to. Their actors stop within milliseconds.
+const TISSUES = {
+  "one-for-one": {
+    shape: gut.shape,
+    paint: gut.paint,
+    start: ({ sizes }) => Slide.gut(new Uint32Array(sizes)),
+    fall: 1.5,
+    apart: 0,
+    near: [15, 7],
+    good: () => true,
+    says: (cuts) => several(cuts, "You hurt one cell, and no other stopped.", (n) => `You hurt ${n} cells, and no other stopped.`),
+    whole: "ring",
+  },
+  "one-for-all": {
+    shape: cysts.shape,
+    paint: cysts.paint,
+    start: ({ sizes }) => Slide.testis(new Uint32Array(sizes)),
+    fall: 1.7,
+    apart: 0.3,
+    near: [15, 8],
+    good: () => true,
+    says: (cuts, others) => several(cuts, `You hurt one cell, and the ${others} joined to it stopped too.`, (n) => `You hurt ${n} cells, and ${others} joined to them stopped too.`),
+    whole: "group",
+  },
+  "rest-for-one": {
+    shape: arbor,
+    paint: fibres,
+    start: ({ fibres: { segments, branches } }) => Slide.nerve(new Uint32Array(segments), new Uint32Array(branches)),
+    fall: 2.6,
+    apart: 0.25,
+    near: [13, 5.5],
+    good: (beyond, total) => beyond > 60 && beyond < total / 8,
+    says: (cuts, others) => several(cuts, `You cut one segment, and ${others} beyond it stopped.`, (n) => `You cut ${n} segments, and ${others} beyond them stopped.`),
+    whole: "stretch",
+  },
+};
 
-  const heard = document.getElementById("heard");
-  const tissues = fields.map((field, nth) => {
-    const section = document.querySelector(`[data-tissue="${nth}"]`);
-    const canvas = section.querySelector("canvas");
-    const count = field.cells.length;
-    const paint = stain(canvas, field);
-    // The graphics card can take everything back, for instance after sleep.
-    canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
-    canvas.addEventListener("webglcontextrestored", () => location.reload());
-    const tissue = {
-      ...field,
-      count,
-      canvas,
-      paint,
-      name: section.querySelector("h2").textContent,
-      alive: section.querySelector(".alive"),
-      says: section.querySelector(".says"),
-      // What the actors said: the stage of each cell, or -1.
-      stage: new Int8Array(count).fill(-1),
-      living: 0,
-      // When each cell began to fall apart, for the page.
-      fell: new Float64Array(count).fill(-1),
-      struck: new Uint8Array(count),
-      over: -1,
-      wound: unhurt(),
-      // When the last cell of each group began to fall apart.
-      latest: new Map(),
-      // Which cells are near a point.
-      grid: new Map(),
-    };
-    field.cells.forEach(({ at }, i) => {
-      const key = `${Math.floor(at[0] / 12)},${Math.floor(at[1] / 12)}`;
-      tissue.grid.set(key, [...(tissue.grid.get(key) ?? []), i]);
-    });
-    const find = (x, y) => {
-      let [best, near] = [-1, NEAR];
-      const [i, j] = [Math.floor(x / 12), Math.floor(y / 12)];
-      for (let a = -1; a <= 1; a += 1) for (let b = -1; b <= 1; b += 1) for (const n of tissue.grid.get(`${i + a},${j + b}`) ?? []) {
-        const [u, v] = field.cells[n].at;
-        const far = Math.hypot(u - x, v - y);
-        if (far < near && tissue.stage[n] >= 0) [best, near] = [n, far];
-      }
-      return best;
-    };
-    const place = (event) => {
-      const box = canvas.getBoundingClientRect();
-      return [((event.clientX - box.left) / box.width) * WIDE, ((event.clientY - box.top) / box.height) * HIGH];
-    };
-    let last = null;
-    const cut = new Set();
-    const hurt = (x, y) => {
-      const n = find(x, y);
-      if (n < 0 || cut.has(n)) return;
-      cut.add(n);
-      slide.poke(field.first + n);
-    };
-    canvas.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      canvas.setPointerCapture(event.pointerId);
-      last = place(event);
-      cut.clear();
-      hurt(...last);
-    });
-    canvas.addEventListener("pointermove", (event) => {
-      const [x, y] = place(event);
-      tissue.over = find(x, y);
-      if (last === null) return;
-      // Every cell on the way, however fast the pointer went.
-      const steps = Math.ceil(Math.hypot(x - last[0], y - last[1]) / 3);
-      for (let n = 1; n <= steps; n += 1) hurt(last[0] + ((x - last[0]) * n) / steps, last[1] + ((y - last[1]) * n) / steps);
-      last = [x, y];
-    });
-    for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => (last = null));
-    canvas.addEventListener("pointerleave", () => (tissue.over = -1));
-    new ResizeObserver(([{ contentRect }]) => {
-      canvas.width = Math.round(contentRect.width * devicePixelRatio);
-      canvas.height = Math.round(contentRect.height * devicePixelRatio);
-    }).observe(canvas);
-    return tissue;
+const seconds = () => performance.now() / 1000;
+const unhurt = () => ({ cuts: 0, lost: 0, gaveUp: 0, touched: new Set() });
+
+/** Starts a tissue, with its text and its place under the microscope. */
+const culture = (name, scope, [wide, high], free) => {
+  const kind = TISSUES[name];
+  const text = document.querySelector(`[data-tissue="${name}"]`);
+  const shape = kind.shape(wide, high, free);
+  const { cells, takes } = shape;
+  const total = cells.length;
+  const layers = kind.paint(scope, shape);
+  const slide = kind.start(shape);
+  text.querySelector(".count").textContent = figure.format(total);
+  const says = text.querySelector(".says");
+
+  // What the actors said: the stage of each cell, or -1.
+  const stage = new Int8Array(total).fill(-1);
+  const { states } = layers.film;
+  const fell = new Float64Array(total).fill(-1);
+  const struck = new Uint8Array(total);
+  const cutAt = new Float64Array(total).fill(-9);
+  let [wound, whole] = [unhurt(), 0];
+  const flashes = [];
+
+  const size = 16;
+  const grid = new Map();
+  cells.forEach(({ x, y }, n) => {
+    const key = Math.floor(x / size) * 4096 + Math.floor(y / size);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(n);
   });
-  if (tissues.some((it) => !it.paint)) throw new Error("This page draws with WebGL 2, which this browser doesn't offer.");
-
-  document.getElementById("one").addEventListener("click", () => {
-    for (const it of tissues) {
-      // Somewhere in the middle of the arm, where there's something to lose.
-      const [top, bottom] = it === tissues[2] ? [0.35, 0.6] : [0.1, 0.9];
-      const seen = it.cells.flatMap(({ at: [x, y] }, n) => (x > 20 && x < WIDE - 20 && y > top * HIGH && y < bottom * HIGH ? [n] : []));
-      slide.poke(it.first + seen[Math.floor(Math.random() * seen.length)]);
+  const find = (x, y, reach) => {
+    let [best, near] = [-1, reach];
+    const [i, j] = [Math.floor(x / size), Math.floor(y / size)];
+    for (let a = -1; a <= 1; a += 1) for (let b = -1; b <= 1; b += 1) for (const n of grid.get((i + a) * 4096 + j + b) ?? []) {
+      if (stage[n] < 1) continue;
+      // Those in focus come first.
+      const far = Math.hypot(cells[n].x - x, cells[n].y - y) + Math.abs(cells[n].depth) * 5;
+      if (far < near) [best, near] = [n, far];
     }
-  });
+    return best;
+  };
+  const hurt = (x, y, reach) => {
+    const n = find(x, y, reach);
+    if (n < 0) return;
+    slide.poke(n);
+    stage[n] = 0;
+  };
+  /** Hurts the cell here, and tells whether there is one. */
+  const click = (x, y, coarse) => {
+    flashes.push({ x, y, at: seconds(), size: 8 });
+    hurt(x, y, kind.near[0] * (coarse ? 1.5 : 1));
+  };
+  /** Hurts every cell on the way, however fast the pointer went. */
+  const drag = ([x0, y0], [x, y]) => {
+    const steps = Math.ceil(Math.hypot(x - x0, y - y0) / 3);
+    for (let n = 1; n <= steps; n += 1) hurt(x0 + ((x - x0) * n) / steps, y0 + ((y - y0) * n) / steps, kind.near[1]);
+  };
+  const point = (x, y) => find(x, y, kind.near[0]);
+  const somewhere = () => {
+    const good = cells.flatMap((it, n) => {
+      const [first, last] = takes(n);
+      return stage[n] === GROWN && it.depth < 0.5 && it.x > 0 && it.x < wide && it.y > 0 && it.y < high && kind.good(last - first, total) ? [n] : [];
+    });
+    if (good.length > 0) slide.poke(good[Math.floor(Math.random() * good.length)]);
+  };
 
-  const tissueOf = (cell) => tissues.findLast((it) => cell >= it.first);
-
-  const tell = (it) => {
-    const { hurt, lost, back, gaveUp } = it.wound;
-    it.alive.textContent = it.living === it.count ? `${cells(it.count)} alive` : `${figure.format(it.living)} of ${cells(it.count)} alive`;
-    if (hurt === 0) return;
-    const taken = lost - hurt;
-    const parts = [`You hurt ${figure.format(hurt)}.`];
-    if (taken > 0) parts.push(`The supervisors stopped ${figure.format(taken)} more.`);
-    if (gaveUp > 0) parts.push("One of them gave up on a cell and was replaced with its whole group.");
-    const spared = it.count - it.wound.touched.size;
-    const rest = spared > 0 ? `, and ${figure.format(spared)} never stopped.` : ".";
-    if (back < lost) parts.push(`${figure.format(back)} of ${figure.format(lost)} back so far.`);
-    else parts.push(lost === 1 ? `It's back${rest}` : `All ${figure.format(lost)} are back${rest}`);
-    it.says.textContent = parts.join(" ");
-    // Read out only what it came to, not every step.
-    if (it.living === it.count) heard.textContent = `${it.name}: ${it.says.textContent}`;
+  const tell = () => {
+    const { cuts, lost, gaveUp, touched } = wound;
+    if (cuts === 0) return;
+    const parts = [kind.says(cuts, figure.format(Math.max(0, touched.size - cuts)))];
+    if (gaveUp > 0) parts.push(`One cell failed too often, so its supervisor was replaced with the whole ${kind.whole}.`);
+    const rest = figure.format(total - touched.size);
+    if (whole < total) parts.push(touched.size === 1 ? "It is growing back." : `${figure.format(Math.max(0, touched.size - (total - whole)))} of ${figure.format(touched.size)} have grown back.`);
+    else parts.push(touched.size === 1 ? `It has grown back.` : `All have grown back. The other ${rest} never stopped.`);
+    const all = parts.join(" ");
+    if (says.textContent !== all) says.textContent = all;
+    if (whole === total && lost > 0 && get("heard").textContent !== all) get("heard").textContent = all;
   };
 
   const hear = (now) => {
     const words = slide.events();
+    if (words.length === 0) return;
     for (let at = 0; at < words.length; at += 3) {
-      const [what, cell, more] = [words[at], words[at + 1], words[at + 2]];
-      const it = tissueOf(cell);
-      const n = cell - it.first;
-      it.stale = true;
+      const [what, n, more] = [words[at], words[at + 1], words[at + 2]];
       if (what === BORN) {
-        it.stage[n] = 0;
-        it.living += 1;
-        if (it.wound.touched.has(n)) it.wound.back += 1;
-        it.paint.states[n * 4] = 0;
+        stage[n] = 0;
+        states[n * 4] = 0;
       } else if (what === GREW) {
-        it.stage[n] = more;
+        stage[n] = more;
       } else if (what === HURT) {
-        if (it.living === it.count) it.wound = unhurt();
-        it.wound.hurt += 1;
-        it.struck[n] = 1;
+        if (whole === total) wound = unhurt();
+        wound.cuts += 1;
+        struck[n] = 1;
+        cutAt[n] = now;
+        flashes.push({ x: cells[n].x, y: cells[n].y, at: now, size: 17 });
       } else if (what === STOPPED) {
-        it.stage[n] = -1;
-        it.living -= 1;
-        it.wound.lost += 1;
-        it.wound.touched.add(n);
-        if (it.struck[n]) {
-          it.fell[n] = now;
-        } else {
-          const whole = it === tissues[2];
-          const group = whole ? 0 : it.starts.findLastIndex((from) => cell >= from);
-          it.fell[n] = Math.max(now + 0.12, (it.latest.get(group) ?? 0) + (whole ? APART_IN_ARM : APART));
-          it.latest.set(group, it.fell[n]);
+        // One that had only just started has nothing to show.
+        if (states[n * 4] > 0.2) {
+          fell[n] = struck[n] ? now : now + Math.random() * kind.apart;
+          states[n * 4 + 1] = 0;
         }
+        states[n * 4] = 0;
+        struck[n] = 0;
+        stage[n] = -1;
+        wound.lost += 1;
+        wound.touched.add(n);
       } else if (what === GAVE_UP) {
-        it.wound.gaveUp += 1;
+        wound.gaveUp += 1;
       }
     }
-    for (const it of tissues) if (it.stale) {
-      it.stale = false;
-      tell(it);
-    }
+    whole = stage.reduce((sum, it) => sum + (it === GROWN ? 1 : 0), 0);
+    tell();
   };
 
-  const draw = (it, now, passed) => {
-    const { states } = it.paint;
-    const quick = still.matches ? 1 : 1 - Math.exp(-passed * (it === tissues[2] ? 14 : 6));
-    for (let n = 0; n < it.count; n += 1) {
+  /** Draws it, with what the pointer is on lit up. */
+  const draw = (now, passed, over, view) => {
+    const [first, last] = over < 0 ? [0, -1] : takes(over);
+    const quick = still.matches ? 1 : 1 - Math.exp(-passed * 9);
+    const slow = 1 - Math.exp(-passed * 8);
+    for (let n = 0; n < total; n += 1) {
       const k = n * 4;
-      if (it.fell[n] >= 0) {
-        // It goes on falling apart until it's gone, or until there is a new
-        // one in its place.
-        const gone = (now - it.fell[n]) / FALL;
-        if (gone >= 1) {
-          it.fell[n] = -1;
-          it.struck[n] = 0;
-        }
-        states[k + 1] = Math.max(0.001, Math.min(1, gone));
-        states[k + 2] = it.struck[n];
-        if (gone < 1) continue;
+      states[k] += (Math.max(0, stage[n]) / GROWN - states[k]) * quick;
+      if (fell[n] >= 0) {
+        const gone = (now - fell[n]) / kind.fall;
+        states[k + 1] = gone >= 1 ? 0 : Math.max(0.001, gone);
+        if (gone >= 1) fell[n] = -1;
       }
-      if (it.stage[n] < 0) {
-        states[k] = 0;
-        states[k + 1] = 1;
-        states[k + 2] = 0;
-        continue;
-      }
-      states[k] += (it.stage[n] / GROWN - states[k]) * quick;
-      states[k + 1] = 0;
-      states[k + 3] = n === it.over ? 1 : 0;
+      states[k + 2] = Math.max(0, 1 - (now - cutAt[n]) / 0.6) ** 2;
+      const want = n >= first && n <= last ? 1 : 0;
+      states[k + 3] += (want - states[k + 3]) * slow;
     }
-    it.canvas.classList.toggle("over", it.over >= 0);
-    it.paint.draw(still.matches ? 0 : now);
+    while (flashes.length > 0 && (now - flashes[0].at > FLASH || flashes.length > FLASHES)) flashes.shift();
+    flashes.forEach((it, n) => scope.sparks.set([it.x, it.y, Math.max(0, (now - it.at) / FLASH), it.size], n * 4));
+    scope.draw(layers, { time: still.matches ? 0 : now % 3600, focus: 0, view, sparks: flashes.length });
   };
+  return { hear, draw, click, drag, point, somewhere };
+};
 
-  let last = performance.now() / 1000;
+const start = async () => {
+  await init();
+  await document.fonts.ready;
+  const canvas = get("field");
+  const scope = microscope(canvas);
+  if (!scope) throw new Error("This page draws with WebGL 2, which this browser doesn't offer.");
+  canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
+  canvas.addEventListener("webglcontextrestored", () => location.reload());
+  const unit = Math.max(FINEST, Math.sqrt((innerWidth * innerHeight) / AREA));
+  const field = [innerWidth / unit, innerHeight / unit];
+
+  // Each tissue starts when it is first looked at, and lives on after that.
+  const cultures = new Map();
+  let [seen, last, over] = [null, null, -1];
+  const look = () => {
+    const name = Object.hasOwn(TISSUES, location.hash.slice(1)) ? location.hash.slice(1) : Object.keys(TISSUES)[0];
+    for (const it of document.querySelectorAll("nav a")) it.toggleAttribute("aria-current", it.hash === `#${name}`);
+    for (const it of document.querySelectorAll("[data-tissue]")) it.hidden = it.dataset.tissue !== name;
+    [last, over] = [null, -1];
+    if (!cultures.has(name)) {
+      // Nothing grows where there is something to read, or around it.
+      const text = document.querySelector("main").getBoundingClientRect();
+      cultures.set(name, culture(name, scope, field, (x, y) => x * unit > text.right + 30 || y * unit < text.top - 30));
+    }
+    seen = cultures.get(name);
+  };
+  look();
+  addEventListener("hashchange", look);
+
+  let view = [0, 0, 1];
+  const fit = () => {
+    const ratio = Math.min(devicePixelRatio, Math.sqrt(MOST / (innerWidth * innerHeight)));
+    canvas.width = Math.round(innerWidth * ratio);
+    canvas.height = Math.round(innerHeight * ratio);
+    // All of the field stays in sight, however the window changes.
+    const short = Math.min(innerWidth, innerHeight);
+    view = [field[0] / 2, field[1] / 2, Math.max((field[0] * short) / innerWidth, (field[1] * short) / innerHeight) / 2];
+  };
+  addEventListener("resize", fit);
+  fit();
+
+  const place = (event) => {
+    const each = (2 * view[2]) / Math.min(innerWidth, innerHeight);
+    return [view[0] + (event.clientX - innerWidth / 2) * each, view[1] + (event.clientY - innerHeight / 2) * each];
+  };
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    canvas.setPointerCapture(event.pointerId);
+    last = place(event);
+    seen.click(...last, event.pointerType === "touch");
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    const here = place(event);
+    if (event.pointerType !== "touch") over = last ? -1 : seen.point(...here);
+    if (!last) return;
+    seen.drag(last, here);
+    last = here;
+  });
+  for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => (last = null));
+  canvas.addEventListener("pointerleave", () => (over = -1));
+  for (const button of document.querySelectorAll("main button")) button.addEventListener("click", () => seen.somewhere());
+
+  let before = seconds();
   const frame = (at) => {
     const now = at / 1000;
-    const passed = Math.min(0.1, Math.max(0, now - last));
-    last = now;
-    hear(now);
-    for (const it of tissues) draw(it, now, passed);
+    const passed = Math.min(0.1, Math.max(0, now - before));
+    before = now;
+    for (const it of cultures.values()) it.hear(now);
+    canvas.classList.toggle("over", over >= 0);
+    seen.draw(now, passed, over, view);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 };
 
 start().catch((error) => {
-  document.getElementById("trouble").textContent = `The tissues can't be shown. ${error.message ?? error}`;
+  get("trouble").textContent = `The tissue can't be shown. ${error.message ?? error}`;
 });

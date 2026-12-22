@@ -2,19 +2,12 @@
 // real ones do: each grows to where nobody is yet, so they fork often and
 // keep away from each other.
 
+import { dice } from "./plane.js";
+
 const { PI, cos, sin, hypot, min, max, sqrt, floor } = Math;
 
 /** The length of a segment, in the units of the field. */
 export const STEP = 6.6;
-
-// The same numbers every time, so that a window of one size always shows
-// the same nerve cells.
-const dice = (seed) => () => {
-  seed = (seed + 0x6d2b79f5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-};
 
 /** A direction that turns gently from place to place. */
 const drift = (x, y, seed) => PI * (sin(x * 0.011 + seed) + sin(y * 0.013 + seed * 2.3) + sin((x + y) * 0.007 + seed * 4.1));
@@ -178,5 +171,11 @@ export const arbor = (wide, high, free) => {
       bodies.push({ ...body, first, last: cells.length });
     });
   }
-  return { wide, high, bodies, fibres, cells };
+  // The last segment that lives from each one. They come in order.
+  const until = cells.map((_, n) => n);
+  for (let n = cells.length - 1; n >= 0; n -= 1) {
+    const { before } = cells[n];
+    if (before >= 0) until[before] = max(until[before], until[n]);
+  }
+  return { bodies, fibres, cells, takes: (n) => [n, until[n]] };
 };
