@@ -16,7 +16,7 @@
 
 :root {
   /* A photographic plate of the night sky, and three classes of star. */
-  --void: #05060e;
+  --void: #000;
   --plate: #0c1026;
   --starlight: #ece6d6;
   --dust: #8d93ab;
@@ -43,9 +43,7 @@ body {
 }
 
 body {
-  background:
-    radial-gradient(120% 90% at 50% 38%, var(--plate) 0%, var(--void) 70%) fixed,
-    var(--void);
+  background: var(--void);
   color: var(--starlight);
   font-family: var(--text);
   font-size: 1rem;
@@ -190,7 +188,7 @@ h1 {
   position: relative;
   z-index: 2;
   padding: 0.7rem 0 0.9rem;
-  background: rgb(5 6 14 / 0.86);
+  background: rgb(0 0 0 / 0.86);
   border-top: 1px solid rgb(236 230 214 / 0.14);
 }
 

@@ -197,7 +197,16 @@ ${TINT}void main() {
   // It gets further on some sides than on others.
   vec2 way = place / max(r, 0.001);
   float reach = 0.46 + 0.6 * haze(way * 1.7 + own) + 0.24 * (haze(way * 5.0 + own.yx) - 0.5);
-  float body = 1.0 - smoothstep(reach * 0.3, reach, r);
+  // The outer layers of a light star drift off as a shell. Few of those are
+  // round: one that turned fast is drawn out, and one with a companion
+  // is laced up in the middle like an hourglass.
+  float shed = step(1.5, of.z);
+  float drawn = smoothstep(0.3, 0.6, of.w);
+  float laced = smoothstep(0.62, 0.8, of.w);
+  float along = abs(way.y);
+  float shape = mix(1.0, 0.5 + 0.5 * along, drawn) * mix(1.0, 0.3 + 0.8 * smoothstep(0.1, 0.9, along), laced);
+  reach = mix(reach, (0.78 + 0.3 * (reach - 0.76)) * shape, shed);
+  float body = 1.0 - smoothstep(reach * mix(0.3, 0.72, shed), reach, r);
   if (body <= 0.0) discard;
   // Torn into threads, with finer ones showing the larger it gets.
   vec2 warp = vec2(haze(place * 1.7 + own.yx + age * 0.7), haze(place * 1.7 + own + 31.0 - age * 0.5));
@@ -208,15 +217,18 @@ ${TINT}void main() {
   float torn = pow(thread, 3.0) * 0.7 + pow(fine, 4.0) * (0.2 + 0.4 * thread) + pow(finest, 4.0) * thread * 0.45 * smoothstep(0.1, 0.45, age);
   float veil = 0.2 * haze(bent * 0.8 + 3.0) * haze(bent * 1.9 + 9.0);
   float dense = body * mix(0.7, torn + veil, smoothstep(0.0, 0.03, age));
-  // The outer layers of a light star drift off as a round shell.
-  float shed = step(1.5, of.z);
   float rim = r / reach;
-  dense = mix(dense, body * (0.12 + 0.88 * smoothstep(0.1, 0.62, rim)) * (0.5 + 0.6 * thread), shed);
+  // Some shells are a thin ring and some nearly full, and some stars let
+  // go of a second one later, which follows inside the first.
+  float hollow = fract(of.w * 13.7);
+  float shell = 0.1 + 0.9 * smoothstep(0.5 * hollow, 0.45 + 0.42 * hollow, rim);
+  float second = step(0.6, fract(of.w * 5.3)) * smoothstep(0.26, 0.4, rim) * (1.0 - smoothstep(0.42, 0.56, rim));
+  dense = mix(dense, body * (shell + 0.8 * second) * (0.35 + 0.5 * thread + 0.5 * torn), shed);
   // How hot it is here. All of it cools, the dense threads first, for they
   // shine their heat away. The rim runs into what lies around and is
   // heated by that. A shell is lit by the bare core in its middle instead.
   float heat = 1.2 - 1.3 * age - 0.24 * thread + 0.24 * (rim - 0.5) + 0.55 * (warp.x - 0.5) + 0.12 * of.w;
-  heat = mix(heat, 1.15 - 0.8 * age - 0.75 * rim * rim + 0.25 * (warp.x - 0.5), shed);
+  heat = mix(heat, 0.72 + 0.72 * fract(of.w * 8.9) - 0.55 * age - 0.6 * rim * rim + 0.25 * (warp.x - 0.5), shed);
   // Once it is thin, every element shines in lines of its own: helium
   // blue and calcium violet where it is hottest, oxygen teal, hydrogen
   // red, and sulphur a deep red that is the last to go out. What is left
@@ -243,8 +255,9 @@ ${TINT}void main() {
   float clear = max(shed, smoothstep(0.08, 0.2, age + 0.06 * (rim - 0.5) + 0.12 * (warp.y - 0.5)));
   // Thin gas shines the less the cooler it is.
   vec3 colour = mix(fire, thin * mix(0.16, 1.0, smoothstep(0.0, 0.62, heat)), clear);
-  // An ease-out: it dims fast at first and then ever more slowly.
-  colour *= dense * pow(1.0 - age, 1.8) * gas.w;
+  // An ease-out: it dims fast at first and then ever more slowly. A shell
+  // stays lit for longer, by the core it came from.
+  colour *= dense * pow(1.0 - age, mix(1.8, 1.25, shed)) * gas.w;
   colour = max(vec3(0.0), colour + (texture2D(noise, gl_FragCoord.xy / 256.0).g - 0.5) / 255.0);
   // It hides some of what lies behind it. If all their light were added
   // up, many clouds on top of each other would turn white.
@@ -374,7 +387,7 @@ function blank() {
     told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     drawn: { light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     // Where and when stars exploded, the newest over the oldest.
-    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, supernova: false, hydrogen: 0, helium: 0 })),
+    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, supernova: false, vigour: 0, form: 0, hydrogen: 0, helium: 0 })),
     clusters: [],
     // How many clouds of gas stars have left, and how many of them in a
     // supernova.
@@ -625,6 +638,10 @@ async function open() {
           kind: shed ? GIANT : b >>> 24,
           shed,
           supernova: !shed && c === 1,
+          // No two are alike: how hard the gas was blown away, and into
+          // what shape.
+          vigour: (s.blown * 0.7548776662) % 1,
+          form: (s.blown * 0.569840291) % 1,
         };
         s.blown += 1;
         if (!shed) s[c === 1 ? "supernovae" : "novae"] += 1;
@@ -930,11 +947,13 @@ async function open() {
       const room = Math.min(1, (4 * (NOVAE - 1 - newer)) / NOVAE);
       // It bursts out, and from then on grows ever faster: an ease-in.
       const burst = (2.5 + 3.5 * force) * (1 - Math.exp(-since / 350));
-      // What a light star sheds drifts off slowly and stays small.
-      const shell = 5 * force * (1 - Math.exp(-since / 2500)) + 13 * age;
-      const radius = unit * (blast.shed ? shell : burst + (14 + 52 * force) * age ** 2);
+      const spread = (14 + 52 * force) * (0.6 + 0.9 * blast.vigour ** 2);
+      // What a light star sheds drifts off evenly. Most of it stays small,
+      // but a strong wind from the core blows some shells up enormously.
+      const shell = 4 * force * (1 - Math.exp(-since / 1500)) + 13 * force * (1 + 8 * blast.vigour ** 4) * age ** 1.2;
+      const radius = unit * (blast.shed ? shell : burst + spread * age ** 2);
       // The gas of a heavy star is hotter and takes longer to cool.
-      const hot = Math.min(1, Math.max(0, (force - 0.9) / 1.3));
+      const hot = blast.shed ? blast.form : Math.min(1, Math.max(0, (force - 0.9) / 1.3));
       const sort = blast.shed ? 2 : blast.kind === DWARF ? 1 : 0;
       const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * shine * (0.7 + 0.35 * force), blast.hydrogen, blast.helium, sort, hot];
       lay(clouds, puffs, CLOUD_WIDTH, cloud);
