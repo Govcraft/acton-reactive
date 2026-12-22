@@ -123,6 +123,30 @@ fn the_last_sender_wakes_the_reader_and_drains_in_order() {
 }
 
 #[test]
+fn concurrent_last_producers_close_a_waiting_receiver_once() {
+    let (tx, mut rx) = mpsc::channel::<u8>(1);
+    let other = tx.clone();
+    assert!(tx.same_channel(&other));
+    assert!(!tx.same_channel(&mpsc::channel(1).0));
+    let wake = Arc::new(Probe::default());
+    let waker = Waker::from(wake.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut read = pin!(rx.recv());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    let together = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            together.wait();
+            drop(other);
+        });
+        together.wait();
+        drop(tx);
+    });
+    assert_eq!(wake.count(), 1);
+    assert_eq!(read.as_mut().poll(&mut cx), Poll::Ready(None));
+}
+
+#[test]
 fn closing_wakes_every_blocked_send_and_close_observer() {
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(42).unwrap();

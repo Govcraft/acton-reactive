@@ -10,6 +10,7 @@ use core::task::{Context, Poll, Waker};
 use event_listener::Event;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Delivery errors preserve ownership of an unsent message.
@@ -27,6 +28,7 @@ struct State<T> {
 
 struct Mailbox<T> {
     capacity: usize,
+    producers: AtomicUsize,
     queue: Mutex<State<T>>,
     closed: Event,
 }
@@ -162,24 +164,33 @@ impl<T> Drop for Space<'_, T> {
     }
 }
 
-// All producer clones share one lease. Dropping the last producer closes
-// admission without making the receiver participate in the producer count.
+// The receiver keeps the mailbox alive while it drains. Count producers
+// separately so that the last one closes admission without a second Arc.
 #[derive(Debug)]
-struct Lease<T> {
+struct Producer<T> {
     mailbox: Arc<Mailbox<T>>,
 }
 
-impl<T> Drop for Lease<T> {
-    fn drop(&mut self) {
-        self.mailbox.close();
+impl<T> Clone for Producer<T> {
+    fn clone(&self) -> Self {
+        let mailbox = self.mailbox.clone();
+        mailbox.producers.fetch_add(1, Ordering::Relaxed);
+        Self { mailbox }
     }
 }
 
-type Producer<T> = Arc<Lease<T>>;
+impl<T> Drop for Producer<T> {
+    fn drop(&mut self) {
+        if self.mailbox.producers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.mailbox.close();
+        }
+    }
+}
 
 fn pair<T>(capacity: usize) -> (Producer<T>, Receiver<T>) {
     let mailbox = Arc::new(Mailbox {
         capacity,
+        producers: AtomicUsize::new(1),
         queue: Mutex::new(State {
             messages: VecDeque::new(),
             reader: None,
@@ -190,9 +201,9 @@ fn pair<T>(capacity: usize) -> (Producer<T>, Receiver<T>) {
         closed: Event::new(),
     });
     (
-        Arc::new(Lease {
+        Producer {
             mailbox: mailbox.clone(),
-        }),
+        },
         Receiver(mailbox),
     )
 }
@@ -276,7 +287,7 @@ impl<T> Sender<T> {
 
     /// Whether both handles target the same mailbox.
     pub fn same_channel(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0.mailbox, &other.0.mailbox)
     }
 }
 
