@@ -85,7 +85,7 @@ pub struct Laws {
 
 impl Default for Laws {
     fn default() -> Self {
-        Self::from_dials(30, 4000, 3, 4)
+        Self::from_dials(30, 4000, 0, 4)
     }
 }
 
@@ -209,10 +209,12 @@ impl Kind {
     }
 }
 
-/// What becomes of a star of this mass that `burnt` less hydrogen on a
-/// beat than the `wanted` it needs to hold itself up. `None` while it
-/// has enough. A light star settles as a white dwarf. A massive one
-/// collapses, which [`remnant`] tells the end of.
+/// What becomes of a star of this mass that runs out of hydrogen.
+///
+/// It `burnt` this much of it on a beat, and `wanted` is what it needs to
+/// hold itself up. `None` while it has enough. A light star settles as a
+/// white dwarf. A massive one collapses, which [`remnant`] tells the end
+/// of.
 pub fn ending(mass: f64, wanted: f64, burnt: f64) -> Option<Kind> {
     if burnt >= wanted {
         None

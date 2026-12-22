@@ -28,7 +28,7 @@ pub struct Field {
 /// wind. A dial that is missing stays where it usually is.
 fn laws(dials: &[u32]) -> Laws {
     let dial = |index: usize, usual: u32| dials.get(index).copied().unwrap_or(usual);
-    Laws::from_dials(dial(0, 30), dial(1, 4000), dial(2, 3), dial(3, 4))
+    Laws::from_dials(dial(0, 30), dial(1, 4000), dial(2, 0), dial(3, 4))
 }
 
 #[wasm_bindgen]

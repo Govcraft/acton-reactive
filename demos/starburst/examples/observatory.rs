@@ -77,7 +77,12 @@ impl Chart {
             }
             Sighting::Burst { .. } => round.burst += 1,
             Sighting::Faded(star) => {
-                self.stars.remove(&star);
+                // It starts again in the same cluster, which says nothing.
+                let seen = self.stars.entry(star).or_default();
+                *seen = Seen {
+                    cluster: seen.cluster,
+                    ..Seen::default()
+                };
             }
             Sighting::Merged { star, .. } => {
                 round.merged += 1;
@@ -133,13 +138,13 @@ async fn main() -> Result<(), Trouble> {
         .filter_map(|word| word.parse().ok())
         .collect();
     let number = |index: usize, usual: u32| numbers.get(index).copied().unwrap_or(usual);
-    let (rounds, stars) = (number(0, 15), number(1, 2400));
+    let (rounds, stars) = (number(0, 15), number(1, 4800));
     let care = match number(2, 0) {
         0 => Care::OneForOne,
         1 => Care::OneForAll,
         _ => Care::RestForOne,
     };
-    let laws = Laws::from_dials(number(3, 30), number(4, 4000), number(5, 3), number(6, 4));
+    let laws = Laws::from_dials(number(3, 30), number(4, 4000), number(5, 0), number(6, 4));
     let dawn = Dawn {
         wide: WIDE,
         stars: scatter(stars, WIDE, &mut Dice::new(7)),
@@ -209,16 +214,20 @@ async fn main() -> Result<(), Trouble> {
             let home = seen.cluster.and_then(|home| chart.clusters.get(&home));
             let place = home.map_or_else(
                 || {
-                    let near = chart
-                        .stars
-                        .values()
-                        .filter(|other| span(other.at, seen.at) < huddle(seen.mass));
+                    let near = chart.stars.values().filter(|other| {
+                        other.mass > 0.0 && span(other.at, seen.at) < huddle(seen.mass)
+                    });
                     let free = near.clone().filter(|other| other.cluster.is_none());
-                    format!(
-                        "alone, with {} near and {} free",
-                        near.count(),
-                        free.count()
-                    )
+                    let around = chart
+                        .clusters
+                        .values()
+                        .map(|told| (span(told.at, seen.at) / told.radius.max(1e-9), told))
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map_or_else(String::new, |(far, told)| {
+                            format!("{far:.2} from {}, {:.3} wide", told.members, told.radius)
+                        });
+                    let (near, free) = (near.count(), free.count());
+                    format!("alone, with {near} near and {free} free, {around}")
                 },
                 |told| {
                     let far = span(told.at, seen.at) / told.radius.max(1e-9);

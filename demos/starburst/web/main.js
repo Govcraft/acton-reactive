@@ -12,15 +12,17 @@ const CARE = [
   { how: "one for all", says: "The whole cluster collapses, and every star in it forms again." },
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
-const MOST = 3000;
+const MOST = 6000;
 // How long the flash of a supernova takes, how long its gas glows, and
 // how long that keeps going the way its star went.
 const FLASH_MS = 2600;
 const GAS_MS = 30000;
 const COAST_MS = 3000;
 const FADE_MS = 260;
-// How long a singularity glows with what it has swallowed.
-const FEAST_MS = 2600;
+// How long until a third is left of the glow of what a singularity has
+// swallowed, and how many stars at a time make it half as bright as it gets.
+const FEAST_MS = 650;
+const FEAST = 7;
 // Supernovae that can be drawn at once, after the stars.
 const NOVAE = 320;
 const POINTS = MOST + NOVAE;
@@ -34,8 +36,8 @@ const notice = $("notice");
 const whole = new Intl.NumberFormat("en-US");
 
 // Every star is one point. The shader gives a star a core and a halo in
-// the colour of its temperature, a singularity that has just swallowed one
-// a tilted disc of gas around nothing, and a supernova its flash. The last
+// the colour of its temperature, a singularity a tilted disc of gas around
+// nothing, the brighter the more stars it is swallowing, and a supernova its flash. The last
 // number of its look is the age of a flash, or below zero -1 for a star,
 // -2 for a white dwarf, -3 for a neutron star and -4 for a singularity.
 const STAR_VERTEX = `
@@ -92,7 +94,8 @@ void main() {
     float disc = exp(-pow((r - 0.44) * 4.2, 2.0)) * (0.62 - 0.55 * q.x);
     float lens = exp(-pow((length(p) - 0.2) * 15.0, 2.0)) * 0.55;
     float core = smoothstep(0.17, 0.2, length(p));
-    vec3 gas = mix(vec3(1.0, 0.45, 0.16), vec3(1.0, 0.9, 0.72), clamp(disc, 0.0, 1.0));
+    // The more falls in at a time, the hotter it gets.
+    vec3 gas = mix(vec3(1.0, 0.36, 0.12), vec3(1.0, 0.94, 0.86), clamp(disc * seen.x * 1.1, 0.0, 1.0));
     colour = (gas * disc + vec3(1.0, 0.82, 0.6) * lens + vec3(0.5, 0.34, 0.8) * exp(-d * d * 4.0) * 0.12) * seen.x * core * edge;
     // Its middle is black and hides whatever is there.
     gl_FragColor = vec4(colour, max(1.0 - core, max(colour.r, max(colour.g, colour.b))));
@@ -287,8 +290,8 @@ function blank() {
     turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
     fadedAt: new Float64Array(MOST).fill(-1e9),
-    // When it last took in another star.
-    fedAt: new Float64Array(MOST).fill(-1e9),
+    // How many stars it has just taken in, less those long gone.
+    feast: floats(),
     // The star it has become part of.
     into: new Int32Array(MOST).fill(-1),
     told: { x: floats(), y: floats(), vx: floats(), vy: floats(), heat: floats(), warmth: floats(), mass: floats() },
@@ -415,7 +418,7 @@ async function open() {
     if (field) field.free();
     if (fresh || stars === 0) {
       seed = fresh ? crypto.getRandomValues(new Uint32Array(1))[0] : seed;
-      stars = Math.round(Math.min(MOST, Math.max(900, (canvas.clientWidth * canvas.clientHeight) / 380)));
+      stars = Math.round(Math.min(MOST, Math.max(900, (canvas.clientWidth * canvas.clientHeight) / 190)));
       wide = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
     }
     s = blank();
@@ -512,7 +515,7 @@ async function open() {
       } else if (kind === 14) {
         s.alive[who] = 0;
         s.into[who] = b;
-        s.fedAt[b] = now;
+        s.feast[b] += 1;
         s.fadedAt[who] = now;
         s.cluster[who] = -1;
         s.met += 1;
@@ -684,6 +687,7 @@ async function open() {
 
     const ease = 1 - Math.exp(-passed * 7);
     const glide = 1 - Math.exp(-passed * 8);
+    const drained = Math.exp((-passed * 1000) / FEAST_MS);
     const across = width / wide;
     for (let star = 0; star < MOST; star += 1) {
       const look = star * 4;
@@ -717,12 +721,12 @@ async function open() {
       for (const part of ["heat", "warmth", "mass"]) {
         s.drawn[part][star] += (s.told[part][star] - s.drawn[part][star]) * ease;
       }
+      s.feast[star] *= drained;
       const size = Math.sqrt(s.drawn.mass[star]);
       const kind = s.kind[star];
       if (kind === HOLE) {
         // It gives off no light. Only what falls into it does.
-        const glow = 1 - (now - s.fedAt[star]) / FEAST_MS;
-        looks[look] = glow > 0 ? fade * glow ** 1.5 * 1.3 : 0;
+        looks[look] = (fade * 1.8 * s.feast[star]) / (s.feast[star] + FEAST);
         // The dark core is drawn as far as nothing gets away from it.
         looks[look + 2] = (Field.horizon(s.drawn.mass[star]) / grain) * 11;
       } else if (kind === NEUTRON) {
@@ -822,7 +826,7 @@ async function open() {
   const spoken = {
     shock: (v) => `${v}% of the limit`,
     cooling: (v) => `${(v / 1000).toFixed(1)} s`,
-    giants: (v) => `${v}% of newborns`,
+    giants: (v) => (Number(v) === 0 ? "none" : `${v}% of newborns`),
     wind: (v) => `${(v / 10).toFixed(1)}% a beat`,
   };
   const show = () => {

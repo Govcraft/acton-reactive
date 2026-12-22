@@ -36,9 +36,9 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    captures, drift, force, gathered, huddle, shove, span, stride, swept, tears, Body, Bulk, Care,
-    Currents, Gathering, Point, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE, NEARBY,
-    QUORUM, SPIRAL, THICK, THIN, TOUCH,
+    captures, drift, force, gathered, huddle, shove, span, spirals, stride, swept, tears, Body,
+    Bulk, Care, Currents, Gathering, Point, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE,
+    NEARBY, QUORUM, THICK, THIN, TOUCH,
 };
 use crate::stellar::{
     ending, level, overgrown, overloaded, remnant, steps, sweep, temperature, thirst, Kind, Laws,
@@ -465,7 +465,7 @@ impl Star {
         self.matter.mass() + self.ghost
     }
 
-    fn bulk(&self) -> Bulk {
+    const fn bulk(&self) -> Bulk {
         Bulk {
             matter: self.matter,
             heat: self.heat,
@@ -1624,15 +1624,12 @@ impl Chart {
             let fatal = |kind: Kind, weight: f64, mass: f64| {
                 kind == Kind::Hole && far <= tears(weight, mass)
             };
-            // Two of them circle each other ever closer until they are one.
-            let reach = if here.kind == Kind::Hole && kind == Kind::Hole {
-                SPIRAL
-            } else {
-                TOUCH
-            };
             let meets = fatal(kind, body.mass, here.body.mass)
                 || fatal(here.kind, here.body.mass, body.mass)
-                || captures((here.body, here.speed), (*body, charted.speed), reach);
+                || captures((here.body, here.speed), (*body, charted.speed), TOUCH)
+                || here.kind == Kind::Hole
+                    && kind == Kind::Hole
+                    && spirals((here.body, here.speed), (*body, charted.speed));
             if !meets {
                 return None;
             }
@@ -1755,29 +1752,37 @@ impl Region {
     /// move to and fro and leaves how they go round.
     fn sweep(&self, here: &Where) -> Point {
         let (gas, carries) = if self.around.is_some() {
-            (self.hub.settles(here.body), THIN)
+            (self.hub.settles(here.body, here.speed), THIN)
         } else {
             (self.currents.at(here.body.at), THICK)
         };
         swept(here.speed, gas, here.seconds, carries)
     }
 
-    /// The cluster in it that holds this star: the one that pulls on it
-    /// the hardest, if that is within reach and the star too slow to get
-    /// away from it. The next best will not do, because it would lose
-    /// the star to the best at once.
+    /// The cluster in it that holds this star, if that is too slow to get
+    /// away from it.
+    ///
+    /// A star inside a cluster is one of its own. The pull there says
+    /// little, because in the very middle it is nothing at all. Outside
+    /// it counts which one pulls the hardest. The next best will not do,
+    /// because it would lose the star to the best at once.
     fn holder(&self, here: &Where) -> Option<u32> {
         let at = here.body.at;
-        let (cluster, inner) = self
-            .clusters
-            .iter()
-            .filter(|(_, inner)| !inner.closing)
-            .max_by(|(_, a), (_, b)| {
-                let pull = |inner: &Inner| strength(inner.hub.well().field(at));
-                pull(a).total_cmp(&pull(b))
-            })?;
-        let near = span(inner.hub.body.at, at) <= REACH * inner.hub.radius;
-        (near && inner.hub.well().holds(at, here.speed)).then_some(*cluster)
+        let open = || self.clusters.iter().filter(|(_, inner)| !inner.closing);
+        let within = |inner: &Inner, reach: f64| {
+            span(inner.hub.body.at, at) <= reach * inner.hub.radius
+                && inner.hub.captures(here.body, here.speed)
+        };
+        let inside = open()
+            .filter(|(_, inner)| within(inner, 1.0))
+            .max_by(|(_, a), (_, b)| a.hub.body.mass.total_cmp(&b.hub.body.mass));
+        let hardest = || {
+            let pull = |inner: &Inner| strength(inner.hub.well().field(at));
+            open()
+                .max_by(|(_, a), (_, b)| pull(a).total_cmp(&pull(b)))
+                .filter(|(_, inner)| within(inner, REACH))
+        };
+        inside.or_else(hardest).map(|(cluster, _)| *cluster)
     }
 
     /// Whether a cluster has no hold on a star of its own any more: it
@@ -1794,12 +1799,11 @@ impl Region {
         self.closing || far > FAR && !well.holds(at, here.speed) || far > 1.0 && torn()
     }
 
-    /// Whether the middle of a cluster is inside a heavier one.
+    /// Whether a heavier cluster takes this one in.
     fn swallowed(&self) -> bool {
-        self.outside.iter().any(|other| {
-            other.body.mass > self.hub.body.mass
-                && span(other.body.at, self.hub.body.at) < other.soft
-        })
+        self.outside
+            .iter()
+            .any(|other| other.body.mass > self.hub.body.mass && self.hub.joins(other))
     }
 
     /// The bodies this star is to pull on from now on.
@@ -1989,7 +1993,8 @@ impl Making {
                 let out = Move { to, cluster: None };
                 return Reply::pending(async move { tell(&handle, out).await });
             }
-            let radius = if model.around.is_some() {
+            // A singularity looks further, for others of its kind.
+            let radius = if model.around.is_some() && here.kind != Kind::Hole {
                 VICINITY
             } else {
                 NEARBY
@@ -2033,11 +2038,12 @@ impl Making {
     ) -> bool {
         let model = &actor.model;
         // A singularity gathers stars from further away the heavier it
-        // is, and right next to another cluster too.
-        let (within, room) = if here.kind == Kind::Hole {
-            (huddle(here.body.mass), 0.0)
+        // is, and next to another cluster too as long as that would not
+        // swallow the new one at once.
+        let (within, reach, room) = if here.kind == Kind::Hole {
+            (huddle(here.body.mass), 1.0, 0.0)
         } else {
-            (HUDDLE, CLEARANCE)
+            (HUDDLE, REACH, CLEARANCE)
         };
         let mut crowd: Vec<(u32, (Body, Point))> = near
             .iter()
@@ -2056,7 +2062,7 @@ impl Making {
         crowd.retain(|(_, (body, speed))| well.holds(body.at, *speed));
         let clear = model.clusters.values().all(|inner| {
             let far = span(inner.hub.body.at, well.body.at);
-            far > REACH.mul_add(inner.hub.radius, room)
+            far > inner.hub.radius.mul_add(reach, room)
         });
         if crowd.len() < QUORUM || !clear {
             return false;
@@ -2291,7 +2297,7 @@ impl Making {
             let member = model.stars.entry(star).or_default();
             member.handle = Some(handle.clone());
             let remains = member.remains.take();
-            let matter = remains.map(|left| left.matter).unwrap_or_default();
+            let matter = remains.map_or_else(Matter::default, |left| left.matter);
             member.mass += matter.mass();
             if model.around.is_none() && remains.is_none() {
                 // The gas between the stars gathers anywhere.
@@ -2523,7 +2529,7 @@ impl Making {
             } else {
                 making.condense(actor)
             };
-            Reply::pending(async move { work.await })
+            Reply::pending(work)
         });
     }
 

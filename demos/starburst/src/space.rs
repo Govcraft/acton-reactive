@@ -68,9 +68,10 @@ const SWIFTEST: f64 = 0.2;
 /// round a cluster of a few hundred in some ten seconds.
 pub const GRAVITY: f64 = 1.2e-6;
 
-/// How many seconds the gas around a star takes to carry it along: until
-/// about a third is left of the difference between its speed and that of
-/// the gas. Between the stars the gas flows in slow currents. In a
+/// How many seconds the gas around a star takes to carry it along.
+///
+/// After that about a third is left of the difference between its speed
+/// and that of the gas. Between the stars the gas flows in slow currents. In a
 /// cluster it goes round as the stars do.
 pub const THICK: f64 = 10.0;
 pub const THIN: f64 = 10.0;
@@ -85,6 +86,10 @@ pub const SPIRAL: f64 = 3.0 * GRAIN;
 
 /// The mass of a common star, in suns.
 pub const COMMON: f64 = 0.4;
+
+/// How much the gas makes the stars of a cluster go round alike, against
+/// leaving each to go round as it did.
+const ALIKE: f64 = 0.15;
 
 /// From this mass on a body sinks to the middle of its cluster.
 const HEFT: f64 = 2.0;
@@ -246,9 +251,10 @@ pub fn captures(one: (Body, Point), other: (Body, Point), reach: f64) -> bool {
     span(one.0.at, other.0.at) <= reach && both.holds(other.0.at, other.1)
 }
 
-/// How much of its way round a cluster a body of this mass gives up to
-/// the lighter ones it passes: nothing if it is as light as they are, and
-/// nearly all of it if it is far heavier. So it sinks to the middle.
+/// How much of its speed a body of this mass gives up to lighter ones.
+///
+/// Nothing if it is as light as the others in its cluster, and nearly all
+/// of it if it is far heavier. So a heavy one sinks to the middle.
 pub fn sinks(mass: f64) -> f64 {
     1.0 - HEFT / mass.max(HEFT)
 }
@@ -259,6 +265,39 @@ pub fn huddle(weight: f64) -> f64 {
     (HUDDLE * (weight.max(COMMON) / COMMON).cbrt()).min(NEARBY)
 }
 
+/// How close two singularities that weigh this much together come before
+/// they are one: as close as their pull still tells them apart.
+pub fn spiral(weight: f64) -> f64 {
+    let both = Body {
+        mass: weight,
+        ..Body::default()
+    };
+    Well::of(both, (0.0, 0.0)).soft.max(SPIRAL)
+}
+
+/// Whether two singularities end as one.
+///
+/// Two that fall towards each other are just fast enough to get away
+/// again. But they stir up space itself as they pass, and that takes the
+/// speed from them. What counts is how close they come in the shortest
+/// time between two reports, or one could slip past the other unseen.
+pub fn spirals(one: (Body, Point), other: (Body, Point)) -> bool {
+    let reach = spiral(one.0.mass + other.0.mass);
+    let way = (other.1 .0 - one.1 .0, other.1 .1 - one.1 .1);
+    let apart = (other.0.at.0 - one.0.at.0, other.0.at.1 - one.0.at.1);
+    let pace = way.0.mul_add(way.0, way.1 * way.1).max(1e-12);
+    let when = (-apart.0.mul_add(way.0, apart.1 * way.1) / pace).clamp(-SHORTEST, SHORTEST);
+    let closest = Body {
+        at: (
+            way.0.mul_add(when, other.0.at.0),
+            way.1.mul_add(when, other.0.at.1),
+        ),
+        ..other.0
+    };
+    let slowed = (way.0 / 2.0, way.1 / 2.0);
+    captures((one.0, (0.0, 0.0)), (closest, slowed), reach)
+}
+
 /// How much the gas around a star changes its velocity in `seconds`:
 /// towards that of the gas, most of the way in some multiples of
 /// `carries`.
@@ -267,10 +306,11 @@ pub fn swept(speed: Point, gas: Point, seconds: f64, carries: f64) -> Point {
     ((gas.0 - speed.0) * share, (gas.1 - speed.1) * share)
 }
 
-/// How long a star waits before it says again where it is: its usual
-/// beat, or less when it is fast enough to get far in that time or is
-/// pulled hard enough to change its course. `pull` is how much its speed
-/// changes in a second.
+/// How long a star waits before it says again where it is.
+///
+/// That is its usual beat, or less when it is fast enough to get far in
+/// that time or is pulled hard enough to change its course. `pull` is how
+/// much its speed changes in a second.
 pub fn stride(usual: Duration, speed: Point, pull: f64) -> Duration {
     let pace = speed.0.hypot(speed.1);
     let usual = usual.as_secs_f64();
@@ -305,9 +345,9 @@ impl Currents {
     pub fn at(&self, place: Point) -> Point {
         self.0.iter().fold((0.0, 0.0), |(x, y), (wave, phase)| {
             let height = wave.0.mul_add(place.0, wave.1.mul_add(place.1, *phase));
-            let pace = CURRENT * height.cos() / wave.0.hypot(wave.1).max(1e-9);
+            let flow = CURRENT * height.cos() / wave.0.hypot(wave.1).max(1e-9);
             // It flows along the crests, so it never piles up.
-            (wave.1.mul_add(pace, x), wave.0.mul_add(-pace, y))
+            (wave.1.mul_add(flow, x), wave.0.mul_add(-flow, y))
         })
     }
 }
@@ -344,6 +384,7 @@ pub struct Body {
 impl Body {
     /// What is left of some bodies taken together when one of them is
     /// left out: they weigh less, and their middle moves away from it.
+    #[must_use]
     pub fn without(self, other: Self) -> Self {
         let mass = self.mass - other.mass;
         if mass <= 1e-9 {
@@ -362,12 +403,15 @@ impl Body {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Swarm {
     bodies: BTreeMap<u32, Body>,
-    squares: BTreeMap<(u32, u32), Vec<u32>>,
+    squares: BTreeMap<(u32, u32), Vec<(u32, Body)>>,
 }
+
+/// How wide the squares are that the stars are sorted into.
+const SQUARE: f64 = 0.03;
 
 fn square(at: Point) -> (u32, u32) {
     // The largest whole number that is not above a positive float.
-    let whole = |length: f64| steps(length / NEARBY - 0.5, 16);
+    let whole = |length: f64| steps(length / SQUARE - 0.5, 16);
     (whole(at.0.max(0.0)), whole(at.1.max(0.0)))
 }
 
@@ -391,7 +435,10 @@ impl Swarm {
     pub fn place(&mut self, star: u32, body: Body) {
         self.remove(star);
         self.bodies.insert(star, body);
-        self.squares.entry(square(body.at)).or_default().push(star);
+        self.squares
+            .entry(square(body.at))
+            .or_default()
+            .push((star, body));
     }
 
     /// Forgets a star.
@@ -401,29 +448,23 @@ impl Swarm {
         };
         let key = square(body.at);
         if let Some(inside) = self.squares.get_mut(&key) {
-            inside.retain(|other| *other != star);
+            inside.retain(|(other, _)| *other != star);
             if inside.is_empty() {
                 self.squares.remove(&key);
             }
         }
     }
 
-    /// The stars within `radius` of a place, nearest first. `radius` is
-    /// at most [`NEARBY`].
+    /// The stars within `radius` of a place, nearest first.
     pub fn near(&self, at: Point, radius: f64) -> Vec<(u32, Body)> {
-        let (col, row) = square(at);
-        let mut found: Vec<(f64, u32, Body)> = Vec::new();
-        for col in col.saturating_sub(1)..=col.saturating_add(1) {
-            for row in row.saturating_sub(1)..=row.saturating_add(1) {
-                for star in self.squares.get(&(col, row)).into_iter().flatten() {
-                    let body = self.bodies.get(star).copied().unwrap_or_default();
-                    let far = span(at, body.at);
-                    if far <= radius {
-                        found.push((far, *star, body));
-                    }
-                }
-            }
-        }
+        let (left, top) = square((at.0 - radius, at.1 - radius));
+        let (right, bottom) = square((at.0 + radius, at.1 + radius));
+        let mut found: Vec<(f64, u32, Body)> = (left..=right)
+            .flat_map(|col| self.squares.range((col, top)..=(col, bottom)))
+            .flat_map(|(_, inside)| inside)
+            .map(|(star, body)| (span(at, body.at), *star, *body))
+            .filter(|(far, ..)| *far <= radius)
+            .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         found
             .into_iter()
@@ -459,7 +500,8 @@ pub struct Gathering {
     pub body: Body,
     /// How fast that middle moves.
     pub speed: Point,
-    /// How far from the middle its stars are, taken together.
+    /// How far from the middle its stars are, taken together. Each counts
+    /// once, or a cluster with a singularity would seem to be tiny.
     pub radius: f64,
     /// How much its stars go round the middle: 1 if all of them go in
     /// circles anticlockwise, -1 if all go clockwise, 0 if it is as many
@@ -485,10 +527,38 @@ impl Gathering {
         between(self.speed, round, self.turning.clamp(-1.0, 1.0))
     }
 
-    /// The speed a body among its stars is slowly brought to: that of the
-    /// gas there, or the heavier it is, that of the cluster as a whole.
-    pub fn settles(&self, body: Body) -> Point {
-        between(self.swirl(body.at), self.speed, sinks(body.mass))
+    /// Whether this cluster and one that pulls on it are to be one: they
+    /// overlap and cannot get away from each other, or the middle of this
+    /// one is inside the other.
+    pub fn joins(&self, other: &Well) -> bool {
+        let far = span(self.body.at, other.body.at);
+        far < other.soft || far < other.soft + self.radius && other.holds(self.body.at, self.speed)
+    }
+
+    /// Whether a body that comes by stays. A heavy one gives up its speed
+    /// to the lighter ones it passes, so it stays where a common star as
+    /// fast would get away.
+    pub fn captures(&self, body: Body, speed: Point) -> bool {
+        let slowed = between(speed, self.speed, sinks(body.mass));
+        self.well().holds(body.at, slowed)
+    }
+
+    /// The speed a body among its stars is slowly brought to.
+    ///
+    /// Running into gas takes away how it moves in and out, but not how it
+    /// goes round: that keeps it in orbit. Only bit by bit does it go
+    /// round as the others do. The heavier it is, the more of its speed it
+    /// loses to them, until it moves as the cluster as a whole.
+    pub fn settles(&self, body: Body, speed: Point) -> Point {
+        let (x, y) = (body.at.0 - self.body.at.0, body.at.1 - self.body.at.1);
+        let far = x.hypot(y).max(1e-9);
+        let round = x.mul_add(speed.1 - self.speed.1, -y * (speed.0 - self.speed.0)) / far;
+        let own = (
+            (-y / far).mul_add(round, self.speed.0),
+            (x / far).mul_add(round, self.speed.1),
+        );
+        let gas = between(own, self.swirl(body.at), ALIKE);
+        between(gas, self.speed, sinks(body.mass))
     }
 }
 
@@ -517,13 +587,14 @@ pub fn gathered(stars: &[(Body, Point)]) -> Gathering {
         .iter()
         .map(|(part, _)| {
             let (x, y) = from(part.at);
-            share(part) * x.mul_add(x, y * y)
+            x.mul_add(x, y * y)
         })
         .sum();
+    let count = f64::from(u32::try_from(stars.len()).unwrap_or(u32::MAX));
     let still = Gathering {
         body,
         speed,
-        radius: spread.sqrt().max(TIGHT),
+        radius: (spread / count).sqrt().max(TIGHT),
         turning: 0.0,
     };
     // How much a body here goes round the middle at a speed.
@@ -609,9 +680,9 @@ impl Add for Bulk {
 mod tests {
     use super::{
         captures, drift, force, gathered, horizon, huddle, middle, pull, scatter, shove, sinks,
-        span, stride, swept, tears, Body, Bulk, Currents, Dice, Duration, Gathering, Matter, Point,
-        Swarm, Well, BLAST, COMMON, GRAVITY, HEFT, HUDDLE, KICK, NEARBY, SHORTEST, SOFT, THIN,
-        TIGHT, TOUCH,
+        span, spiral, spirals, stride, swept, tears, Body, Bulk, Currents, Dice, Duration,
+        Gathering, Matter, Point, Swarm, Well, ALIKE, BLAST, COMMON, GRAVITY, HEFT, HUDDLE, KICK,
+        NEARBY, SHORTEST, SOFT, SPIRAL, THIN, TIGHT, TOUCH,
     };
     use crate::stellar::steps;
 
@@ -862,7 +933,9 @@ mod tests {
         };
         let at = (0.55, 0.5);
         let light = Body { at, mass: COMMON };
-        assert_eq!(turning.settles(light), turning.swirl(at));
+        let circling = turning.swirl(at);
+        let settled = turning.settles(light, circling);
+        assert!(close(settled.0, circling.0) && close(settled.1, circling.1));
         // One that gives up its way round falls in, and stays with the
         // cluster wherever that goes.
         let mut body = Body { at, mass: 50.0 };
@@ -870,13 +943,126 @@ mod tests {
         let mut hub = turning;
         for _ in 0..200 {
             let tug = hub.well().tug(body.at, SHORTEST);
-            let gas = swept(speed, hub.settles(body), SHORTEST, THIN);
+            let gas = swept(speed, hub.settles(body, speed), SHORTEST, THIN);
             speed = (speed.0 + tug.0 + gas.0, speed.1 + tug.1 + gas.1);
             (body.at, speed) = drift(body.at, speed, SHORTEST, 1.6);
             (hub.body.at, hub.speed) = drift(hub.body.at, hub.speed, SHORTEST, 1.6);
         }
         let far = span(body.at, hub.body.at);
         assert!(far < 0.2 * hub.radius, "it is still {far} away");
+    }
+
+    #[test]
+    fn two_singularities_that_fall_towards_each_other_end_as_one() {
+        for (mass, start) in [(3.0, 0.06), (10.0, 0.08), (60.0, 0.12)] {
+            let body = |x: f64| Body { at: (x, 0.5), mass };
+            let (mut one, mut other) = (body(0.8 - start), body(0.8 + start));
+            // They do not head straight for each other.
+            let aside = Well::of(other, (0.0, 0.0)).orbit(one.at).1.abs() * 0.15;
+            let (mut fast, mut slow) = ((0.0, aside), (0.0, -aside));
+            let mut met = None;
+            for beat in 0..2000 {
+                if spirals((one, fast), (other, slow)) {
+                    met = Some(beat);
+                    break;
+                }
+                let tug = Well::of(other, slow).tug(one.at, SHORTEST);
+                let back = Well::of(one, fast).tug(other.at, SHORTEST);
+                (one.at, fast) = drift(one.at, (fast.0 + tug.0, fast.1 + tug.1), SHORTEST, 1.6);
+                (other.at, slow) =
+                    drift(other.at, (slow.0 + back.0, slow.1 + back.1), SHORTEST, 1.6);
+            }
+            assert!(met.is_some_and(|beat| beat > 0), "{mass} suns: {met:?}");
+        }
+        // Two that only pass each other by at high speed do not.
+        let light = |x: f64| Body {
+            at: (x, 0.5),
+            mass: 3.0,
+        };
+        assert!(!spirals(
+            (light(0.8), (0.0, 0.0)),
+            (light(0.81), (0.0, 0.2))
+        ));
+        assert!(close(spiral(0.0), SPIRAL) && spiral(500.0) > 1.5 * SPIRAL);
+    }
+
+    #[test]
+    fn overlapping_clusters_that_hold_each_other_join() {
+        let small = Gathering {
+            body: Body {
+                at: (0.5, 0.5),
+                mass: 20.0,
+            },
+            speed: (0.0, 0.0),
+            radius: 0.04,
+            turning: 0.0,
+        };
+        let large = |far: f64, pace: f64| Well {
+            body: Body {
+                at: (0.5 + far, 0.5),
+                mass: 200.0,
+            },
+            soft: 0.05,
+            speed: (0.0, pace),
+        };
+        assert!(small.joins(&large(0.08, 0.0)) && !small.joins(&large(0.10, 0.0)));
+        // One that is too fast goes on, unless it is right inside.
+        assert!(!small.joins(&large(0.08, 0.2)) && small.joins(&large(0.04, 0.2)));
+    }
+
+    #[test]
+    fn gas_takes_the_way_in_and_out_and_leaves_the_way_round() {
+        // Half the stars go round one way and half the other.
+        let cluster = Gathering {
+            body: Body {
+                at: (0.8, 0.5),
+                mass: 200.0,
+            },
+            speed: (0.0, 0.0),
+            radius: 0.03,
+            turning: 0.0,
+        };
+        let at = (0.86, 0.5);
+        let gas = cluster.settles(Body { at, mass: COMMON }, (0.03, 0.02));
+        assert!(close(gas.0, 0.0) && close(gas.1, 0.02 * (1.0 - ALIKE)));
+        // Friction makes its way rounder. It does not send it to the middle.
+        let mut body = Body { at, mass: COMMON };
+        let circling = cluster.well().orbit(at);
+        let mut speed = (0.6 * circling.1, 0.9 * circling.1);
+        let (mut least, mut most) = (f64::MAX, 0.0f64);
+        for beat in 0..160 {
+            let tug = cluster.well().tug(body.at, SHORTEST);
+            let gas = swept(speed, cluster.settles(body, speed), SHORTEST, THIN);
+            speed = (speed.0 + tug.0 + gas.0, speed.1 + tug.1 + gas.1);
+            (body.at, speed) = drift(body.at, speed, SHORTEST, 1.6);
+            if beat > 100 {
+                let far = span(body.at, cluster.body.at);
+                (least, most) = (least.min(far), most.max(far));
+            }
+        }
+        assert!(least > 0.025, "it fell in to {least}");
+        assert!(most / least < 1.5, "it still goes from {least} to {most}");
+    }
+
+    #[test]
+    fn a_cluster_keeps_a_heavy_body_that_a_light_one_would_outrun() {
+        let cluster = Gathering {
+            body: Body {
+                at: (0.5, 0.5),
+                mass: 100.0,
+            },
+            speed: (0.0, 0.01),
+            radius: 0.05,
+            turning: 0.0,
+        };
+        let at = (0.55, 0.5);
+        let (light, heavy) = (Body { at, mass: COMMON }, Body { at, mass: 20.0 });
+        // The speed it takes to get away from there.
+        let away = (2.0 * GRAVITY * 100.0 / 0.05f64.hypot(0.05)).sqrt();
+        let past = |times: f64| (0.0, away.mul_add(times, 0.01));
+        assert!(cluster.captures(light, past(0.9)) && !cluster.captures(light, past(1.1)));
+        assert!(cluster.captures(heavy, past(1.1)) && cluster.captures(heavy, past(5.0)));
+        assert!(!cluster.captures(heavy, past(20.0)));
     }
 
     #[test]
@@ -1035,7 +1221,11 @@ mod tests {
         ));
         // Two that drift along together are slow for each other.
         assert!(captures(one(0.5, 0.1), one(0.5 + near, 0.1), TOUCH));
-        assert!(!captures(one(0.5, 0.0), one(0.5 + TOUCH * 1.1, 0.0), TOUCH));
+        assert!(!captures(
+            one(0.5, 0.0),
+            one(TOUCH.mul_add(1.1, 0.5), 0.0),
+            TOUCH
+        ));
     }
 
     #[test]
