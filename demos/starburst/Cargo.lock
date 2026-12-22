@@ -218,16 +218,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fireflies"
-version = "0.0.0"
-dependencies = [
- "acton-reactive",
- "acton-web",
- "acton_test",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -534,6 +524,16 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+
+[[package]]
+name = "starburst"
+version = "0.0.0"
+dependencies = [
+ "acton-reactive",
+ "acton-web",
+ "acton_test",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "static_assertions"

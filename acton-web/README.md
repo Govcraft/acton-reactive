@@ -87,7 +87,7 @@ application never calls `acton_web::spawn`.
 | Event | What the adapter does |
 | --- | --- |
 | A message, spawn or wake arrives between turns | Queues one turn with `queueMicrotask`. |
-| Tasks are still ready after 8 ms of turns | Yields with `setTimeout(0)`, then continues. |
+| Tasks are still ready after 8 ms of turns | Yields with a `MessageChannel`, or with `setImmediate` in Node, then continues. |
 | Nothing is ready and a timer is armed | Sets one `setTimeout` for the earliest deadline. |
 | A callback arms an earlier timer | Queues a turn, which moves the timeout forward. |
 | Nothing is ready and no timer is armed | Schedules nothing until the next wake. |
@@ -107,17 +107,20 @@ yourself to host one.
   standard `Instant::now()` panics on this target.
 - The `ipc`, `distributed`, `ordered`, `crdt`, `fleet` and `wasm`
   features need sockets and do not build for this target.
-- Browsers clamp nested `setTimeout` calls to about 4 ms. A workload
-  that never goes idle therefore runs in 8 ms slices with short gaps.
+- A workload that never goes idle runs in 8 ms slices, and rendering and
+  input run between them. It leaves little room for heavy drawing on the
+  same thread. Start the actors in a Web Worker then: the adapter works
+  the same there.
 
 ## See it in a browser
 
-The [firefly meadow](../demos/fireflies/README.md) is a page in which
-every light is a supervised actor. Clicking a firefly stops its actor and
-its supervisor starts a new one.
+[Starburst](../demos/starburst/README.md) is a night sky in which every
+star is a supervised actor. The stars pull on each other with messages,
+gather into clusters that supervise them, and start again after a
+supernova.
 
 ```shell
-make fireflies
+make starburst
 ```
 
 ## Test in Node

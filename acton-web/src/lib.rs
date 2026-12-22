@@ -4,8 +4,9 @@
 //!
 //! A browser page has one thread, and that thread must never wait. This
 //! crate lets the page drive Acton's process-wide runtime in short turns
-//! scheduled with `queueMicrotask` and `setTimeout`. Tasks, actors and
-//! timers then make progress between the page's own callbacks.
+//! scheduled with `queueMicrotask`, `setTimeout` and, while there is more
+//! to do, a `MessageChannel`. Tasks, actors and timers then make progress
+//! between the page's own callbacks. It works the same in a Web Worker.
 //!
 //! Build for `wasm32-unknown-unknown` and call `acton_web::spawn` with the
 //! application's async entry point. Call `acton_web::start` instead when
