@@ -21,6 +21,7 @@
 //! region as gas.
 
 mod abroad;
+mod agenda;
 mod fabric;
 mod messages;
 mod region;

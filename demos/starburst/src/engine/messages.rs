@@ -12,12 +12,18 @@ use acton_reactive::prelude::*;
 use acton_reactive::runtime::time::Instant;
 use std::sync::Arc;
 
-/// A star's own timer: it is at the end of its feeler. Says how often it
-/// had laid one out by then, because one that has turned off its way since
-/// is not there.
+/// A star is at the end of its feeler. Its region rings for it then. Says
+/// how often the star had laid one out by then, because one that has turned
+/// off its way since is not there.
 #[acton_message]
 #[derive(Copy)]
 pub struct Beat(pub u32);
+
+/// A region's timer: by now the feelers of some of its stars have ended.
+/// Says which moment it was set for.
+#[acton_message]
+#[derive(Copy)]
+pub struct Chime(pub u32);
 
 /// The mark a star leaves with its region: what it is, how heavy, and the
 /// way it takes until it says so again.
@@ -33,6 +39,8 @@ pub struct Where {
     pub glow: f64,
     pub path: Feeler,
     pub laid_at: Instant,
+    // How often it has laid one out.
+    pub laid: u32,
     // What it gave off on its way here: its wind, or the layers it shed.
     pub gas: Matter,
 }

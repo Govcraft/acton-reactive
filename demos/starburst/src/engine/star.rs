@@ -248,6 +248,7 @@ impl Star {
             },
             path: self.path,
             laid_at: self.laid_at.unwrap_or_else(Instant::now),
+            laid: self.laid,
             gas,
         }
     }
@@ -415,9 +416,8 @@ fn turn(actor: &mut ManagedActor<Started, Star>, watch: &Watch, now: Instant, mo
     let mark = model.mark(gas);
     let next = seconds(model.path.lasts);
     model.due = Some(now + next);
-    let laid = model.laid;
+    // Its region rings when it is at the end of that.
     let (region, sky) = (model.region.clone(), model.sky.clone());
-    drop(actor.handle().send_after(Beat(laid), next));
     if collapses {
         ignite(actor);
     }

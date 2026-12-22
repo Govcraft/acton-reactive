@@ -6,12 +6,13 @@
 //! and adds all of them up to the field that every star feels.
 
 use super::abroad::{crowd, News, CROWD};
+use super::agenda::Agenda;
 use super::fabric::{between, seconds, Fabric, Site, View};
 use super::messages::{
-    Absorb, Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Divide, Enrol,
-    Fallback, Find, FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger,
-    Left, Lights, Looms, Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want,
-    Welcome, Where, Wind,
+    Absorb, Aftershock, Arrived, Audit, Beat, Blast, Burst, Chime, Decree, Decreed, Dissolved,
+    Divide, Enrol, Fallback, Find, FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat,
+    Heed, Ledger, Left, Lights, Looms, Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped,
+    Survey, Want, Welcome, Where, Wind,
 };
 use super::star::{newborn, Place};
 use super::watch::{Sighting, Watch};
@@ -72,6 +73,9 @@ pub const TICK: Duration = Duration::from_millis(400);
 /// How long a region waits for a star it told to move before it listens
 /// to it again.
 const PATIENT: Duration = Duration::from_secs(3);
+
+/// When to ring again for a star that has not arrived yet.
+const SOONEST: Duration = Duration::from_millis(30);
 
 /// Two stars that meet within this many seconds are together already.
 const SOON: f64 = 0.03;
@@ -138,6 +142,8 @@ struct Trail {
     glow: f64,
     path: Feeler,
     laid_at: Instant,
+    // How often the star had laid out a feeler by then.
+    laid: u32,
 }
 
 impl Trail {
@@ -150,6 +156,7 @@ impl Trail {
             glow: 0.0,
             path: Feeler::straight(bulk.at, bulk.speed, TICK.as_secs_f64()),
             laid_at: now,
+            laid: 0,
         }
     }
 
@@ -303,6 +310,8 @@ pub struct Region {
     abroad: BTreeMap<u32, (Instant, News)>,
     gas: Matter,
     stars: Numbered<Member>,
+    // When their feelers end.
+    agenda: Agenda,
     // Which of them are singularities.
     holes: BTreeSet<u32>,
     // The marks of its stars, added up. The stars feel this, and nobody but
@@ -850,6 +859,7 @@ impl Making {
     /// Everything a region can do.
     pub fn equip(&self, region: &mut ManagedActor<Idle, Region>) {
         self.track(region);
+        self.chime(region);
         self.part(region);
         self.scatter(region);
         self.keep(region);
@@ -860,12 +870,46 @@ impl Making {
         self.serve(region);
     }
 
+    /// Rings for the stars whose feelers have ended.
+    fn chime(&self, region: &mut ManagedActor<Idle, Region>) {
+        let count = self.watch.clone();
+        region.mutate_on::<Chime>(move |actor, ctx| {
+            count.count();
+            let now = Instant::now();
+            let model = &mut actor.model;
+            let due = model.agenda.ring(ctx.message().0, now);
+            let mut ends = Vec::with_capacity(due.len());
+            for (star, laid) in due {
+                let member = model.stars.get(&star);
+                // One that has turned off its way since has said so.
+                let on_its_way = |member: &&Member| member.trail.is_some_and(|it| it.laid == laid);
+                let Some(member) = member.filter(on_its_way) else {
+                    continue;
+                };
+                match &member.handle {
+                    Some(handle) => ends.push((Arc::clone(handle), Beat(laid))),
+                    // It has begun to move before it has arrived.
+                    None => model.agenda.enter(now, now + SOONEST, (star, laid)),
+                }
+            }
+            if let Some((moment, wait)) = model.agenda.wind(now) {
+                drop(actor.handle().send_after(Chime(moment), wait));
+            }
+            Reply::pending(async move {
+                for (star, beat) in ends {
+                    tell(&star, beat).await;
+                }
+            })
+        });
+    }
+
     /// Takes the mark a star leaves, and the gas it gave off on its way.
     fn track(&self, region: &mut ManagedActor<Idle, Region>) {
         let count = self.watch.clone();
         region.mutate_on::<Where>(move |actor, ctx| {
             count.count();
             let here = ctx.message();
+            let now = Instant::now();
             let model = &mut actor.model;
             model.gas += here.gas;
             if let Some(member) = model.stars.get_mut(&here.star) {
@@ -876,12 +920,18 @@ impl Making {
                     glow: here.glow,
                     path: here.path,
                     laid_at: here.laid_at,
+                    laid: here.laid,
                 });
+                let ends = here.laid_at + seconds(here.path.lasts);
+                model.agenda.enter(now, ends, (here.star, here.laid));
+            }
+            if let Some((moment, wait)) = model.agenda.wind(now) {
+                drop(actor.handle().send_after(Chime(moment), wait));
             }
             if here.kind != Kind::Hole {
                 return Reply::ready();
             }
-            let now = Instant::now();
+            let model = &mut actor.model;
             let met = model.dive(here.star, here.path.lasts, now);
             let member = model.stars.get(&here.star);
             let looms = member.and_then(|member| {
@@ -1897,6 +1947,7 @@ mod tests {
             glow: 0.0,
             path: Feeler::straight(at, speed, 2.0),
             laid_at: Instant::now(),
+            laid: 1,
         };
         Member {
             handle: Some(Arc::clone(handle)),
@@ -2035,6 +2086,7 @@ mod tests {
             glow: 0.0,
             path: Feeler::straight((0.2, 0.3), (0.0, 0.0), 1.0),
             laid_at: Instant::now(),
+            laid: 1,
         };
         let (body, _) = trail.body(Instant::now());
         assert_eq!(
