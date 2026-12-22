@@ -221,6 +221,20 @@ async fn two_stars_near_each_other_pull_each_other_closer() {
 }
 
 #[acton_test]
+async fn no_star_shines_before_every_star_has_started() {
+    let places = scatter(600, Extent::default(), &mut Dice::new(5));
+    let mut night = Night::begin(places, Care::OneForOne, quiet());
+    let shining = |it: &Sighting| matches!(it, Sighting::Formed { .. });
+    let seen = night.until(|seen| count(seen, shining) == 600).await;
+    let started = seen
+        .iter()
+        .position(|it| *it == Sighting::Waiting(500))
+        .expect("the onlooker hears of them");
+    assert_eq!(count(&seen[..started], shining), 0);
+    night.end().await;
+}
+
+#[acton_test]
 async fn stars_that_meet_become_one_with_the_matter_of_both() {
     let places = vec![(0.5, 0.5), (0.5005, 0.5), (0.1, 0.1)];
     let mut night = Night::begin(places, Care::OneForOne, quiet());

@@ -68,6 +68,8 @@ type Work = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// Something that happened in the sky, for whoever is looking.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sighting {
+    /// So many stars have started. None of them shines before all have.
+    Waiting(u32),
     /// A star says where it is, how it moves and how it looks.
     Seen {
         /// The star.
@@ -254,6 +256,7 @@ impl Sighting {
             ],
             Self::Medium(mass) => [9 << 28, steps(mass * 256.0, 32), 0, 0],
             Self::Ready(count) => [10 << 28 | count & WHO, 0, 0, 0],
+            Self::Waiting(count) => [2 << 28 | count & WHO, 0, 0, 0],
             Self::Thrown { star, cluster } => [11 << 28 | star & WHO, cluster, 0, 0],
             Self::Moved {
                 cluster,
@@ -281,21 +284,57 @@ impl Sighting {
 #[derive(Clone, Debug)]
 pub struct Watch {
     sightings: UnboundedSender<Sighting>,
-    handled: Arc<AtomicU32>,
+    counts: Arc<Counts>,
 }
+
+/// How much the actors do, and whether they keep up.
+#[derive(Debug, Default)]
+struct Counts {
+    // The messages they handled.
+    handled: AtomicU32,
+    // How often a star has beaten, how often of that it was late, and the
+    // most milliseconds one was late since someone last asked.
+    beats: AtomicU32,
+    late: AtomicU32,
+    latest: AtomicU32,
+}
+
+/// Whether the stars beat when they said they would.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Punctuality {
+    /// How often a star has beaten, wrapping at `u32::MAX`.
+    pub beats: u32,
+    /// How many of those beats came later than [`LATE`].
+    pub late: u32,
+    /// The most milliseconds a beat was late since the last call.
+    pub latest: u32,
+}
+
+/// A beat that comes this much later than it was due is late. Nobody sees
+/// less than that, because a star moves on by itself until it beats.
+pub const LATE: Duration = Duration::from_millis(100);
 
 impl Watch {
     /// A watch and the stream of sightings it feeds.
     pub fn new() -> (Self, UnboundedReceiver<Sighting>) {
         let (sightings, seen) = unbounded_channel();
-        let handled = Arc::new(AtomicU32::new(0));
-        (Self { sightings, handled }, seen)
+        let counts = Arc::default();
+        (Self { sightings, counts }, seen)
     }
 
     /// The number of messages the actors have handled, wrapping at
     /// `u32::MAX`.
     pub fn handled(&self) -> u32 {
-        self.handled.load(Ordering::Relaxed)
+        self.counts.handled.load(Ordering::Relaxed)
+    }
+
+    /// Whether the actors keep up with the sky.
+    pub fn punctuality(&self) -> Punctuality {
+        Punctuality {
+            beats: self.counts.beats.load(Ordering::Relaxed),
+            late: self.counts.late.load(Ordering::Relaxed),
+            latest: self.counts.latest.swap(0, Ordering::Relaxed),
+        }
     }
 
     fn report(&self, sighting: Sighting) {
@@ -304,7 +343,17 @@ impl Watch {
     }
 
     fn count(&self) {
-        self.handled.fetch_add(1, Ordering::Relaxed);
+        self.counts.handled.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts a beat that came so long after it was due.
+    fn beaten(&self, behind: Duration) {
+        self.counts.beats.fetch_add(1, Ordering::Relaxed);
+        if behind > LATE {
+            self.counts.late.fetch_add(1, Ordering::Relaxed);
+            let behind = u32::try_from(behind.as_millis()).unwrap_or(u32::MAX);
+            self.counts.latest.fetch_max(behind, Ordering::Relaxed);
+        }
     }
 }
 
@@ -442,9 +491,6 @@ struct Star {
     id: u32,
     life: u32,
     laws: Laws,
-    // It has heard new laws from the broker, which are newer than any a
-    // welcome can bring.
-    decreed: bool,
     dice: Dice,
     // Its lifelong pace, from -1 for the quickest to 1 for the slowest.
     pace: f64,
@@ -466,8 +512,9 @@ struct Star {
     at: Point,
     speed: Point,
     moved_at: Option<Instant>,
-    // When it last beat.
+    // When it last beat, and when it said it would beat next.
     beat_at: Option<Instant>,
+    due: Option<Instant>,
     // Everything that pulls on it, as messages last said, and how much
     // that changes its speed in a second.
     pulls: Pulls,
@@ -1007,6 +1054,19 @@ struct Rain;
 #[acton_message]
 struct Survey;
 
+/// Asks the sky to let its first stars shine as soon as so many of them
+/// have started.
+#[acton_message]
+struct FirstLight(u32);
+
+/// They shine.
+#[acton_message]
+struct Lights;
+
+impl Request for FirstLight {
+    type Response = Lights;
+}
+
 #[acton_message]
 struct Audit;
 
@@ -1035,6 +1095,26 @@ const PATIENCE: RestartLimiterConfig = RestartLimiterConfig {
     max_backoff_ms: 700,
     backoff_multiplier: 1.0,
 };
+
+/// How many messages can wait for a region: as many as there are.
+///
+/// A region waits for others to take what it sends them. Were they to wait
+/// for it as well, because it has no room, both would wait forever.
+const ROOM: usize = usize::MAX;
+
+/// How many messages a region handles before it lets others go on. Its
+/// stars each have one to handle at a time, and every one of them sends the
+/// region another.
+const SITTING: usize = 1024;
+
+/// How a region is set up, whether it is the sky or a cluster.
+const fn regional(config: ActorConfig) -> ActorConfig {
+    let config = config.with_inbox_capacity(ROOM);
+    match TurnBudget::new(SITTING) {
+        Some(sitting) => config.with_turn_budget(sitting),
+        None => config,
+    }
+}
 
 /// How often a region looks at what its stars add up to.
 const TICK: Duration = Duration::from_millis(400);
@@ -1163,6 +1243,11 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             .beat_at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         model.beat_at = Some(now);
+        watch.beaten(
+            model
+                .due
+                .map_or(Duration::ZERO, |due| now.saturating_duration_since(due)),
+        );
         let seconds = since.as_secs_f64().min(2.0);
         model.coast(now);
         let share = (seconds / usual.as_secs_f64().max(1e-6)).min(1.5);
@@ -1179,6 +1264,7 @@ fn beat(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         // A fast star says where it is more often,
         // and so does one that something heavy pulls round.
         let next = stride(usual, model.speed, length(model.bend));
+        model.due = Some(now + next);
         let here = Where {
             star: model.id,
             body: Body {
@@ -1367,7 +1453,6 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     star.mutate_on::<Decree>(move |actor, ctx| {
         count.count();
         actor.model.laws = ctx.message().0;
-        actor.model.decreed = true;
         Reply::ready()
     });
     let count = watch.clone();
@@ -1607,9 +1692,6 @@ impl Place {
         star.after_start(move |actor| {
             let (me, region) = (actor.handle().clone(), region.clone());
             async move {
-                // Subscribing before announcing means the broker knows of
-                // this star before its region welcomes it with the laws.
-                me.subscribe::<Decree>().await;
                 let arrived = Arrived {
                     star: place,
                     handle: Arc::new(me.clone()),
@@ -1635,9 +1717,7 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         } = *ctx.message();
         let me = actor.handle().clone();
         let model = &mut actor.model;
-        if !model.decreed {
-            model.laws = laws;
-        }
+        model.laws = laws;
         if !model.joined {
             (model.at, model.speed) = (at, speed);
             if let Some(remains) = remains {
@@ -1682,6 +1762,7 @@ fn awake(actor: &mut ManagedActor<Started, Star>, watch: &Watch) {
     let model = &mut actor.model;
     model.appear(watch);
     let first = model.laws.beat_of(model.pace).mul_f64(model.dice.roll());
+    model.due = Some(Instant::now() + first);
     drop(actor.handle().send_after(Beat, first));
     kindle(actor);
 }
@@ -2034,6 +2115,21 @@ struct Inner {
     closing: bool,
 }
 
+/// The first stars of a sky, which begin to shine together.
+///
+/// Did each begin as it starts, the first would meet and burn while the
+/// last still wait for their turn, and so many burning stars would leave
+/// little time to start the others.
+#[derive(Clone, Debug, Default)]
+struct First {
+    arrived: u32,
+    // How many there will be, and who wants to know when they shine.
+    awaited: Option<(u32, OutboundEnvelope)>,
+}
+
+/// How many first stars start before the onlooker hears of it again.
+const HERALD: u32 = 250;
+
 /// A part of space with stars in it: the whole sky, or a cluster.
 #[acton_actor]
 struct Region {
@@ -2064,6 +2160,8 @@ struct Region {
     // All the clusters, and where on that map this one is, if it is one.
     atlas: Arc<Atlas>,
     site: Option<Body>,
+    // Its first stars, for as long as they wait for each other.
+    first: Option<First>,
     // Stars that wait for gas to form of.
     hopeful: Vec<Gather>,
     // How many stars it has taken in, and how often it has looked.
@@ -2392,7 +2490,6 @@ impl Making {
                 drop(me.send_after(Rain, first));
                 drop(me.send_after(Survey, TICK));
                 async move {
-                    me.subscribe::<Decree>().await;
                     let handle = Arc::new(me);
                     tell(&around, Opened { cluster, handle }).await;
                 }
@@ -2546,7 +2643,7 @@ impl Making {
             .map(|config| {
                 // The cluster restarts its stars the way the sky was told.
                 // It is not started again itself once it has dissolved.
-                config
+                regional(config)
                     .with_supervision_strategy(strategy(self.care))
                     .with_restart_policy(RestartPolicy::Transient)
                     .with_restart_limiter(PATIENCE)
@@ -2767,15 +2864,32 @@ impl Making {
             let outwards = making.form(actor, *ctx.message());
             Reply::pending(async move { outward(outwards).await })
         });
-        let count = self.watch.clone();
+        let making = self.clone();
+        region.mutate_on::<FirstLight>(move |actor, ctx| {
+            making.watch.count();
+            if let Some(first) = &mut actor.model.first {
+                first.awaited = Some((ctx.message().0, ctx.reply_envelope()));
+            }
+            let lit = actor.model.lights();
+            Reply::pending(async move { shone(lit).await })
+        });
+        let making = self.clone();
         region.mutate_on::<Arrived>(move |actor, ctx| {
-            count.count();
+            making.watch.count();
             let Arrived { star, handle } = ctx.message().clone();
             let me = actor.handle().clone();
             let model = &mut actor.model;
             let laws = model.laws;
             let member = model.stars.entry(star).or_default();
             member.handle = Some(handle.clone());
+            if let Some(first) = &mut model.first {
+                first.arrived += 1;
+                if first.arrived % HERALD == 0 {
+                    making.watch.report(Sighting::Waiting(first.arrived));
+                }
+                let lit = model.lights();
+                return Reply::pending(async move { shone(lit).await });
+            }
             let remains = member.remains.take();
             let matter = remains.map_or_else(Matter::default, |left| left.matter);
             member.mass += matter.mass();
@@ -3178,12 +3292,20 @@ impl Making {
         let count = self.watch.clone();
         region.mutate_on::<Decree>(move |actor, ctx| {
             count.count();
-            actor.model.laws = ctx.message().0;
-            // A cluster hears of it by broker, which awaits no answer.
-            let asked = actor.model.around.is_none();
-            let reply = ctx.reply_envelope();
+            let decree = *ctx.message();
+            let model = &mut actor.model;
+            model.laws = decree.0;
+            // One that has yet to say that it started is told then.
+            let stars = model.stars.values().map(|member| &member.handle);
+            let clusters = model.clusters.values().map(|inner| &inner.handle);
+            let inside: Vec<Arc<ActorHandle>> = stars.chain(clusters).flatten().cloned().collect();
+            // Only the onlooker waits for an answer.
+            let reply = model.around.is_none().then(|| ctx.reply_envelope());
             Reply::pending(async move {
-                if asked {
+                for other in &inside {
+                    tell(other, decree).await;
+                }
+                if let Some(reply) = reply {
                     reply.send(Decreed).await;
                 }
             })
@@ -3209,7 +3331,43 @@ impl Making {
     }
 }
 
+/// The first stars with what makes each of them shine, and who waits for
+/// that.
+type Lit = Option<(Vec<(Arc<ActorHandle>, Welcome)>, OutboundEnvelope)>;
+
+/// Lights the first stars, and says so.
+async fn shone(lit: Lit) {
+    if let Some((stars, reply)) = lit {
+        for (star, welcome) in &stars {
+            tell(star, *welcome).await;
+        }
+        reply.send(Lights).await;
+    }
+}
+
 impl Region {
+    /// Lets the first stars shine once every one of them has started and
+    /// someone waits for that.
+    fn lights(&mut self) -> Lit {
+        let first = self.first.as_ref()?;
+        let all = first.awaited.as_ref().map(|(all, _)| *all)?;
+        if first.arrived < all {
+            return None;
+        }
+        let (_, reply) = self.first.take()?.awaited?;
+        let laws = self.laws;
+        let lit = self.stars.values().filter_map(|member| {
+            let welcome = Welcome {
+                laws,
+                at: member.at,
+                speed: member.speed,
+                remains: None,
+            };
+            Some((member.handle.clone()?, welcome))
+        });
+        Some((lit.collect(), reply))
+    }
+
     /// A number for a new star, with how many stars had it before.
     fn number(&mut self) -> Option<Grant> {
         let star = self.spare.pop_first()?;
@@ -3265,7 +3423,9 @@ async fn begin(
         broker: app.broker(),
         watch: watch.clone(),
     };
-    let mut sky = app.new_actor_with_name::<Region>("sky".to_owned());
+    let config = regional(ActorConfig::new_with_name("sky")?);
+    let mut sky = app.new_actor_with_config::<Region>(config);
+    sky.model.first = Some(First::default());
     sky.model.extent = dawn.extent;
     sky.model.seed = dawn.seed;
     sky.model.laws = laws;
@@ -3302,9 +3462,10 @@ async fn begin(
         };
         tell(&sky, enrol).await;
     }
-    // By the time it answers it has taken all of them in.
-    sky.ask_with_timeout(Audit, Duration::from_secs(60)).await?;
-    watch.report(Sighting::Ready(u32::try_from(dawn.stars.len())?));
+    let stars = u32::try_from(dawn.stars.len())?;
+    sky.ask_with_timeout(FirstLight(stars), Duration::from_secs(60))
+        .await?;
+    watch.report(Sighting::Ready(stars));
     Ok(sky)
 }
 
@@ -3362,17 +3523,13 @@ pub async fn tend(
 ) -> Result<(), Trouble> {
     let mut app = ActonApp::launch_async().await;
     let sky = begin(&mut app, &dawn, laws, &watch, &orders).await?;
-    let broker = app.broker();
     while let Some(order) = orders.recv().await {
         match order {
             Order::Heat(stars, heat) => tell(&sky, Pour { stars, heat }).await,
             Order::Decree(laws) => {
-                // The sky hears first, because it tells the laws to every
-                // star and cluster that starts from now on.
+                // Every region passes them on before it does anything else,
+                // so the next order finds them in force everywhere.
                 sky.ask(Decree(laws)).await?;
-                broker.broadcast(Decree(laws)).await;
-                // The next order finds the new laws in force everywhere.
-                broker.ask(FlushBroadcasts).await?;
             }
             Order::Inspect(star) => {
                 reports.send(inspect(&sky, star).await?).ok();
@@ -3390,8 +3547,8 @@ pub async fn tend(
 mod tests {
     use super::{
         begin, fly, tell, unbounded_channel, ActorHandle, Atlas, Body, Bulk, Care, Chart, Dawn,
-        Enrol, Extent, Find, Found, Gathering, Gone, Instant, Kind, Laws, Left, Light, Matter,
-        Point, Region, Sighting, Site, Star, Watch, Where, NEARBY,
+        Duration, Enrol, Extent, Find, Found, Gathering, Gone, Instant, Kind, Laws, Left, Light,
+        Matter, Point, Punctuality, Region, Sighting, Site, Star, Watch, Where, LATE, NEARBY,
     };
     use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
     use acton_test::prelude::*;
@@ -3408,6 +3565,22 @@ mod tests {
             Ok(Found::Star(handle)) => Some(handle),
             _ => None,
         }
+    }
+
+    #[test]
+    fn only_a_beat_that_comes_long_after_it_was_due_is_late() {
+        let (watch, _seen) = Watch::new();
+        for behind in [Duration::ZERO, LATE, 3 * LATE, 2 * LATE] {
+            watch.beaten(behind);
+        }
+        let punctual = |latest| Punctuality {
+            beats: 4,
+            late: 2,
+            latest,
+        };
+        assert_eq!(watch.punctuality(), punctual(300));
+        // Whoever asks again hears of what came since.
+        assert_eq!(watch.punctuality(), punctual(0));
     }
 
     #[acton_test]

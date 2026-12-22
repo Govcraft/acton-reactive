@@ -3,7 +3,7 @@
 //! actors.
 
 use crate::dice::Dice;
-use crate::engine::{tend, Dawn, Order, Portrait, Report, Sighting, Watch};
+use crate::engine::{tend, Dawn, Order, Portrait, Punctuality, Report, Sighting, Watch};
 use crate::space::{horizon, scatter, Care, Extent, GRAIN};
 use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -81,6 +81,18 @@ impl Field {
     /// Messages the actors have handled so far, wrapping at 2^32.
     pub fn handled(&self) -> u32 {
         self.watch.handled()
+    }
+
+    /// Whether the actors keep up: how often a star has beaten, how many
+    /// of those beats came late, both wrapping at 2^32, and the most
+    /// milliseconds one was late since the last call.
+    pub fn punctuality(&self) -> Vec<u32> {
+        let Punctuality {
+            beats,
+            late,
+            latest,
+        } = self.watch.punctuality();
+        vec![beats, late, latest]
     }
 
     /// Two lengths and two masses the page goes by: the length close to

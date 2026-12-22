@@ -415,6 +415,7 @@ function blank() {
     reformed: 0,
     met: 0,
     medium: 0,
+    started: 0,
     ready: false,
   };
 }
@@ -607,7 +608,9 @@ async function open() {
       const [first, b, c, d, e] = words.subarray(index, index + 5);
       const kind = first >>> 28;
       const who = first & 0xffffff;
-      if (kind === 10) {
+      if (kind === 2) {
+        s.started = who;
+      } else if (kind === 10) {
         s.ready = true;
       } else if (kind === 9) {
         s.medium = b / 256;
@@ -1099,7 +1102,7 @@ async function open() {
       holes += s.kind[star] === HOLE ? 1 : 0;
     }
     if (!s.ready) {
-      notice.textContent = `Starting ${whole.format(stars)} stars. ${whole.format(free)} are burning.`;
+      notice.textContent = `Starting ${whole.format(stars)} stars. ${whole.format(s.started)} are waiting for first light.`;
     } else if (!notice.classList.contains("trouble")) {
       notice.hidden = true;
       $("note").hidden = false;
