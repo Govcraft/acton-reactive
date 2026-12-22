@@ -18,7 +18,8 @@ let field = null;
 // What the page wants before there is a field.
 const waiting = [];
 
-function obey({ letters, heat, inspect }) {
+function obey({ letters, borders, heat, inspect }) {
+  if (borders) field.divide(borders);
   for (const letter of letters ?? []) field.deliver(letter);
   if (heat) field.heat(heat.stars, heat.percent);
   if (inspect !== undefined) field.inspect(inspect);

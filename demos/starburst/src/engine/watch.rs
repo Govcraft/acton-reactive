@@ -3,7 +3,7 @@
 use super::abroad::Letter;
 use crate::flight::Feeler;
 use crate::matter::Matter;
-use crate::patch::Patch;
+use crate::patch::{Borders, Patch};
 use crate::space::{Care, Extent, Point};
 use crate::stellar::{level, steps, Kind, Laws, Light};
 use acton_reactive::prelude::*;
@@ -343,6 +343,8 @@ pub enum Order {
     Audit,
     /// Hand over what another host wrote.
     Deliver(Letter),
+    /// Move the borders of the patches.
+    Divide(Borders),
 }
 
 /// An answer to an [`Order`].

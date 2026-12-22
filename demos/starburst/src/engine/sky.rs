@@ -3,7 +3,7 @@
 use super::abroad::{ferry, Letter};
 use super::fabric::Fabric;
 use super::messages::{
-    Aftershock, Audit, Decree, Describe, Enrol, Find, FirstLight, Found, Pour, Survey,
+    Aftershock, Audit, Decree, Describe, Divide, Enrol, Find, FirstLight, Found, Pour, Survey,
 };
 use super::region::{regional, First, Making, Region, TICK};
 use super::star::newborn;
@@ -156,6 +156,7 @@ pub async fn tend(
             Order::Deliver(Letter::News(news)) => tell(&sky, news).await,
             Order::Deliver(Letter::Star(star)) => tell(&sky, star).await,
             Order::Deliver(Letter::Blast(blast)) => tell(&sky, Aftershock(blast)).await,
+            Order::Divide(borders) => tell(&sky, Divide(borders)).await,
             Order::Heat(stars, heat) => tell(&sky, Pour { stars, heat }).await,
             Order::Decree(laws) => {
                 // Every region passes them on before it does anything else,

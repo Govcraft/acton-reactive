@@ -4,6 +4,7 @@
 use super::watch::Portrait;
 use crate::flight::Feeler;
 use crate::matter::Matter;
+use crate::patch::Borders;
 use crate::space::{Bulk, Gathering, Point, Well};
 use crate::stellar::{Kind, Laws};
 use acton_reactive::prelude::*;
@@ -106,6 +107,11 @@ pub struct Blast {
     pub heat: f64,
     pub might: f64,
 }
+
+/// The borders of the patches are here from now on.
+#[acton_message]
+#[derive(Copy)]
+pub struct Divide(pub Borders);
 
 /// An explosion in another patch of the sky, for the stars here that are
 /// near.

@@ -8,9 +8,9 @@
 use super::abroad::{crowd, News, CROWD};
 use super::fabric::{between, seconds, Fabric, Site, View};
 use super::messages::{
-    Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Enrol, Fallback, Find,
-    FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger, Left, Lights, Move,
-    Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome, Where, Wind,
+    Aftershock, Arrived, Audit, Blast, Burst, Decree, Decreed, Dissolved, Divide, Enrol, Fallback,
+    Find, FirstLight, Found, Fuse, Gather, Gathered, Gone, Grant, Heat, Heed, Ledger, Left, Lights,
+    Move, Opened, Pour, Rain, Remains, Roamed, Shock, Stopped, Survey, Want, Welcome, Where, Wind,
 };
 use super::star::{newborn, Place};
 use super::watch::{Sighting, Watch};
@@ -1009,6 +1009,13 @@ impl Making {
             let Aftershock(blast) = *ctx.message();
             let hit = actor.model.struck(blast.at, blast.might);
             Reply::pending(async move { rumble(hit, blast).await })
+        });
+        let count = self.watch.clone();
+        region.mutate_on::<Divide>(move |actor, ctx| {
+            count.count();
+            // Whoever is outside now is handed over at the next survey.
+            actor.model.patch.borders = ctx.message().0;
+            Reply::ready()
         });
     }
 

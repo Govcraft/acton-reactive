@@ -90,11 +90,7 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
         stars: scatter(STARS, extent, &mut Dice::new(11)),
         care: Care::OneForOne,
         seed: 11,
-        patch: Patch {
-            nth,
-            across: 2,
-            down: 1,
-        },
+        patch: Patch::new(nth, 2, 1),
     };
     let mut hosts = [Host::begin(dawn(0), laws), Host::begin(dawn(1), laws)];
     // What each star weighed at first, and who has told of it last.
@@ -102,7 +98,11 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
     let mut keeper: BTreeMap<u32, usize> = BTreeMap::new();
     let (mut over, mut moved, mut merged, mut bursts) = (0, 0, 0, 0);
     let deadline = Instant::now() + PATIENT;
-    while over < 40 || moved < 40 || merged < 60 || bursts < 5 {
+    // The first is to have less of the sky once some have crossed, and then
+    // many of its stars are the other's.
+    let mut borders = Patch::new(0, 2, 1).borders;
+    let mut divided = false;
+    while over < 200 || moved < 200 || merged < 60 || bursts < 5 {
         assert!(
             Instant::now() < deadline,
             "{over} crossed, {moved} seen there, {merged} met, {bursts} exploded"
@@ -122,6 +122,16 @@ async fn stars_cross_from_one_host_to_another_and_nothing_is_lost() {
             }
         }
         over += carry(&mut hosts);
+        if over >= 20 && !divided {
+            divided = true;
+            for _ in 0..5 {
+                borders = borders.eased(&[1.0, 0.0], 2);
+            }
+            for host in &hosts {
+                let order = Order::Divide(borders);
+                host.orders.send(order).expect("it is running");
+            }
+        }
         sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(first.len(), usize::try_from(STARS).expect("few"));

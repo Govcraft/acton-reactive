@@ -4,7 +4,7 @@
 
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Letter, Order, Portrait, Punctuality, Report, Sighting, Watch};
-use crate::patch::Patch;
+use crate::patch::{Borders, Patch};
 use crate::space::{horizon, scatter, Care, Extent, GRAIN};
 use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -55,11 +55,7 @@ impl Field {
                 _ => Care::RestForOne,
             },
             seed,
-            patch: Patch {
-                nth,
-                across: across.max(1),
-                down: down.max(1),
-            },
+            patch: Patch::new(nth, across, down),
         };
         let (watch, sightings) = Watch::new();
         let (orders, desk) = unbounded_channel();
@@ -171,6 +167,25 @@ impl Field {
     pub fn deliver(&self, words: &[f64]) {
         if let Some(letter) = Letter::read(words) {
             self.order(Order::Deliver(letter));
+        }
+    }
+
+    /// Where the borders between the patches are at first, for
+    /// [`Field::divide`].
+    pub fn borders(across: u32, down: u32) -> Vec<f64> {
+        Patch::new(0, across, down).borders.written()
+    }
+
+    /// Where they move to when the hosts have this much work, patch by
+    /// patch, of so many `across`.
+    pub fn eased(borders: &[f64], work: &[f64], across: usize) -> Option<Vec<f64>> {
+        Some(Borders::read(borders)?.eased(work, across).written())
+    }
+
+    /// Moves the borders. The stars that are in another patch then go there.
+    pub fn divide(&self, borders: &[f64]) {
+        if let Some(borders) = Borders::read(borders) {
+            self.order(Order::Divide(borders));
         }
     }
 

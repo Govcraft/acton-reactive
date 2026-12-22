@@ -464,7 +464,8 @@ function drift(blast, since, across, down) {
  * by factors from a hundred thousandth of the Sun to ten million suns. The
  * eye sees by factors too, or nothing but the brightest would show.
  */
-const bright = (light) => Math.min(1.6, 0.05 + 1.05 * Math.max(0, light * 2 - 1 / 6) ** 2.4);
+const BRIGHT = Float32Array.from({ length: 1025 }, (_, nth) => Math.min(1.6, 0.05 + 1.05 * Math.max(0, nth / 512 - 1 / 6) ** 2.4));
+const bright = (light) => BRIGHT[(light * 1024 + 0.5) | 0];
 
 function explain(problem) {
   notice.hidden = false;
@@ -752,6 +753,10 @@ async function open() {
   crowd.max = MOST;
   // The workers that look after it, each a patch.
   let hosts = [];
+  // How many of them there are next to each other, either way, and where the
+  // borders between their patches are.
+  let plan = [1, 1];
+  let borders;
   let s = blank();
   let stars = 0;
   // How large it is, in the unit the actors measure in.
@@ -783,7 +788,9 @@ async function open() {
     hover(-1);
     shown = Math.min(WIDEST_VIEW, Math.sqrt(windowful() / stars));
     [wide, tall] = Array.from(Field.extent(stars, shape), (side) => side * shown);
-    hosts = staff(...grid(stars));
+    plan = grid(stars);
+    borders = Field.borders(...plan);
+    hosts = staff(...plan);
     handledBefore = 0;
     rate = 0;
     notice.hidden = false;
@@ -812,6 +819,18 @@ async function open() {
       return host;
     });
     return all;
+  }
+
+  /** Moves the borders towards where the most work is. A worker has twice as
+   * much if it has twice as many stars, or if they report twice as often. */
+  function balance() {
+    if (hosts.length < 2 || !hosts.every((host) => host.ready)) return;
+    const [held, busy] = [hosts.map(() => 0), hosts.map((host) => host.punctuality[0] - (host.beats ?? 0))];
+    for (let star = 0; star < stars; star += 1) held[s.host[star]] += s.alive[star];
+    for (const host of hosts) host.beats = host.punctuality[0];
+    const [all, beats] = [held, busy].map((list) => Math.max(1, list.reduce((a, b) => a + b, 0)));
+    borders = Field.eased(borders, Float64Array.from(held, (held, nth) => held / all + busy[nth] / beats), plan[0]);
+    for (const { worker } of hosts) worker.postMessage({ borders });
   }
 
   /** Gives every letter to the worker whose number it begins with. */
@@ -1354,7 +1373,7 @@ async function open() {
         // A red giant swells ever faster until it ends.
         looks[look + 2] = (0.55 + 0.75 * Math.sqrt(drawn.mass[star])) * (1 + 1.5 * s.drawn.swell[star] ** 2);
       }
-      if (kind !== HOLE) looks[look] += fade * FLARE * s.flare[star] * Math.exp((s.flaredAt[star] - now) / FLARE_MS);
+      if (now - s.flaredAt[star] < 6 * FLARE_MS && kind !== HOLE) looks[look] += fade * FLARE * s.flare[star] * Math.exp((s.flaredAt[star] - now) / FLARE_MS);
       looks[look + 3] = kind === GIANT || kind === 0 ? -1 + 0.9 * s.drawn.swell[star] : -1 - kind;
     }
     // Every star that is within a disc now feeds it, and so does one that
@@ -1510,6 +1529,7 @@ async function open() {
   new ResizeObserver(fit).observe(canvas);
   // A hidden tab gets no frames, but the actors keep reporting.
   setInterval(count, 400);
+  setInterval(balance, 1000);
   count();
   requestAnimationFrame(frame);
 }
