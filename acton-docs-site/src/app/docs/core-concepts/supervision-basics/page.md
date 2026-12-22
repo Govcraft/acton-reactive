@@ -251,7 +251,7 @@ This is the right place for metrics and alerting. Putting them in the supervisor
 
 ## Depth limit
 
-A supervision chain is limited to `MAX_SUPERVISION_DEPTH` (10) levels. `for_supervised_child` and `create_child` check depth before building the identifier, so exceeding it names the child that was refused rather than surfacing a generic identifier error.
+A supervision chain is limited to `MAX_SUPERVISION_DEPTH` (10) levels by default. Set `max_supervision_depth` in the `[limits]` table of [`config.toml`](/docs/configuration) to allow more or fewer. `for_supervised_child` and `create_child` check depth before building the identifier, so exceeding it names the child that was refused rather than surfacing a generic identifier error.
 
 ---
 
