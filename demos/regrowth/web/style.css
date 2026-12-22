@@ -6,18 +6,6 @@
   font-display: swap;
 }
 
-:root {
-  /* The stains of a tissue slide, and the light of the lamp below it. */
-  --lamp: #fffdfe;
-  --glass: #dcd9ea;
-  --ink: #2b1a4a;
-  --nucleus: #512f86;
-  --eosin: #b02a66;
-  --cartilage: #2f6f99;
-
-  --gutter: clamp(1rem, 3vw, 3rem);
-}
-
 *,
 *::before,
 *::after {
@@ -26,108 +14,91 @@
 
 body {
   margin: 0;
-  background: var(--glass);
-  color: var(--ink);
+  height: 100dvh;
+  overflow: hidden;
+  background: #000;
+  color: #dfe3f4;
   font: 400 1.0625rem/1.45 "Brygada 1918", "Iowan Old Style", Palatino, serif;
   font-variant-numeric: lining-nums tabular-nums;
 }
 
-h1,
-h2,
-p {
-  margin: 0;
-}
-
-a {
-  color: inherit;
-  text-decoration-color: var(--eosin);
-  text-underline-offset: 0.15em;
-}
-
-main {
-  display: grid;
-  gap: clamp(0.75rem, 2.2vh, 2rem);
-  max-width: max(100rem, 165vh);
-  min-height: 100vh;
-  margin: 0 auto;
-  padding: clamp(0.9rem, 2.4vh, 2rem) var(--gutter);
-  align-content: space-between;
-}
-
-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 36em) auto;
-  gap: 0.75rem var(--gutter);
-  align-items: end;
-  justify-content: space-between;
-}
-
-h1 {
-  max-width: 14em;
-  font-size: clamp(2rem, 2.9vw, 3.2rem);
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  text-wrap: balance;
-}
-
-#trouble:empty {
-  display: none;
-}
-
-.tissues {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, max(19rem, 43vh)));
-  gap: var(--gutter);
-  justify-content: space-between;
-}
-
-/* The rows of all three line up. */
-.tissue {
-  display: grid;
-  grid-row: span 4;
-  grid-template-rows: subgrid;
-  gap: 0.35rem;
-}
-
 canvas {
-  display: block;
+  position: fixed;
+  inset: 0;
   width: 100%;
-  aspect-ratio: 420 / 500;
-  border-radius: 0.35rem;
-  background: var(--lamp);
-  touch-action: pan-y;
+  height: 100%;
+  touch-action: none;
 }
 
 canvas.over {
   cursor: crosshair;
 }
 
-h2 {
-  font-size: 1.75rem;
-  font-weight: 600;
-  line-height: 1;
+/* The tissue leaves this place free. */
+main,
+section {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
 }
 
-.name {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 1rem;
-  align-items: baseline;
-  justify-content: space-between;
+main {
+  position: fixed;
+  left: clamp(1rem, 2.6vw, 3rem);
+  bottom: clamp(1rem, 2.6vw, 3rem);
+  width: min(27rem, 100vw - 2rem);
+  pointer-events: none;
 }
 
-#heard {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+main a,
+main button {
+  pointer-events: auto;
 }
 
-b,
-.alive {
-  font-weight: 600;
+h1,
+p {
+  margin: 0;
+}
+
+/* They lie on top of each other, so that the names above stay in place. */
+main {
+  grid-template-areas: "names" "text" "trouble";
+}
+
+section {
+  grid-area: text;
+  align-content: start;
+}
+
+section[hidden] {
+  display: grid;
+  visibility: hidden;
+}
+
+/* The three names are the heading, and the switch. */
+nav {
+  display: grid;
+  justify-items: start;
+  margin-bottom: 0.3rem;
+  font-size: clamp(1.9rem, 3vw, 3rem);
+  font-weight: 500;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+nav a {
+  color: #7d849f;
+  text-decoration: none;
+}
+
+nav a:hover,
+nav a[aria-current] {
+  color: #fff;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.15em;
 }
 
 button {
@@ -135,50 +106,55 @@ button {
   padding: 0.2rem 1.1rem;
   border: 0;
   border-radius: 0.35rem;
-  background: var(--ink);
-  color: var(--lamp);
+  background: #dfe3f4;
+  color: #06070d;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
 button:hover {
-  background: var(--eosin);
+  background: #fff;
 }
 
 :focus-visible {
-  outline: 3px solid var(--cartilage);
+  outline: 3px solid #5aa2ff;
   outline-offset: 2px;
 }
 
 .says {
-  min-height: 2.9em;
+  min-height: 4.35em;
 }
 
-footer p {
-  max-width: 90em;
+#trouble {
+  grid-area: trouble;
 }
 
-@media (max-width: 60rem) {
-  header,
-  .tissues {
-    grid-template-columns: minmax(0, 1fr);
+#trouble:empty {
+  display: none;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* A phone held sideways. */
+@media (max-height: 30rem) {
+  body {
+    font-size: 0.875rem;
   }
 
-  .tissue {
-    grid-row: auto;
-    grid-template-rows: none;
-  }
-
-  .tissues {
-    max-width: 28rem;
-  }
-
-  button {
-    justify-self: start;
+  nav {
+    grid-auto-flow: column;
+    gap: 1.2rem;
+    font-size: 1.4rem;
   }
 
   .says {
-    min-height: 0;
+    min-height: 2.9em;
   }
 }

@@ -3,47 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Regrowth: three supervision strategies in living tissue</title>
-  <meta name="description" content="Three tissues of thousands of supervised Acton actors in one browser tab. Cut through the cells and see which others are started again under one for one, one for all and rest for one.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.4' fill='%23eda6c3' stroke='%23a83a70' stroke-width='1'/%3E%3Ccircle cx='9' cy='9' r='3.2' fill='%23512f86'/%3E%3C/svg%3E">
+  <title>Regrowth: supervision strategies in living tissue</title>
+  <meta name="description" content="Living tissues made of thousands of supervised Acton actors. Hurt a cell and see which others are started again.">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3'/%3E%3Cpath d='M4 11C7 9 6 6 13 3M7 8c2 1 3 2 5 5' stroke='%2312ff70' stroke-width='1.4' fill='none'/%3E%3Ccircle cx='4' cy='11' r='2.4' fill='%2312ff70'/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/brygada-1918.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <canvas id="field" role="img" aria-label="Living tissue that glows on black"></canvas>
   <main>
-    <header>
-      <h1>Cut the tissue and see what grows back</h1>
-      <p>Every cell you see is an Acton actor running in this tab, <span id="count">thousands</span> in all. Click one to make it fail, or drag to cut through many. Its supervisor's strategy decides which cells are started again.</p>
-      <button type="button" id="one">Hurt one cell in each tissue</button>
-      <p id="trouble" role="alert"></p>
-    </header>
-
-    <div class="tissues">
-      <section class="tissue" data-tissue="0" aria-labelledby="name-0">
-        <canvas role="img" aria-label="The lining of a gut, cut across: dozens of rings of tall cells"></canvas>
-        <div class="name"><h2 id="name-0">One for one</h2><p class="alive"></p></div>
-        <p><b>The lining of a gut.</b> Every cell works for itself, so only the lost one is replaced. Yours is <a href="https://pubmed.ncbi.nlm.nih.gov/25428410/">renewed cell by cell</a> all the time. Use it when children don't need each other.</p>
-        <p class="says"></p>
-      </section>
-      <section class="tissue" data-tissue="1" aria-labelledby="name-1">
-        <canvas role="img" aria-label="Germ cells of a fruit fly in joined groups of sixteen"></canvas>
-        <div class="name"><h2 id="name-1">One for all</h2><p class="alive"></p></div>
-        <p><b>Germ cells of a fruit fly.</b> Each sixteen are joined and ripen in step. When one is badly damaged, <a href="https://elifesciences.org/articles/27960">its whole group dies</a> and a new one begins. Use it when no child is any good without the others.</p>
-        <p class="says"></p>
-      </section>
-      <section class="tissue" data-tissue="2" aria-labelledby="name-2">
-        <canvas role="img" aria-label="The arm of a salamander, from the shoulder down to four fingers, with blue bones of cartilage"></canvas>
-        <div class="name"><h2 id="name-2">Rest for one</h2><p class="alive"></p></div>
-        <p><b>The arm of a salamander.</b> A cut takes everything beyond it, and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9248832/figure/PIBREGA040899F2">just that grows back</a>. What is nearer the body stays. Use it when later children depend on earlier ones.</p>
-        <p class="says"></p>
-      </section>
-    </div>
-
-    <footer>
-      <p>A cell that was started again is pale at first. It has forgotten everything and grows up anew. <span id="limit"></span></p>
-    </footer>
-    <p id="heard" role="status"></p>
+    <h1 class="unseen">Three ways to start again</h1>
+    <nav aria-label="Supervision strategies">
+      <a href="#one-for-one">One for one</a>
+      <a href="#one-for-all">One for all</a>
+      <a href="#rest-for-one">Rest for one</a>
+    </nav>
+    <section data-tissue="one-for-one" hidden>
+      <p>In the lining of a gut every cell works for itself, so only the lost one is replaced. Yours is <a href="https://pubmed.ncbi.nlm.nih.gov/25428410/">renewed cell by cell</a> all the time.</p>
+      <p>Each of the <span class="count">thousands of</span> cells is an actor. Click one to hurt it, or drag.</p>
+      <button type="button">Hurt a cell somewhere</button>
+      <p class="says"></p>
+    </section>
+    <section data-tissue="one-for-all" hidden>
+      <p>In a fruit fly, the cells that will become sperm are joined in groups of sixteen and ripen in step. When a group is badly damaged, <a href="https://elifesciences.org/articles/27960">all of it dies</a>. Here one hurt cell is enough.</p>
+      <p>Each of the <span class="count">thousands of</span> cells is an actor. Click one to hurt it, or drag.</p>
+      <button type="button">Hurt a cell somewhere</button>
+      <p class="says"></p>
+    </section>
+    <section data-tissue="rest-for-one" hidden>
+      <p>Cut a nerve fibre and everything beyond the cut breaks up, because it lived on what came through there. <a href="https://pubmed.ncbi.nlm.nih.gov/21041367/">Nerves in the skin do the same.</a> Then it regrows from the stump.</p>
+      <p>Each of the <span class="count">thousands of</span> segments is an actor. Click or drag to cut.</p>
+      <button type="button">Cut a fibre somewhere</button>
+      <p class="says"></p>
+    </section>
+    <p id="trouble" role="alert"></p>
   </main>
+  <p id="heard" class="unseen" role="status"></p>
   <script type="module" src="main.js"></script>
 </body>
 </html>
