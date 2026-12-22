@@ -300,15 +300,16 @@ async fn one_for_one_starts_only_the_star_that_exploded() {
     let (turn, turns, seen) = explode(Care::OneForOne).await;
     let again = again(&seen);
     assert!(again.iter().any(|star| turns.get(star) == Some(&turn)));
-    // A star that grew heavy may have come to its own end meanwhile.
-    let exploded: BTreeSet<u32> = seen
+    // A star that grew heavy may have come to its own end meanwhile, and
+    // one that formed of the gas takes the number of one that merged.
+    let gone: BTreeSet<u32> = seen
         .iter()
         .filter_map(|it| match it {
-            Sighting::Burst { star, .. } => Some(*star),
+            Sighting::Burst { star, .. } | Sighting::Merged { star, .. } => Some(*star),
             _ => None,
         })
         .collect();
-    assert!(again.is_subset(&exploded), "{again:?} of {exploded:?}");
+    assert!(again.is_subset(&gone), "{again:?} of {gone:?}");
 }
 
 #[acton_test]
