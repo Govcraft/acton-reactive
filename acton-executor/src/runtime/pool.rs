@@ -269,7 +269,9 @@ impl Pool {
 
     // A worker exclusively owns the job until it is released or requeued.
     // No user polling, waking or destruction is done under the queue lock.
-    fn run(&self, mut turn: Turn) {
+    // Once a pending job is back in the table the worker can claim the
+    // next FIFO entry without competing for the queue lock a second time.
+    fn run(&self, mut turn: Turn) -> Option<MutexGuard<'_, Queue>> {
         let mut notified = false;
         let result = if turn.cancelled {
             Err(JoinError::Cancelled)
@@ -285,13 +287,8 @@ impl Pool {
                 entry.ready |= notified;
                 if entry.ready {
                     queue.ready.push_back(turn.key.slot);
-                    // This worker is returning to the queue. There is no
-                    // parallel work to offer if this is the only ready job.
-                    if queue.ready.len() > 1 {
-                        self.notify(queue);
-                    }
                 }
-                return;
+                return Some(queue);
             }
         }
         // Shutdown can remove a task while its worker is polling.
@@ -302,25 +299,34 @@ impl Pool {
             Ok(Poll::Pending) => Err(JoinError::Cancelled),
             Err(err) => Err(err),
         });
+        None
     }
 
     pub(super) fn tick(&self) -> bool {
         let turn = self.lock().take();
         turn.is_some_and(|turn| {
-            self.run(turn);
+            // A sole driver returns to its caller after exactly one job.
+            drop(self.run(turn));
             true
         })
     }
 
     pub(super) fn worker(&self, index: usize) {
         let mut burst = Burst::default();
-        while let Some(turn) = self.next_turn(index, &mut burst) {
-            burst.poll(|| self.run(turn));
+        let mut next = self.next_turn(index, &mut burst, None);
+        while let Some(turn) = next {
+            let returned = burst.poll(|| self.run(turn));
+            next = self.next_turn(index, &mut burst, returned);
         }
     }
 
-    fn next_turn(&self, index: usize, burst: &mut Burst) -> Option<Turn> {
-        let mut queue = self.lock();
+    fn next_turn<'a>(
+        &'a self,
+        index: usize,
+        burst: &mut Burst,
+        returned: Option<MutexGuard<'a, Queue>>,
+    ) -> Option<Turn> {
+        let mut queue = returned.unwrap_or_else(|| self.lock());
         // Reserve the search under the queue lock. Peers can still take
         // work, so always recheck the queue before deciding to park.
         if self.can_handoff

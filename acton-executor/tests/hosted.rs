@@ -282,6 +282,23 @@ fn ready_tasks_take_turns_and_duplicate_wakes_coalesce() {
 }
 
 #[test]
+fn a_worker_returns_a_self_waking_job_to_the_back_of_the_fifo() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let first = rt.spawn(async {
+        for i in 0..32 {
+            let peer = runtime::spawn(ready(i));
+            task::yield_now().await;
+            assert!(peer.is_finished());
+            assert_eq!(peer.await, Ok(i));
+        }
+    });
+    assert_eq!(rt.block_on(timeout(LIMIT, first)), Ok(Ok(())));
+}
+
+#[test]
 fn waking_a_matching_task_in_another_pool_is_not_a_self_wake() {
     let first = local();
     let second = local();
