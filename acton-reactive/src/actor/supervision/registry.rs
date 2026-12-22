@@ -1288,12 +1288,28 @@ impl SupervisionRegistry {
 #[derive(Debug, Default)]
 pub struct Supervision(Option<Box<SupervisionRegistry>>);
 
+impl Supervision {
+    /// Stopping a leaf must not create its first child registry.
+    pub(crate) const fn has_registry(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The driver tests this before every message. A leaf can answer
+    /// without accessing the shared default registry.
+    #[inline]
+    pub(crate) fn has_pending_starts(&self) -> bool {
+        self.0
+            .as_deref()
+            .is_some_and(SupervisionRegistry::has_pending_starts)
+    }
+}
+
 impl Deref for Supervision {
     type Target = SupervisionRegistry;
 
     fn deref(&self) -> &SupervisionRegistry {
         static NONE: LazyLock<SupervisionRegistry> = LazyLock::new(SupervisionRegistry::default);
-        self.0.as_deref().unwrap_or(&NONE)
+        self.0.as_deref().unwrap_or_else(|| &NONE)
     }
 }
 
@@ -1552,10 +1568,11 @@ mod tests {
         let mut supervision = Supervision::default();
         assert!(supervision.is_empty());
         assert!(!supervision.has_pending_starts());
-        assert!(supervision.0.is_none(), "reading creates nothing");
+        assert!(!supervision.has_registry(), "reading creates nothing");
 
         supervision.begin_shutdown();
 
+        assert!(supervision.has_registry());
         assert!(supervision.is_shutting_down());
         assert!(Supervision::default().0.is_none());
         assert!(!Supervision::default().is_shutting_down());

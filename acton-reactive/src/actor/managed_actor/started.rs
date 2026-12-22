@@ -367,18 +367,13 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
     /// With `catch-handler-panics` disabled this also runs after a panic
     /// termination, so a panicked actor's broker subscriptions do not leak.
     async fn shutdown_cleanup(&mut self) {
-        // Suppress restart decisions before any child is touched. Stopping a
-        // child produces a normal termination, and a `Permanent` child warrants
-        // a restart on a normal termination, so without this a cascading
-        // shutdown would read as a wave of failures worth restarting.
-        self.supervision_mut().begin_shutdown();
-
-        // Every start this actor asked for and never finished is answered here:
-        // the ones still queued, which will now never be launched, and the ones
-        // in flight, which this actor is no longer in a position to take on. The
-        // callers waiting on their status channels are told, and the blueprints
-        // they were holding are dropped.
-        self.cancel_unfinished_children();
+        // Disable restarts and settle pending starts before stopping a child.
+        // A leaf needs no registry. Adopted children awaiting registration
+        // and late arrivals still participate in the shutdown below.
+        if self.supervision.has_registry() {
+            self.supervision_mut().begin_shutdown();
+            self.cancel_unfinished_children();
+        }
 
         // Stop accepting new messages on every termination path. The graceful
         // path has already closed the inbox; closing again is a no-op, but the
@@ -655,6 +650,16 @@ fn dispatch_message_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn a_leaf_can_stop_without_allocating_a_supervision_registry() {
+        let mut runtime = crate::common::ActorRuntime::default();
+        let mut leaf: ManagedActor<Started, ()> = runtime.new_actor::<()>().into();
+        assert!(!leaf.supervision.has_registry());
+        leaf.shutdown_cleanup().await;
+        assert!(leaf.inbox.is_closed());
+        assert!(!leaf.supervision.has_registry());
+    }
 
     /// A cascade is the one thing that must never read as restartable.
     #[test]
