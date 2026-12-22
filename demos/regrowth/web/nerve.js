@@ -11,6 +11,8 @@ const FLASH = 0.7;
 // The most and the least that a pixel of the page shows of the field.
 const AREA = 1.6e6;
 const FINEST = 0.75;
+// The most pixels to draw. Light this soft gains nothing from more.
+const MOST = 2560 * 1440;
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const figure = new Intl.NumberFormat("en");
@@ -180,8 +182,9 @@ const start = async () => {
   };
 
   const fit = () => {
-    canvas.width = Math.round(innerWidth * devicePixelRatio);
-    canvas.height = Math.round(innerHeight * devicePixelRatio);
+    const ratio = Math.min(devicePixelRatio, Math.sqrt(MOST / (innerWidth * innerHeight)));
+    canvas.width = Math.round(innerWidth * ratio);
+    canvas.height = Math.round(innerHeight * ratio);
     // All of the field stays in sight, however the window changes.
     const short = Math.min(innerWidth, innerHeight);
     view = [wide / 2, high / 2, Math.max((wide * short) / innerWidth, (high * short) / innerHeight) / 2];

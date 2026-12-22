@@ -135,7 +135,7 @@ void main() {
   float grown = clamp(state.x, 0.0, 1.0);
   float left = state.y > 0.0 ? 1.0 - smoothstep(0.0, 0.8, state.y) : 0.0;
   float much = smoothstep(0.0, 0.35, grown) * (0.62 + 0.5 * state.w) + 0.02 + grown * (1.0 - grown) * 3.0 + state.z * 2.0 + left * 0.6;
-  shine = dyes[int(look.z)] * much * 0.8 * look.x / wide * of.z / (2.5066 * wide);
+  shine = dyes[int(look.z)] * much * look.x / wide * of.z / (2.5066 * wide);
   inside = corner * 3.0;
   gl_Position = seen(of.xy + inside * wide, look.y);
 }`, `${COMMON}
@@ -312,7 +312,7 @@ export const scope = (canvas, tissue) => {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
   if (!gl) return null;
   // More than white is only possible with these.
-  const bright = gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float");
+  const bright = gl.getExtension("EXT_color_buffer_float");
   gl.getExtension("OES_texture_float_linear");
   if ("drawingBufferColorSpace" in gl && matchMedia("(color-gamut: p3)").matches) gl.drawingBufferColorSpace = "display-p3";
   const [fibre, spot, body, flash] = [FIBRE, SPOT, BODY, FLASH].map((it) => program(gl, it));
@@ -384,7 +384,7 @@ export const scope = (canvas, tissue) => {
     while (sheets.length < 8 && Math.min(wide, high) > 8) {
       const paint = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, paint);
-      if (bright) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, wide, high, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      if (bright) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R11F_G11F_B10F, wide, high, 0, gl.RGB, gl.HALF_FLOAT, null);
       else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, wide, high, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.LINEAR);
       for (const name of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, name, gl.CLAMP_TO_EDGE);
@@ -392,7 +392,9 @@ export const scope = (canvas, tissue) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, paint, 0);
       sheets.push({ paint, easel, wide, high });
-      [wide, high] = [Math.max(1, wide >> 1), Math.max(1, high >> 1)];
+      // Nothing in the haze is sharp, so it begins at a quarter of the size.
+      const less = sheets.length === 1 ? 4 : 2;
+      [wide, high] = [Math.max(1, Math.round(wide / less)), Math.max(1, Math.round(high / less))];
     }
   };
 
@@ -434,10 +436,6 @@ export const scope = (canvas, tissue) => {
     gl.uniform1i(fibre.at("states"), 0);
     gl.bindVertexArray(fibres);
     gl.drawElements(gl.TRIANGLES, order.length, gl.UNSIGNED_INT, 0);
-    using(spot);
-    gl.uniform1i(spot.at("states"), 0);
-    gl.bindVertexArray(spots);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, behind.length / 7);
     using(body);
     gl.bindVertexArray(bodies);
     gl.bindBuffer(gl.ARRAY_BUFFER, lookBuffer);
@@ -457,6 +455,16 @@ export const scope = (canvas, tissue) => {
       onto(sheets[n]);
       cover(shrink, sheets[n - 1], [1 / sheets[n - 1].wide, 1 / sheets[n - 1].high]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (n > 1) continue;
+      // What is out of focus has no detail either.
+      gl.enable(gl.BLEND);
+      using(spot);
+      gl.bindTexture(gl.TEXTURE_2D, paper);
+      gl.uniform1i(spot.at("states"), 0);
+      gl.bindVertexArray(spots);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, behind.length / 7);
+      gl.bindVertexArray(nothing);
+      gl.disable(gl.BLEND);
     }
     gl.enable(gl.BLEND);
     for (let n = sheets.length - 1; n > 1; n -= 1) {
