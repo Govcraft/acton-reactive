@@ -263,7 +263,7 @@ impl Broker {
             payload = Arc::new(BrokerRequestEnvelope { message: payload });
         }
         for route in routes.drain(..) {
-            let envelope = Envelope::new(Arc::clone(&payload), route.clone(), route.clone());
+            let envelope = Envelope::direct(Arc::clone(&payload), route.clone());
             match route.channel().try_send(envelope) {
                 Ok(()) => {}
                 Err(TrySendError::Full(pending)) => waiting.push(pending),
@@ -486,7 +486,7 @@ mod tests {
             .is_pending());
         let delivered = fast_rx.try_recv().unwrap();
         assert_eq!(delivered.recipient, fast.reply_address());
-        assert_eq!(delivered.reply_to, fast.reply_address());
+        assert!(delivered.reply_to.is_none());
         assert!(subscribers.try_get_mut(&key).is_present());
         drop(slow_rx);
         rt.block_on(batch);

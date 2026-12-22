@@ -90,7 +90,7 @@ impl Pending {
                 None
             }
             ReactorItem::Mutable(handler) => Some(Work::Infallible {
-                _reply: Some(envelope.reply_to.clone()),
+                _reply: envelope.reply_to.clone(),
                 future: handler(actor, envelope),
             }),
             ReactorItem::ReadOnly(handler) => Some(Work::Infallible {

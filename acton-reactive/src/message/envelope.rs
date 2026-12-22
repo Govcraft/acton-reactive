@@ -26,21 +26,14 @@ use crate::traits::ActonMessage;
 pub struct Envelope {
     /// The message contained in the envelope.
     pub message: Arc<dyn ActonMessage + Send + Sync + 'static>,
-    /// The return address for the message response.
-    pub reply_to: MessageAddress,
+    /// Direct sends share the recipient's exact mailbox for replies.
+    pub(crate) reply_to: Option<MessageAddress>,
     pub recipient: MessageAddress,
 }
 
 impl Envelope {
-    /// Creates a new envelope with the specified message, return address, and pool identifier.
-    ///
-    /// # Parameters
-    /// - `message`: The message to be carried in the envelope.
-    /// - `return_address`: The return address for the message response.
-    /// - `pool_id`: The identifier of the pool to which this envelope belongs, if any.
-    ///
-    /// # Returns
-    /// A new `Envelope` instance.
+    /// Keeps an explicit return address, even when both mailboxes have the
+    /// same name. A restart can give a new mailbox the old one's identity.
     pub fn new(
         message: Arc<dyn ActonMessage + Send + Sync + 'static>,
         reply_to: MessageAddress,
@@ -48,7 +41,19 @@ impl Envelope {
     ) -> Self {
         Self {
             message,
-            reply_to,
+            reply_to: Some(reply_to),
+            recipient,
+        }
+    }
+
+    /// Delivery and reply use the very same mailbox.
+    pub(crate) fn direct(
+        message: Arc<dyn ActonMessage + Send + Sync>,
+        recipient: MessageAddress,
+    ) -> Self {
+        Self {
+            message,
+            reply_to: None,
             recipient,
         }
     }

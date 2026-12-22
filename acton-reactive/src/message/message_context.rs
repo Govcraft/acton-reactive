@@ -39,7 +39,7 @@ pub struct MessageContext<S> {
     pub(crate) message: S,
     // A reply reverses the same two addresses. Build an outbound
     // envelope only if the handler actually asks for one.
-    sender: MessageAddress,
+    sender: Option<MessageAddress>,
     recipient: MessageAddress,
     cancellation: CancellationToken,
 }
@@ -96,10 +96,14 @@ impl<S> MessageContext<S> {
         self.ipc_context.as_ref()
     }
 
+    fn sender(&self) -> &MessageAddress {
+        self.sender.as_ref().unwrap_or(&self.recipient)
+    }
+
     /// Recreates the original route from the sender to this actor.
     pub fn origin_envelope(&self) -> OutboundEnvelope {
         OutboundEnvelope::new_with_recipient(
-            self.sender.clone(),
+            self.sender().clone(),
             self.recipient.clone(),
             self.cancellation.clone(),
         )
@@ -107,7 +111,7 @@ impl<S> MessageContext<S> {
 
     /// Addresses a reply from this actor to the sender.
     pub fn reply_envelope(&self) -> OutboundEnvelope {
-        self.new_envelope(&self.sender)
+        self.new_envelope(self.sender())
     }
 
     /// Addresses a message to another actor with this actor as the return address.
@@ -131,3 +135,47 @@ assert_impl_all!(MessageContext<u32>: Send);
 
 // IPC identity must not remove the unwind-safety guarantees of existing contexts.
 assert_impl_all!(MessageContext<u32>: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::mpsc;
+    use acton_ern::Ern;
+
+    #[test]
+    fn a_direct_delivery_reuses_the_recipient_for_both_directions() {
+        let address = MessageAddress::new(mpsc::channel(1).0, Ern::default());
+        let mail = Envelope::direct(Arc::new(7_u32), address.clone());
+        let ctx = MessageContext::<u32>::from_owned(mail, &CancellationToken::new()).unwrap();
+        for route in [ctx.origin_envelope(), ctx.reply_envelope()] {
+            assert!(route.reply_to().channel().same_channel(address.channel()));
+            assert!(route
+                .recipient()
+                .as_ref()
+                .unwrap()
+                .channel()
+                .same_channel(address.channel()));
+        }
+    }
+
+    #[test]
+    fn matching_names_do_not_merge_distinct_mailboxes() {
+        let id = Ern::default();
+        let first = MessageAddress::new(mpsc::channel(1).0, id.clone());
+        let next = MessageAddress::new(mpsc::channel(1).0, id);
+        let mail = Envelope::new(Arc::new(17_u32), first.clone(), next.clone());
+        let token = CancellationToken::new();
+        let borrowed = MessageContext::from_delivery(17_u32, &mail, &token);
+        let owned = MessageContext::<u32>::from_owned(mail, &token).unwrap();
+        for ctx in [owned, borrowed] {
+            let reply = ctx.reply_envelope();
+            assert!(reply.reply_to().channel().same_channel(next.channel()));
+            assert!(reply
+                .recipient()
+                .as_ref()
+                .unwrap()
+                .channel()
+                .same_channel(first.channel()));
+        }
+    }
+}
