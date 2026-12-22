@@ -38,6 +38,7 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `subscribed` | One application with a subscribed counter after one verified broadcast |
 | `roots` | One live counter with two individually registered handlers |
 | `roots_stopped` | One counter in the same population after stopping all counters and dropping their handles |
+| `roots_survivor` | One counter in the original population after stopping all but the last. Read total live bytes to see how much storage one survivor keeps. |
 | `wide` | One live counter with 16 handlers, verified through an early and the final registration |
 | `hooked` | The same 16 handlers and four lifecycle hooks |
 | `shared` | One live counter sharing the same two handlers through a `Behavior` |

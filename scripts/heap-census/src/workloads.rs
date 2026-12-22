@@ -16,6 +16,7 @@ pub const CASES: &[&str] = &[
     "subscribed",
     "roots",
     "roots_stopped",
+    "roots_survivor",
     "wide",
     "hooked",
     "shared",
@@ -455,10 +456,15 @@ async fn roots_stopped(run: &Experiment, app: &mut ActorRuntime) -> Sample {
         verify(handle, 0).await;
     }
     assert_eq!(app.actor_count(), actors.len());
+    // Keep the last, highest-indexed actor and retire all the earlier ones.
+    let survivor = (run.name == "roots_survivor").then(|| actors.pop().expect("one root"));
     for handle in actors {
         handle.stop().await.expect("stop root");
     }
-    assert_eq!(app.actor_count(), 0);
+    assert_eq!(app.actor_count(), usize::from(survivor.is_some()));
+    if let Some(live) = survivor {
+        verify(&live, 0).await;
+    }
     run.sample(profile, u64::from(run.count))
 }
 
@@ -549,7 +555,7 @@ async fn tasks(run: &Experiment, runtime: &Runtime) -> Sample {
 pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime) -> Sample {
     match run.name.as_str() {
         "systems" | "subscribed" => systems(run).await,
-        "roots_stopped" => roots_stopped(run, app).await,
+        "roots_stopped" | "roots_survivor" => roots_stopped(run, app).await,
         "roots" | "wide" | "hooked" | "shared" | "supervised" | "watched" => {
             population(run, app).await
         }

@@ -16,6 +16,7 @@ COUNTS = {
     "subscribed": 64,
     "roots": 1024,
     "roots_stopped": 1024,
+    "roots_survivor": 1024,
     "wide": 1024,
     "hooked": 1024,
     "shared": 1024,
