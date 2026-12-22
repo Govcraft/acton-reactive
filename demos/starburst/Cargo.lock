@@ -23,6 +23,7 @@ dependencies = [
  "parking_lot",
  "pin-project-lite",
  "portable-atomic",
+ "slab",
  "web-time",
 ]
 

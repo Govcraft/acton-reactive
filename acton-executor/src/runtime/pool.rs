@@ -1,3 +1,4 @@
+use slab::Slab;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -48,9 +49,13 @@ struct Turn {
 #[derive(Default)]
 struct Queue {
     next: u64,
-    ready: VecDeque<Key>,
-    tasks: Vec<Option<Entry>>,
-    free: Vec<usize>,
+    // A slot on this FIFO cannot be released until a worker takes it.
+    // Only external tickets and running turns need the generation as well.
+    ready: VecDeque<usize>,
+    tasks: Slab<Entry>,
+    // Bound the cost of trimming a sparse table as tasks finish. A
+    // long-lived task may prevent us from freeing the last occupied slot.
+    peak_tasks: usize,
     stopped: bool,
     driver: Option<Thread>,
     // Tasks stay FIFO. The most recently parked thread is most likely
@@ -73,29 +78,25 @@ impl Queue {
     fn reserve(&mut self) -> Key {
         let generation = self.next;
         self.next = generation.checked_add(1).expect("task IDs exhausted");
-        let slot = self.free.pop().unwrap_or(self.tasks.len());
+        let slot = self.tasks.vacant_key();
         Key { slot, generation }
     }
 
     fn insert(&mut self, key: Key, job: Job) {
-        let entry = Some(Entry {
+        let slot = self.tasks.insert(Entry {
             generation: key.generation,
             job: Some(job),
             ready: true,
             cancelled: false,
         });
-        if key.slot == self.tasks.len() {
-            self.tasks.push(entry);
-        } else {
-            self.tasks[key.slot] = entry;
-        }
-        self.ready.push_back(key);
+        debug_assert_eq!(slot, key.slot);
+        self.peak_tasks = self.peak_tasks.max(self.tasks.len());
+        self.ready.push_back(slot);
     }
 
     fn lookup(&mut self, key: Key) -> Option<&mut Entry> {
         self.tasks
-            .get_mut(key.slot)?
-            .as_mut()
+            .get_mut(key.slot)
             .filter(|entry| entry.generation == key.generation)
     }
 
@@ -103,17 +104,30 @@ impl Queue {
         // A running job keeps its slot until this call, except when
         // shutdown drains the entire table while the worker is polling.
         if self.lookup(key).is_some() {
-            self.tasks[key.slot] = None;
-            self.free.push(key.slot);
+            self.tasks.remove(key.slot);
+            // Keep small queues warm. Once a large burst drains wait
+            // for another substantial drop before trimming again. Live
+            // entries keep their indices and external tickets stay valid.
+            if self.tasks.capacity() > 512
+                && self.tasks.len() <= self.peak_tasks.div_ceil(4)
+                && self.ready.is_empty()
+            {
+                self.peak_tasks = self.tasks.len();
+                self.tasks.shrink_to_fit();
+                self.ready.shrink_to(64);
+            }
         }
     }
 
     fn take(&mut self) -> Option<Turn> {
-        let key = self.ready.pop_front()?;
-        let entry = self.lookup(key)?;
+        let slot = self.ready.pop_front()?;
+        let entry = &mut self.tasks[slot];
         entry.ready = false;
         Some(Turn {
-            key,
+            key: Key {
+                slot,
+                generation: entry.generation,
+            },
             job: entry.job.take()?,
             cancelled: entry.cancelled,
         })
@@ -161,7 +175,13 @@ impl Pool {
             queue.waking = Some(worker);
             drop(queue);
             self.work[worker].notify_one();
-        } else if let Some(driver) = queue.driver.clone() {
+        } else if let Some(driver) = &queue.driver {
+            // A sole driver checks the FIFO before parking and after
+            // every turn. Only the first job can find it asleep.
+            if queue.ready.len() > 1 {
+                return;
+            }
+            let driver = driver.clone();
             drop(queue);
             driver.unpark();
         } else {
@@ -227,7 +247,7 @@ impl Pool {
         }
         entry.ready = true;
         if entry.job.is_some() {
-            queue.ready.push_back(key);
+            queue.ready.push_back(key.slot);
             self.notify(queue);
         }
     }
@@ -249,7 +269,7 @@ impl Pool {
                 // Merge self-wakes with notifications from other threads.
                 entry.ready |= notified;
                 if entry.ready {
-                    queue.ready.push_back(turn.key);
+                    queue.ready.push_back(turn.key.slot);
                     // This worker is returning to the queue. There is no
                     // parallel work to offer if this is the only ready job.
                     if queue.ready.len() > 1 {
@@ -328,7 +348,7 @@ impl Pool {
         for waiter in &self.work {
             waiter.notify_all();
         }
-        for entry in tasks.into_iter().flatten() {
+        for (_, entry) in tasks {
             if let Some(job) = entry.job {
                 job.finish(Err(JoinError::Cancelled));
             }
@@ -369,5 +389,43 @@ impl Drop for Driver<'_> {
         if !queue.ready.is_empty() {
             self.0.summon(queue);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::{pending, ready};
+
+    #[test]
+    fn trimming_a_burst_preserves_live_slots_and_rejects_stale_tickets() {
+        let pool = Arc::new(Pool::new(0));
+        let first = pool.spawn(pending::<()>());
+        let retired = pool.spawn(ready(()));
+        for _ in 0..2048 {
+            drop(pool.spawn(ready(())));
+        }
+        let last = pool.spawn(pending::<()>());
+        while pool.tick() {}
+        assert_eq!(pool.lock().tasks.len(), 2);
+        assert!(!first.is_finished());
+        assert!(!last.is_finished());
+
+        last.abort();
+        assert!(pool.tick());
+        assert!(last.is_finished());
+        assert!(pool.lock().tasks.capacity() < 512);
+        let replacement = pool.spawn(pending::<()>());
+        assert!(pool.tick());
+        retired.abort();
+        assert!(!pool.tick());
+        assert!(!replacement.is_finished());
+        first.abort();
+        assert!(pool.tick());
+        assert!(first.is_finished());
+        assert!(!replacement.is_finished());
+        pool.stop();
+        assert!(replacement.is_finished());
+        assert!(pool.spawn(ready(())).is_finished());
     }
 }
