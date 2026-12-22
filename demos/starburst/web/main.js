@@ -1283,7 +1283,10 @@ async function open() {
         // It is on the way that it said it would take, or if that has
         // ended goes straight on from there. What is left of the last
         // error is made up for gently.
-        const since = (now - s.seenAt[star]) / 1000;
+        // A report may come in after the moment this frame is drawn for. The
+        // way close to a singularity bends so hard that a few milliseconds
+        // back along it would be somewhere else entirely.
+        const since = Math.max(0, now - s.seenAt[star]) / 1000;
         const over = since - way.lasts[star];
         let x;
         let y;
