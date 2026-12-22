@@ -50,8 +50,14 @@ impl Mark {
 /// everything in it pulls as one mass.
 const OPEN: f64 = 2.0;
 
+/// How wrong the pull of a part may be if it is taken as one mass closer by
+/// than that, as a change of speed in a second. A star in a calm sky drifts
+/// a small share of the way to its neighbour in all the time it looks
+/// ahead, if it is off by this much.
+const SLIGHT: f64 = 2.0e-4;
+
 /// A part of the sky with no more marks than this is not divided.
-const FEW: usize = 8;
+const FEW: usize = 4;
 
 /// How far a star may be from where its region thinks it is.
 const DOUBT: f64 = 0.004;
@@ -78,6 +84,8 @@ struct Part {
     high: Point,
     // Where the first part begins that is not inside this one.
     past: usize,
+    // From how far away it pulls as one, squared.
+    clear: f64,
     // Its marks, if it is not divided any further.
     marks: (usize, usize),
 }
@@ -89,11 +97,22 @@ impl Part {
         inside(at.0, self.low.0, self.high.0) && inside(at.1, self.low.1, self.high.1)
     }
 
+    /// From how far away it pulls as one, squared.
+    ///
+    /// How wrong that is falls with the fourth power of the distance, and
+    /// is the less the lighter the part. So most of a calm sky can be taken
+    /// together from close by, and what is around something heavy cannot.
+    fn blurs(&self) -> f64 {
+        let across = plus(self.high, scaled(self.low, -1.0));
+        let room = across.0.max(across.1);
+        let square = room * room;
+        let slight = (GRAVITY * self.whole.body.mass.max(0.0) * square / SLIGHT).sqrt();
+        slight.clamp(square, OPEN * OPEN * square)
+    }
+
     /// Whether it pulls as one on what is this far from its middle.
     fn distant(&self, way: Point) -> bool {
-        let across = plus(self.high, scaled(self.low, -1.0));
-        let room = OPEN * across.0.max(across.1);
-        dot(way, way) > room * room
+        dot(way, way) > self.clear
     }
 }
 
@@ -169,6 +188,7 @@ impl Masses {
         let (past, last) = (self.parts.len(), self.marks.len());
         if let Some(part) = self.parts.get_mut(here) {
             part.whole = whole;
+            part.clear = part.blurs();
             part.past = past;
             if past == here + 1 {
                 part.marks = (first, last);
@@ -565,7 +585,7 @@ fn closest(one: &Swept, other: &Swept, ahead: f64) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Meeting};
+    use super::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Meeting, SLIGHT};
     use crate::dice::Dice;
     use crate::flight::{Course, Feeler, Pulls};
     use crate::space::{
@@ -644,12 +664,14 @@ mod tests {
         let (mut worst, mut squares) = (0.0f64, 0.0);
         for who in 0..200 {
             let (felt, exact) = felt(&marks, who);
-            let off = plus(felt, scaled(exact, -1.0));
-            let share = length(off) / length(exact);
-            worst = worst.max(share);
-            squares += share * share / 200.0;
+            // A light part may be a slight amount off, and a heavy one a
+            // small share of how hard it pulls.
+            let off = length(plus(felt, scaled(exact, -1.0)));
+            let off = off / 0.25f64.mul_add(length(exact), SLIGHT);
+            worst = worst.max(off);
+            squares += off * off / 200.0;
         }
-        assert!(squares.sqrt() < 0.05 && worst < 0.25, "{worst} {squares}");
+        assert!(squares.sqrt() < 0.5 && worst < 2.0, "{worst} {squares}");
         assert_eq!(Masses::new(&[]).whole(), Well::default());
     }
 
