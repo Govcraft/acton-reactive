@@ -28,7 +28,6 @@ out.
 | Two stars becoming one | One sends the other all it has in an `Absorb` message and stops. The other adds it with `+=` |
 | A supernova | The star stops, and its shock and matter go out as messages |
 | A star forming again | Its cluster restarts it from a blueprint, of the gas that is left |
-| A slider changing every star | One broadcast through the broker |
 | The label beside the pointer | The star's reply to an `ask` |
 
 A cluster begins where eight stars have fallen together. The sky starts
@@ -50,8 +49,8 @@ gets away to form new ones.
 - Hold the pointer on a star to pour heat into it until it explodes.
 - Choose **One for all**, which starts the same sky over. Now every
   supernova makes its whole cluster form again.
-- Raise **Newborn giants** for more supernovae, and **Shock of a
-  supernova** until one sets off the next.
+- Move the **Stars** slider, which starts a new sky with that many
+  actors.
 - Point at a star to ask it for its mass, its elements and its
   supervisor.
 

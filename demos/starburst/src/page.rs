@@ -24,13 +24,6 @@ pub struct Field {
     troubles: UnboundedReceiver<String>,
 }
 
-/// The laws four dials stand for, in the order shock, cooling, giants and
-/// wind. A dial that is missing stays where it usually is.
-fn laws(dials: &[u32]) -> Laws {
-    let dial = |index: usize, usual: u32| dials.get(index).copied().unwrap_or(usual);
-    Laws::from_dials(dial(0, 30), dial(1, 4000), dial(2, 0), dial(3, 4))
-}
-
 #[wasm_bindgen]
 impl Field {
     /// Starts a sky of `stars` stars, `wide` times as wide as it is
@@ -38,7 +31,7 @@ impl Field {
     /// for one, 1 one for all, 2 rest for one. The same `seed` scatters
     /// the stars the same way.
     #[wasm_bindgen(constructor)]
-    pub fn open(stars: u32, wide: f64, care: u32, seed: u32, dials: &[u32]) -> Self {
+    pub fn open(stars: u32, wide: f64, care: u32, seed: u32) -> Self {
         let wide = wide.clamp(1.0 / WIDEST, WIDEST);
         let dawn = Dawn {
             wide,
@@ -54,7 +47,7 @@ impl Field {
         let (orders, desk) = unbounded_channel();
         let (reporter, reports) = unbounded_channel();
         let (complaints, troubles) = unbounded_channel();
-        let tending = tend(dawn, laws(dials), watch.clone(), desk, reporter);
+        let tending = tend(dawn, Laws::default(), watch.clone(), desk, reporter);
         drop(acton_web::spawn(async move {
             if let Err(trouble) = tending.await {
                 complaints.send(trouble.to_string()).ok();
@@ -100,13 +93,6 @@ impl Field {
     /// Pours heat into these stars: `percent` of what a star can take.
     pub fn heat(&self, stars: Vec<u32>, percent: u32) {
         self.order(Order::Heat(stars, f64::from(percent.min(400)) / 100.0));
-    }
-
-    /// Broadcasts new laws: the shock in percent, the cooling time in
-    /// milliseconds, the giants in percent and the wind in tenths of a
-    /// percent.
-    pub fn decree(&self, dials: &[u32]) {
-        self.order(Order::Decree(laws(dials)));
     }
 
     /// Asks one star to describe itself. The answer arrives through

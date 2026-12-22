@@ -270,7 +270,7 @@ h1 {
 
 .dials {
   display: grid;
-  grid-template-columns: minmax(9rem, 0.9fr) repeat(5, minmax(7rem, 1fr));
+  grid-template-columns: minmax(12rem, 26rem) auto;
   gap: 0.6rem clamp(1rem, 2.2vw, 2rem);
   align-items: center;
   padding: 0 var(--gutter);
@@ -356,16 +356,6 @@ input[type="range"]:focus-visible {
   outline-offset: 3px;
 }
 
-@media (max-width: 70rem) {
-  .dials {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .lead {
-    grid-column: 1 / -1;
-  }
-}
-
 /* A phone lets the page scroll. */
 @media (max-width: 40rem) {
   .page {
@@ -400,6 +390,6 @@ input[type="range"]:focus-visible {
   }
 
   .dials {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 }

@@ -444,8 +444,8 @@ async function open() {
   let height = 0;
 
   // The sky that is running, and what was asked of it.
-  const dials = ["shock", "cooling", "giants", "wind"].map($);
-  const dialled = () => Uint32Array.from(dials, (dial) => Number(dial.value));
+  const crowd = $("stars");
+  crowd.max = MOST;
   let field = null;
   let s = blank();
   let stars = 0;
@@ -458,13 +458,13 @@ async function open() {
     if (field) field.free();
     if (fresh || stars === 0) {
       seed = fresh ? crypto.getRandomValues(new Uint32Array(1))[0] : seed;
-      stars = Math.round(Math.min(MOST, Math.max(900, (canvas.clientWidth * canvas.clientHeight) / 190)));
+      stars = Number(crowd.value);
       wide = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
     }
     s = blank();
     looks.fill(-1);
     hover(-1);
-    field = new Field(stars, wide, care, seed, dialled());
+    field = new Field(stars, wide, care, seed);
     handledBefore = field.handled();
     rate = 0;
     notice.hidden = false;
@@ -879,21 +879,13 @@ async function open() {
     requestAnimationFrame(frame);
   }
 
-  // The dials change the laws of the sky that is running.
-  const spoken = {
-    shock: (v) => `${v}% of the limit`,
-    cooling: (v) => `${(v / 1000).toFixed(1)} s`,
-    giants: (v) => (Number(v) === 0 ? "none" : `${v}% of newborns`),
-    wind: (v) => `${(v / 10).toFixed(1)}% a beat`,
-  };
   const show = () => {
-    for (const dial of dials) $(`${dial.id}-out`).textContent = spoken[dial.id](Number(dial.value));
+    $("stars-out").textContent = whole.format(crowd.value);
     $("care-says").textContent = CARE[care].says;
   };
-  $("dials").addEventListener("input", () => {
-    show();
-    field.decree(dialled());
-  });
+  // Another number of stars means a new sky, once the slider is let go.
+  crowd.addEventListener("input", show);
+  crowd.addEventListener("change", () => dawn(true));
   // Another way to restart stars means another sky: the same one, again.
   $("care").addEventListener("change", (event) => {
     care = Number(event.target.value);
@@ -949,8 +941,10 @@ async function open() {
     }
   }
 
-  show();
   fit();
+  // As many as this window has room for, until someone chooses.
+  crowd.value = (canvas.clientWidth * canvas.clientHeight) / 190;
+  show();
   dawn(false);
   new ResizeObserver(fit).observe(canvas);
   // A hidden tab gets no frames, but the actors keep reporting.
