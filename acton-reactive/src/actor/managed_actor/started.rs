@@ -634,11 +634,6 @@ async fn terminate_children(children: Vec<crate::common::ActorHandle>, actor_id:
     trace!("All children stopped for actor: {}.", actor_id);
 }
 
-/// Returns the user's message type while retaining private IPC context in the envelope.
-fn dispatch_message_type(message: &dyn crate::traits::ActonMessage) -> TypeId {
-    dispatch_message_payload(message).type_id()
-}
-
 /// Borrows the user payload without discarding trusted routing context.
 fn dispatch_message_payload(
     message: &dyn crate::traits::ActonMessage,

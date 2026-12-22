@@ -48,10 +48,15 @@ impl<S> MessageContext<S> {
         S: ActonMessage + Clone,
     {
         #[cfg(feature = "ipc")]
-        if crate::common::ipc::security::message_context(envelope.message.as_ref()).is_some() {
-            let payload = crate::common::ipc::security::message_payload(envelope.message.as_ref());
-            let value = payload.as_any().downcast_ref::<S>()?.clone();
-            return Some(Self::from_delivery(value, &envelope, recipient));
+        if let Some((payload, context)) =
+            crate::common::ipc::security::routed_message(envelope.message.as_ref())
+        {
+            return Some(Self {
+                ipc_context: Some(context.clone()),
+                message: payload.as_any().downcast_ref::<S>()?.clone(),
+                sender: envelope.reply_to,
+                recipient,
+            });
         }
 
         Some(Self {

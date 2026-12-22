@@ -259,18 +259,19 @@ pub fn wrap_message(
     })
 }
 
+pub fn routed_message(
+    message: &dyn ActonMessage,
+) -> Option<(&dyn ActonMessage, &IpcConnectionContext)> {
+    let routed = message.as_any().downcast_ref::<RoutedIpcMessage>()?;
+    Some((routed.payload.as_ref(), &routed.context))
+}
+
 pub fn message_context(message: &dyn ActonMessage) -> Option<&IpcConnectionContext> {
-    message
-        .as_any()
-        .downcast_ref::<RoutedIpcMessage>()
-        .map(|routed| &routed.context)
+    routed_message(message).map(|(_, context)| context)
 }
 
 pub fn message_payload(message: &dyn ActonMessage) -> &dyn ActonMessage {
-    message
-        .as_any()
-        .downcast_ref::<RoutedIpcMessage>()
-        .map_or(message, |routed| routed.payload.as_ref())
+    routed_message(message).map_or(message, |(payload, _)| payload)
 }
 
 #[cfg(test)]

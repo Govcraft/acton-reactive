@@ -19,7 +19,7 @@ use super::super::behavior::Handlers;
 use super::pending::Pending;
 use super::reads::Reads;
 use super::LoopExit;
-use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
+use super::{dispatch_message_payload, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
 use crate::actor::{ActorRole, ManagedActor, TerminationReason};
@@ -90,25 +90,19 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
             Err(Interrupt::Closed) => return Turn::Closed(LoopExit::InboxClosed),
         };
 
-        // Preserve the routing addresses when unwrapping a broker message.
-        if let Some(request) = envelope
-            .message
-            .as_ref()
-            .as_any()
-            .downcast_ref::<BrokerRequestEnvelope>()
-        {
-            envelope.message = crate::message::Payload::Shared(request.message.clone());
-        }
-        #[cfg(feature = "ipc")]
-        if revoked(&envelope) {
+        let Some(type_id) = delivery_type(&mut envelope) else {
             return Turn::Continue;
-        }
-        let type_id = dispatch_message_type(envelope.message.as_ref());
-        if self.handle_supervision(type_id, &envelope) {
+        };
+        let reactor = self.handlers.reactor(type_id);
+        // Only ChildTerminated can have both a user handler and an
+        // internal restart decision. Other supervision notices are private.
+        if (reactor.is_none() || type_id == TypeId::of::<ChildTerminated>())
+            && self.handle_supervision(type_id, &envelope)
+        {
             return Turn::Continue;
         }
 
-        if let Some(reactor) = self.handlers.reactor(type_id) {
+        if let Some(reactor) = reactor {
             let writes = reactor.is_mutable();
             if writes && self.last_flush.is_some() {
                 self.flush().await;
@@ -270,6 +264,29 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Mo
         }
         true
     }
+}
+
+/// Ordinary mail needs a single type lookup. Unwrap at most one broker
+/// envelope and leave trusted IPC context attached to the delivery.
+#[inline]
+fn delivery_type(envelope: &mut Envelope) -> Option<TypeId> {
+    let mut id = envelope.message.as_ref().type_id();
+    if id == TypeId::of::<BrokerRequestEnvelope>() {
+        let request = envelope
+            .message
+            .as_ref()
+            .as_any()
+            .downcast_ref::<BrokerRequestEnvelope>()?;
+        envelope.message = crate::message::Payload::Shared(request.message.clone());
+        id = envelope.message.as_ref().type_id();
+    }
+    #[cfg(feature = "ipc")]
+    if let Some((payload, context)) =
+        crate::common::ipc::security::routed_message(envelope.message.as_ref())
+    {
+        return (!context.is_revoked()).then(|| payload.type_id());
+    }
+    Some(id)
 }
 
 #[cfg(feature = "ipc")]
