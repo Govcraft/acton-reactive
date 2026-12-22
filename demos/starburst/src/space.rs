@@ -55,8 +55,28 @@ const SHORTEST: f64 = 0.1;
 /// closest, in seconds.
 const GLANCE: f64 = 0.25;
 
+/// How close to an edge of the sky the first gas begins to flow along it.
+const SHORE: f64 = 0.15;
+
+/// How much of the way its stars go round a cluster takes on from one
+/// look at them to the next. The rest it keeps, as gas does that has gone
+/// round for long.
+const HABIT: f64 = 0.04;
+
 /// How fast each of the waves in the first gas flows.
-const CURRENT: f64 = 0.004;
+const CURRENT: f64 = 0.008;
+
+/// The speed at which things go round in the halo of dark matter that
+/// holds the sky together, well away from its middle.
+const HALO: f64 = 0.03;
+
+/// How far from the middle that pull is strongest, as a share of the way
+/// to the edge.
+const CORE: f64 = 1.0;
+
+/// How fast the first gas goes round in the halo, as a share of the speed
+/// that would keep it from falling in.
+const SPIN: f64 = 0.6;
 
 /// How far the pull of one free star on another reaches.
 pub const NEARBY: f64 = 0.065;
@@ -75,6 +95,10 @@ pub const GRAVITY: f64 = 6.0e-7;
 /// How many seconds a body far heavier than the stars around it takes to
 /// lose most of its speed to them. Nothing else ever slows a star down.
 const WAKE: f64 = 10.0;
+
+/// A body with one part in this many of the mass of its cluster is
+/// slowed as much as any.
+const CLUMP: f64 = 10.0;
 
 /// How many of the bodies that pull on a star it follows one by one.
 const CLOSE: usize = 4;
@@ -314,11 +338,19 @@ pub fn horizon(weight: f64) -> f64 {
     2.0 * GRAVITY * weight.max(0.0) / (LIGHT * LIGHT)
 }
 
+/// How wide a star of this mass is, as a share of the sun. That is how
+/// wide stars really are for as long as they burn hydrogen.
+pub fn width(mass: f64) -> f64 {
+    let mass = mass.max(1e-3);
+    mass.powf(if mass < 1.0 { 0.8 } else { 0.57 })
+}
+
 /// How close to a singularity its pull tears a star of this mass apart
-/// and takes it in, however fast that is. It is far more than its size.
+/// and takes it in, however fast that is. It is far more than its size,
+/// and further out for a wide star than for a small one.
 pub fn tears(weight: f64, mass: f64) -> f64 {
     let times = weight.max(0.0) / mass.max(1e-3);
-    horizon(weight).max(TOUCH * times.cbrt().max(1.0))
+    horizon(weight).max(TOUCH * width(mass) * times.cbrt().max(1.0))
 }
 
 /// When two bodies are closest within the next `ahead` seconds, each at
@@ -510,6 +542,30 @@ pub fn apart(at: Point, sky: Extent, mass: f64) -> Point {
     (along(at.0, half.0), along(at.1, half.1))
 }
 
+/// Where a place is in the halo: how far off its middle each way, in
+/// lengths of its core, and how long those are.
+fn depth(at: Point, sky: Extent) -> (Point, Point) {
+    let core = (
+        CORE * sky.wide.max(0.01) / 2.0,
+        CORE * sky.tall.max(0.01) / 2.0,
+    );
+    let off = |at: f64, side: f64, core: f64| (at - side / 2.0) / core;
+    let off = (off(at.0, sky.wide, core.0), off(at.1, sky.tall, core.1));
+    (off, core)
+}
+
+/// How the dark matter in the sky pulls on a body at this place.
+///
+/// Nobody sees it, and it takes no part in anything else. Like the halo
+/// round a real galaxy it is far wider than the stars in it, so it pulls
+/// gently and towards the middle of the sky. What flies off comes back
+/// before it reaches the edge.
+pub fn halo(at: Point, sky: Extent) -> Point {
+    let (off, core) = depth(at, sky);
+    let pull = -HALO * HALO / (1.0 + dot(off, off));
+    (pull * off.0 / core.0, pull * off.1 / core.1)
+}
+
 /// Where a star is after some time, how fast it moves, and how much that
 /// changes in a second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -582,28 +638,45 @@ pub fn stride(usual: Duration, speed: Point, pull: f64) -> Duration {
 /// close together begin to move alike, and those of one whirl go round
 /// it, which is what makes the clusters they fall into turn.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Currents(Vec<(Point, f64)>);
+pub struct Currents {
+    waves: Vec<(Point, f64)>,
+    sky: Extent,
+}
 
 impl Currents {
     /// Currents as the dice fall: waves that cross the sky every way.
-    pub fn new(dice: &mut Dice) -> Self {
+    pub fn new(sky: Extent, dice: &mut Dice) -> Self {
         let waves = (0..8).map(|_| {
             let length = 0.4f64.mul_add(dice.roll(), 0.2);
             let (sin, cos) = (TAU * dice.roll()).sin_cos();
             let turns = TAU / length;
             ((turns * cos, turns * sin), TAU * dice.roll())
         });
-        Self(waves.collect())
+        Self {
+            waves: waves.collect(),
+            sky,
+        }
     }
 
-    /// How fast the gas flows at this place, and which way.
+    /// How fast the gas flows at this place, and which way: all of it
+    /// slowly round the middle of the halo, and here and there its own
+    /// way.
     pub fn at(&self, place: Point) -> Point {
-        self.0.iter().fold((0.0, 0.0), |(x, y), (wave, phase)| {
+        let (off, _) = depth(place, self.sky);
+        let whirl = SPIN * HALO / (1.0 + dot(off, off)).sqrt();
+        let round = (-off.1 * whirl, off.0 * whirl);
+        let (x, y) = self.waves.iter().fold(round, |(x, y), (wave, phase)| {
             let height = wave.0.mul_add(place.0, wave.1.mul_add(place.1, *phase));
             let flow = CURRENT * height.cos() / wave.0.hypot(wave.1).max(1e-9);
             // It flows along the crests, so it never piles up.
             (wave.1.mul_add(flow, x), wave.0.mul_add(-flow, y))
-        })
+        });
+        // None of it comes from beyond the edge or goes there.
+        let shore = |at: f64, side: f64| (at.min(side - at) / SHORE).clamp(0.0, 1.0);
+        (
+            x * shore(place.0, self.sky.wide),
+            y * shore(place.1, self.sky.tall),
+        )
     }
 }
 
@@ -781,12 +854,40 @@ impl Gathering {
         Well::spread(self.body, self.speed, self.radius.max(SOFT))
     }
 
-    /// How fast the gas among its stars moves at a place: with the
-    /// cluster, and round its middle the way most of the stars go. Gas
-    /// that did not go round would have fallen in long ago.
-    pub fn swirl(&self, at: Point) -> Point {
+    /// The same cluster a little after it was `before`.
+    ///
+    /// Which way it turns changes slowly. When about as many of its stars
+    /// go one way as the other, chance would turn it round again and again,
+    /// and what forms in it would never go round together.
+    #[must_use]
+    pub fn after(self, before: Self) -> Self {
+        Self {
+            turning: HABIT.mul_add(self.turning - before.turning, before.turning),
+            ..self
+        }
+    }
+
+    /// How fast the gas among its stars moves at a place, given what
+    /// pulls there: with the cluster, and round its middle the way most of
+    /// the stars go. Gas that did not go round would have fallen in long
+    /// ago. The more mass a singularity in the middle holds, the faster
+    /// the gas close to it goes round.
+    pub fn swirl(&self, at: Point, wells: &[Well]) -> Point {
+        let from = plus(at, scaled(self.body.at, -1.0));
+        let far = dot(from, from).sqrt().max(1e-9);
+        let bend = wells
+            .iter()
+            .fold((0.0, 0.0), |sum, well| well.adds(sum, at));
+        // The pull that a circle of this size takes at that speed.
+        let pace = (-dot(bend, from)).max(0.0).sqrt().copysign(self.turning) / far;
+        plus(self.speed, scaled((-from.1, from.0), pace))
+    }
+
+    /// How fast the stars at a place move, taken together. That is less
+    /// than it takes for a circle as long as some go the other way.
+    fn stream(&self, at: Point) -> Point {
         let round = self.well().orbit(at);
-        between(self.speed, round, 1.0f64.copysign(self.turning))
+        between(self.speed, round, self.turning.clamp(-1.0, 1.0))
     }
 
     /// Whether this cluster and one that pulls on it are to be one: they
@@ -807,15 +908,15 @@ impl Gathering {
 
     /// How much the lighter stars slow a body among them in a second.
     ///
-    /// They fall together behind it as it passes and pull it back. That
-    /// is nothing for a star like the others. A singularity of many suns
-    /// loses its speed to them and sinks to the middle.
+    /// They fall together behind it as it passes and pull it back, until
+    /// it moves along with them. So one that goes round with the others
+    /// keeps going round. It is nothing for a star like the others, and
+    /// more the more of the cluster the body makes up: a singularity of
+    /// many suns loses its speed to them and sinks to the middle.
     pub fn wake(&self, body: Body, speed: Point) -> Point {
-        let slowed = sinks(body.mass) / WAKE;
-        (
-            (self.speed.0 - speed.0) * slowed,
-            (self.speed.1 - speed.1) * slowed,
-        )
+        let share = (CLUMP * body.mass / self.body.mass.max(1e-9)).min(1.0);
+        let apart = plus(self.stream(body.at), scaled(speed, -1.0));
+        scaled(apart, sinks(body.mass) * share / WAKE)
     }
 }
 
@@ -942,11 +1043,11 @@ impl Add for Bulk {
 #[cfg(test)]
 mod tests {
     use super::{
-        apart, approach, captures, dot, drift, fly, force, gathered, horizon, huddle, middle, plus,
-        pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, Body, Bulk,
-        Currents, Dice, Duration, Extent, Flight, Gathering, Matter, Point, Pulls, Swarm, Well,
-        BLAST, CLOSE, COMMON, DENSITY, GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY, SHORTEST, SOFT,
-        SPIRAL, SQUARE, TIGHT, TOUCH,
+        apart, approach, captures, dot, drift, fly, force, gathered, halo, horizon, huddle, middle,
+        plus, pull, scaled, scatter, shove, sinks, span, spiral, spirals, stride, tears, width,
+        Body, Bulk, Currents, Dice, Duration, Extent, Flight, Gathering, Matter, Point, Pulls,
+        Swarm, Well, BLAST, CLOSE, COMMON, DENSITY, GRAVITY, HEFT, HUDDLE, KICK, LIGHT, NEARBY,
+        SHORTEST, SOFT, SPIRAL, SQUARE, TIGHT, TOUCH,
     };
     use crate::stellar::steps;
 
@@ -1273,7 +1374,7 @@ mod tests {
         let circling = cluster.well().orbit((0.52, 0.5)).1;
         assert!(close(cluster.turning, 0.02 / circling));
         // Its gas goes round no faster than in a circle.
-        let swirl = cluster.swirl((0.52, 0.5));
+        let swirl = cluster.swirl((0.52, 0.5), &[cluster.well()]);
         assert!(close(swirl.0, 0.01) && close(swirl.1, circling));
         // The other way round, it turns the other way.
         let other = [
@@ -1282,7 +1383,10 @@ mod tests {
         ];
         let other = gathered(&other);
         assert!(close(other.turning, -cluster.turning));
-        assert!(close(other.swirl((0.52, 0.5)).1, -circling));
+        assert!(close(
+            other.swirl((0.52, 0.5), &[other.well()]).1,
+            -circling
+        ));
         // Two that only fall towards each other turn no way at all. Their
         // gas goes round all the same, or it would fall in.
         let falling = gathered(&[
@@ -1290,10 +1394,12 @@ mod tests {
             star(0.48, 0.5, 1.0, (0.03, 0.0)),
         ]);
         assert!(close(falling.turning, 0.0));
-        assert_eq!(
-            falling.swirl((0.5, 0.53)),
-            falling.well().orbit((0.5, 0.53))
+        let at = (0.5, 0.53);
+        let (gas, circle) = (
+            falling.swirl(at, &[falling.well()]),
+            falling.well().orbit(at),
         );
+        assert!(close(gas.0, circle.0) && close(gas.1, circle.1));
         // A heavy star counts for more, and stars on top of each other
         // still make a cluster of some size.
         let uneven = gathered(&[
@@ -1348,11 +1454,24 @@ mod tests {
         let light = Body { at, mass: COMMON };
         let slowed = turning.wake(light, (0.3, 0.2));
         assert!(close(slowed.0, 0.0) && close(slowed.1, 0.0));
-        // One that gives up its way round falls in, and stays with the
-        // cluster wherever that goes.
+        // A light giant among many is slowed less than a singularity that
+        // makes up much of its cluster.
+        let push = |mass: f64| {
+            let push = turning.wake(Body { at, mass }, turning.speed);
+            dot(push, push).sqrt()
+        };
+        assert!(push(4.0) < 0.4 * push(20.0), "{} {}", push(4.0), push(20.0));
+        // Where all go round, it goes round with them.
+        let along = turning.wake(Body { at, mass: 50.0 }, turning.well().orbit(at));
+        assert!(close(along.0, 0.0) && close(along.1, 0.0));
+        // Where they do not, it gives up its way round and falls in, and
+        // stays with the cluster wherever that goes.
+        let mut hub = Gathering {
+            turning: 0.0,
+            ..turning
+        };
         let mut body = Body { at, mass: 50.0 };
-        let mut speed = turning.swirl(at);
-        let mut hub = turning;
+        let mut speed = turning.well().orbit(at);
         // Fifty seconds, a shortest beat at a time.
         for _ in 0..500 {
             let pulls = Pulls {
@@ -1464,10 +1583,11 @@ mod tests {
         assert!(close(away, LIGHT));
         assert!(horizon(2.1) < TOUCH / 5.0 && close(horizon(-1.0), 0.0));
         // Eight times the mass of a star reaches twice as far.
-        assert!(close(tears(4.0, 0.5), 2.0 * TOUCH));
-        assert!(tears(40.0, 0.5) > tears(4.0, 0.5));
-        assert!(tears(4.0, 0.1) > tears(4.0, 0.5));
-        assert!(close(tears(0.2, 0.5), TOUCH));
+        assert!(close(width(1.0), 1.0) && close(tears(1.0, 1.0), TOUCH));
+        assert!(close(tears(8.0, 1.0), 2.0 * TOUCH));
+        // A small star is denser, and gets closer in one piece.
+        assert!(tears(4.0, 0.1) < tears(4.0, 0.5) && tears(4.0, 0.5) < tears(4.0, 3.0));
+        assert!(close(tears(0.2, 0.5), TOUCH * width(0.5)));
         // Nothing crosses the horizon and gets away.
         assert!(tears(1000.0, 50.0) >= horizon(1000.0));
     }
@@ -1597,15 +1717,132 @@ mod tests {
 
     #[test]
     fn stars_that_begin_close_together_begin_to_move_alike() {
-        let currents = Currents::new(&mut Dice::new(3));
+        let currents = Currents::new(SKY, &mut Dice::new(3));
         let here = currents.at((0.5, 0.5));
         assert!(span(here, currents.at((0.503, 0.5))) < 0.2 * span(here, (0.0, 0.0)));
-        let paces: Vec<f64> = (0..100u32)
-            .map(|step| currents.at((f64::from(step) / 60.0, 0.3)))
-            .map(|(x, y)| x.hypot(y))
+        let places = || (0..400u32).map(|n| (f64::from(n % 20), f64::from(n / 20)));
+        let all: Vec<(Point, Point)> = places()
+            .map(|(col, row)| ((col + 0.5) / 20.0 * SKY.wide, (row + 0.5) / 20.0 * SKY.tall))
+            .map(|at| (at, currents.at(at)))
             .collect();
-        assert!(paces.iter().all(|pace| *pace <= 0.033), "{paces:?}");
-        assert!(paces.iter().any(|pace| *pace > 0.004), "{paces:?}");
+        let pace = |speed: Point| dot(speed, speed).sqrt();
+        assert!(all.iter().all(|(_, speed)| pace(*speed) < LIGHT / 2.0));
+        assert!(all.iter().any(|(_, speed)| pace(*speed) > 0.004));
+        // Taken together it goes round the middle of the sky.
+        let round: f64 = all
+            .iter()
+            .map(|((x, y), (vx, vy))| (x - SKY.wide / 2.0) * vy - (y - SKY.tall / 2.0) * vx)
+            .sum();
+        assert!(round > 0.0, "{round}");
+        // Nothing flows over an edge.
+        for step in 0..20u32 {
+            let along = f64::from(step) / 20.0;
+            assert!(close(currents.at((0.0, along)).0, 0.0));
+            assert!(close(currents.at((SKY.wide, along)).0, 0.0));
+            assert!(close(currents.at((along, 0.0)).1, 0.0));
+            assert!(close(currents.at((along, SKY.tall)).1, 0.0));
+        }
+    }
+
+    #[test]
+    fn dark_matter_holds_the_sky_together_but_gently() {
+        let middle = (SKY.wide / 2.0, SKY.tall / 2.0);
+        assert!(close(halo(middle, SKY).0, 0.0) && close(halo(middle, SKY).1, 0.0));
+        assert!(halo((0.1, 0.9), SKY).0 > 0.0 && halo((0.1, 0.9), SKY).1 < 0.0);
+        // A small cluster pulls harder on the stars close to it.
+        let cluster = Well::of(
+            Body {
+                at: (0.35, 0.3),
+                mass: 60.0,
+            },
+            (0.0, 0.0),
+        );
+        let cluster = cluster.adds((0.0, 0.0), (0.3, 0.3));
+        let dark = halo((0.3, 0.3), SKY);
+        assert!(dot(dark, dark).sqrt() < 0.2 * dot(cluster, cluster).sqrt());
+        // What flies off from the middle turns round before the edge, and
+        // comes back as fast as it left.
+        for way in [(0.02, 0.0), (0.0, -0.02), (0.014, 0.014)] {
+            let (mut at, mut speed, mut least) = (middle, way, f64::MAX);
+            for _ in 0..4000 {
+                let pulls = Pulls {
+                    steady: halo(at, SKY),
+                    ..Pulls::default()
+                };
+                let flight = fly(at, speed, &pulls, SHORTEST / 4.0, SKY);
+                (at, speed) = (flight.at, flight.speed);
+                let edge = at.0.min(SKY.wide - at.0).min(at.1).min(SKY.tall - at.1);
+                least = least.min(edge);
+            }
+            assert!(least > 0.02, "{way:?} came as close as {least}");
+        }
+    }
+
+    #[test]
+    fn a_cluster_keeps_the_way_it_turns() {
+        let turns = |turning: f64| Gathering {
+            turning,
+            radius: 0.05,
+            ..Gathering::default()
+        };
+        // Chance alone does not turn it round.
+        let mut hub = turns(0.3);
+        for look in 0..20u32 {
+            hub = turns(if look % 2 == 0 { -0.2 } else { 0.1 }).after(hub);
+        }
+        assert!(hub.turning > 0.0, "{}", hub.turning);
+        assert!(close(hub.radius, 0.05));
+        // When its stars go the other way for good, so does the gas.
+        for _ in 0..100 {
+            hub = turns(-0.4).after(hub);
+        }
+        assert!(hub.turning < -0.3, "{}", hub.turning);
+    }
+
+    #[test]
+    fn gas_goes_round_faster_close_to_a_singularity() {
+        let hub = Gathering {
+            body: Body {
+                at: (0.5, 0.5),
+                mass: 200.0,
+            },
+            radius: 0.05,
+            turning: 0.2,
+            ..Gathering::default()
+        };
+        let hole = Well::of(
+            Body {
+                at: (0.5, 0.5),
+                mass: 100.0,
+            },
+            (0.0, 0.0),
+        );
+        let rest = Well {
+            body: Body {
+                mass: 100.0,
+                ..hub.body
+            },
+            ..hub.well()
+        };
+        let at = (0.52, 0.5);
+        let (even, heavy) = (hub.swirl(at, &[hub.well()]), hub.swirl(at, &[hole, rest]));
+        assert!(heavy.1 > 1.5 * even.1, "{heavy:?} {even:?}");
+        // A star that forms there goes round for good.
+        let (mut here, mut speed) = (at, heavy);
+        for _ in 0..200 {
+            let flight = fly(
+                here,
+                speed,
+                &Pulls::of(here, vec![hole, rest]),
+                SHORTEST,
+                SKY,
+            );
+            (here, speed) = (flight.at, flight.speed);
+            assert!(
+                (0.018..0.022).contains(&span(here, hub.body.at)),
+                "{here:?}"
+            );
+        }
     }
 
     #[test]

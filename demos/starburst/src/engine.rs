@@ -36,8 +36,8 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    apart, approach, captures, fly, force, gathered, huddle, scaled, shove, span, spirals, stride,
-    tears, Body, Bulk, Care, Currents, Extent, Gathering, Point, Pulls, Swarm, Well, BLAST,
+    apart, approach, captures, fly, force, gathered, halo, huddle, scaled, shove, span, spirals,
+    stride, tears, Body, Bulk, Care, Currents, Extent, Gathering, Point, Pulls, Swarm, Well, BLAST,
     CLEARANCE, COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
@@ -2080,17 +2080,34 @@ impl Region {
                 .into_iter()
                 .fold((0.0, 0.0), |sum, other| other.well.adds(sum, at))
         };
-        let around = apart(
-            at,
-            self.extent,
-            wells.iter().map(|well| well.body.mass).sum(),
-        );
+        // What holds itself together does not expand. Did a cluster count
+        // its own mass, it would push itself to the edge of the sky, the
+        // harder the heavier the singularity in it.
+        let elsewhere = if self.around.is_some() {
+            &self.outside
+        } else {
+            &wells
+        };
+        let mass = elsewhere.iter().map(|well| well.body.mass).sum();
+        let around = apart(at, self.extent, mass);
         let mut pulls = Pulls::along(at, here.speed, here.next, wells);
-        for (x, y) in [steady, around] {
+        for (x, y) in [steady, around, halo(at, self.extent)] {
             pulls.steady = (pulls.steady.0 + x, pulls.steady.1 + y);
         }
         let as_told = |star: u32| Some((star, chart.well(star, now)?));
         (pulls, names.into_iter().filter_map(as_told).collect())
+    }
+
+    /// What pulls inside this cluster: its heaviest singularities, and
+    /// all the rest as one mass.
+    fn within(&self, now: Instant) -> Vec<Well> {
+        let (hub, giants) = (self.hub.well(), &self.giants);
+        let rest = Well {
+            body: self.chart.rest(hub.body, giants.iter()),
+            ..hub
+        };
+        let giants = giants.iter().filter_map(|star| self.chart.well(*star, now));
+        giants.chain([rest]).collect()
     }
 
     /// The cluster in it that holds this star, if that is too slow to get
@@ -2712,7 +2729,7 @@ impl Making {
             let (sin, cos) = (TAU * model.dice.roll()).sin_cos();
             let middle = model.hub.body.at;
             let at = (far.mul_add(cos, middle.0), far.mul_add(sin, middle.1));
-            (at, model.hub.swirl(at))
+            (at, model.hub.swirl(at, &model.within(Instant::now())))
         } else {
             let at = model.extent.anywhere(&mut model.dice);
             (at, model.currents.at(at))
@@ -2918,7 +2935,7 @@ impl Making {
         let model = &mut actor.model;
         let living = model.chart.swarm.len();
         if living > 0 {
-            model.hub = model.chart.count();
+            model.hub = model.chart.count().after(model.hub);
             model.counted_at = Some(Instant::now());
             // The gas lies among the stars and pulls as they do.
             model.hub.body.mass += model.gas.mass();
@@ -3160,7 +3177,7 @@ async fn begin(
     sky.model.laws = laws;
     sky.model.dice = Dice::new(u64::from(dawn.seed) ^ 0x5350_4143_4500_0000);
     let mut dice = Dice::new(u64::from(dawn.seed) ^ 0x4441_574e_0000_0000);
-    let currents = Currents::new(&mut dice);
+    let currents = Currents::new(dawn.extent, &mut dice);
     sky.model.currents = currents.clone();
     making.equip(&mut sky);
     sky.after_start(move |actor| {
@@ -3278,9 +3295,9 @@ pub async fn tend(
 #[cfg(test)]
 mod tests {
     use super::{
-        begin, tell, unbounded_channel, ActorHandle, Body, Bulk, Care, Chart, Dawn, Enrol, Extent,
-        Find, Found, Gone, Instant, Kind, Laws, Left, Light, Matter, Sighting, Star, Watch, Where,
-        NEARBY,
+        begin, fly, tell, unbounded_channel, ActorHandle, Body, Bulk, Care, Chart, Dawn, Enrol,
+        Extent, Find, Found, Gathering, Gone, Instant, Kind, Laws, Left, Light, Matter, Point,
+        Region, Sighting, Star, Watch, Well, Where, NEARBY,
     };
     use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
     use acton_test::prelude::*;
@@ -3348,6 +3365,49 @@ mod tests {
         let still = who(&sky, 0).await.expect("it stays");
         assert_eq!(still.id(), after.id());
         app.shutdown_all().await.expect("the sky ends");
+    }
+
+    #[acton_test]
+    async fn a_heavy_cluster_drifts_to_the_middle_of_the_sky_and_not_to_its_edge() {
+        let mut app = ActonApp::launch_async().await;
+        let sky = app.new_actor::<Region>().start().await;
+        let extent = wide(1.6);
+        let hub = |at: Point, mass: f64| Gathering {
+            body: Body { at, mass },
+            radius: 0.05,
+            ..Gathering::default()
+        };
+        // A star in the very middle of a cluster is pulled by nothing in it.
+        let at = (1.3, 0.8);
+        let here = Where {
+            star: 1,
+            body: Body { at, mass: 0.4 },
+            speed: (0.0, 0.0),
+            bend: (0.0, 0.0),
+            kind: Kind::Star,
+            mass: 0.4,
+            next: 1.0,
+        };
+        let pulled = |own: f64, outside: Vec<Well>| {
+            let region = Region {
+                around: Some(Arc::new(sky.clone())),
+                hub: hub(at, own),
+                outside,
+                extent,
+                ..Region::default()
+            };
+            let (pulls, _) = region.pulls(&here, &[], Instant::now());
+            // Where it goes in a while, if it starts at rest.
+            let gone = fly(at, (0.0, 0.0), &pulls, 1.0, extent).at;
+            (gone.0 - at.0, gone.1 - at.1)
+        };
+        let (light, heavy) = (pulled(50.0, vec![]), pulled(5000.0, vec![]));
+        assert!(light.0 < 0.0 && light.1 < 0.0, "{light:?}");
+        assert!(heavy.0 < 0.0 && heavy.1 < 0.0, "{heavy:?}");
+        // Another one draws it closer.
+        let other = pulled(5000.0, vec![hub((0.9, 0.6), 1000.0).well()]);
+        assert!(other.0 < heavy.0, "{other:?} {heavy:?}");
+        app.shutdown_all().await.expect("the runtime stops");
     }
 
     #[test]
