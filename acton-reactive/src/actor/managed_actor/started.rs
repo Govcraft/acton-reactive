@@ -286,8 +286,8 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
             }
         };
 
-        // On the heap, so that an actor reserves no room for its end.
-        Box::pin(self.finish(termination_reason)).await;
+        // Cleanup reuses the space occupied by the completed message loop.
+        self.finish(termination_reason).await;
     }
 
     /// Cleans up after the message loop and tells the parent why it ended.
@@ -431,7 +431,11 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
         #[cfg(feature = "ipc")]
         self.forget_children_ipc_names();
 
-        terminate_children(self.shutdown_child_handles(late_arrivals), self.id()).await;
+        let children = self.shutdown_child_handles(late_arrivals);
+        if !children.is_empty() {
+            // Only a parent needs space for concurrent child shutdown.
+            Box::pin(terminate_children(children, self.id())).await;
+        }
         run_lifecycle_hook!(self, after_stop, "after_stop");
     }
 }
@@ -541,53 +545,50 @@ async fn terminate_children(children: Vec<crate::common::ActorHandle>, actor_id:
 
     let timeout_ms = CONFIG.timeouts.actor_shutdown;
 
-    let stop_futures: Vec<_> = children
-        .into_iter()
-        .map(|child_handle| {
-            async move {
-                trace!("Sending stop signal to child: {}", child_handle.id());
-                // Not `stop()`: this is a cascade, so the child must record
-                // `ParentShutdown` rather than `Normal`. Otherwise a `Permanent`
-                // child reads as a normal termination worth restarting, and a
-                // supervisor shutting down restarts the children it is stopping.
-                let stop_res = timeout(
-                    Duration::from_millis(timeout_ms),
-                    child_handle.stop_for_parent_shutdown(),
-                )
-                .await;
-                match stop_res {
-                    Ok(Ok(())) => {
-                        trace!(
-                            "Stop signal sent to and child {} shut down successfully.",
-                            child_handle.id()
-                        );
-                        ChildStopResult::Success
+    let stop_futures = children.into_iter().map(|child_handle| {
+        async move {
+            trace!("Sending stop signal to child: {}", child_handle.id());
+            // Not `stop()`: this is a cascade, so the child must record
+            // `ParentShutdown` rather than `Normal`. Otherwise a `Permanent`
+            // child reads as a normal termination worth restarting, and a
+            // supervisor shutting down restarts the children it is stopping.
+            let stop_res = timeout(
+                Duration::from_millis(timeout_ms),
+                child_handle.stop_for_parent_shutdown(),
+            )
+            .await;
+            match stop_res {
+                Ok(Ok(())) => {
+                    trace!(
+                        "Stop signal sent to and child {} shut down successfully.",
+                        child_handle.id()
+                    );
+                    ChildStopResult::Success
+                }
+                Ok(Err(e)) => {
+                    trace!(
+                        "Stop signal to child {} returned error: {:?}",
+                        child_handle.id(),
+                        e
+                    );
+                    ChildStopResult::Error {
+                        child_id: child_handle.id().to_string(),
+                        error: format!("{e:?}"),
                     }
-                    Ok(Err(e)) => {
-                        trace!(
-                            "Stop signal to child {} returned error: {:?}",
-                            child_handle.id(),
-                            e
-                        );
-                        ChildStopResult::Error {
-                            child_id: child_handle.id().to_string(),
-                            error: format!("{e:?}"),
-                        }
-                    }
-                    Err(_) => {
-                        trace!(
-                            "Shutdown timeout for child {} after {} ms",
-                            child_handle.id(),
-                            timeout_ms
-                        );
-                        ChildStopResult::Timeout {
-                            child_id: child_handle.id().to_string(),
-                        }
+                }
+                Err(_) => {
+                    trace!(
+                        "Shutdown timeout for child {} after {} ms",
+                        child_handle.id(),
+                        timeout_ms
+                    );
+                    ChildStopResult::Timeout {
+                        child_id: child_handle.id().to_string(),
                     }
                 }
             }
-        })
-        .collect();
+        }
+    });
 
     let results = join_all(stop_futures).await;
 

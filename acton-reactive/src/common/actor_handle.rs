@@ -505,7 +505,7 @@ impl ActorHandle {
     /// message sent, because that message is the sole thing that decides which
     /// [`TerminationReason`](crate::actor::TerminationReason) the actor records.
     async fn stop_with_signal<M: ActonMessage + 'static>(&self, signal: M) -> anyhow::Result<()> {
-        let tracker = self.tracker();
+        let tracker = &self.0.tracker;
         // A builder registers its handle before start. Stop must also work
         // when that builder still owns a full inbox, or before_start is
         // suspended. Closing serializes with start's conditional registration.
@@ -518,11 +518,8 @@ impl ActorHandle {
             return Ok(());
         }
 
-        // Create an envelope to send the signal from self to self.
-        let self_envelope = self.create_envelope(Some(self.reply_address()));
-
         trace!(actor = %self.0.address.id(), signal = ?signal, "Sending stop signal");
-        self_envelope.send(signal).await;
+        self.send(signal).await;
 
         // Wait for the actor's main task and any tracked tasks to finish.
         tracker.wait().await;
