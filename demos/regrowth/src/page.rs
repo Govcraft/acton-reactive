@@ -30,7 +30,7 @@ impl Slide {
         fingers: Vec<u32>,
         row: u32,
         finger_row: u32,
-    ) -> Self {
+    ) -> Result<Self, JsError> {
         Self::of(slide(&Sizes {
             villi,
             cysts,
@@ -45,7 +45,7 @@ impl Slide {
     /// goes from one fork to the next and comes before its `branches`, each
     /// of which comes with all of its own. The segments are numbered in this
     /// order, outwards from the cell body.
-    pub fn nerve(segments: &[u32], branches: &[u32]) -> Self {
+    pub fn nerve(segments: &[u32], branches: &[u32]) -> Result<Self, JsError> {
         let both = segments.iter().zip(branches);
         let stretches: Vec<Stretch> = both
             .map(|(&segments, &branches)| Stretch { segments, branches })
@@ -87,20 +87,23 @@ impl Slide {
 
 impl Slide {
     /// Starts these cells with all their supervisors.
-    fn of(group: Group) -> Self {
+    fn of(group: Group) -> Result<Self, JsError> {
+        group.check()?;
         let pace = Pace::default();
         let (watch, seen) = unbounded_channel();
         let (pokes, mut orders) = unbounded_channel();
         let begun = pace.clone();
         acton_web::spawn(async move {
             let mut app = ActonApp::launch_async().await;
-            let slide = prepare(&mut app, group, begun, watch).await;
+            let Ok(slide) = prepare(&mut app, group, begun, watch).await else {
+                return;
+            };
             while let Some(poke) = orders.recv().await {
                 slide.send(poke).await;
             }
             // The page has let go of the slide.
             app.shutdown_all().await.ok();
         });
-        Self { pokes, seen, pace }
+        Ok(Self { pokes, seen, pace })
     }
 }

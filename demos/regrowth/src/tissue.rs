@@ -1,6 +1,6 @@
 //! The actors: cells, and the supervisors that look after groups of them.
 
-use crate::growth::{Group, Growth, Rule, GROWN};
+use crate::growth::{Group, Growth, Rule, TooDeep, GROWN};
 use acton_reactive::prelude::*;
 use runtime::mpsc::UnboundedSender;
 use std::future::Future;
@@ -90,6 +90,8 @@ struct Arrived {
 /// A group tells the one it belongs to that it is there.
 #[acton_message]
 struct Joined {
+    /// How many cells come before it.
+    after: usize,
     handle: ActorHandle,
 }
 
@@ -126,23 +128,24 @@ struct Wound;
 #[acton_actor]
 struct Tissue {
     cells: Vec<SupervisedChild>,
-    parts: Vec<SupervisedChild>,
+    /// The groups below it, each with how many cells come before it.
+    parts: Vec<(usize, SupervisedChild)>,
     handles: Vec<Option<ActorHandle>>,
     growth: Growth,
+    /// How many cells the parts have been told about.
+    reach: Option<usize>,
 }
 
 impl Tissue {
-    /// Tells these cells to grow, and the parts to begin if nothing is
-    /// missing before them.
-    fn urge(&self, cells: &[usize]) -> Work {
+    /// Tells these cells to grow, and those parts to begin that nothing is
+    /// missing before any more.
+    fn urge(&mut self, cells: &[usize]) -> Work {
         let handles = cells.iter().filter_map(|cell| self.handles[*cell].clone());
         let handles: Vec<ActorHandle> = handles.collect();
-        let parts: Vec<ActorHandle> = if self.growth.bears() {
-            let parts = self.parts.iter();
-            parts.filter_map(SupervisedChild::current).collect()
-        } else {
-            Vec::new()
-        };
+        let before = std::mem::replace(&mut self.reach, self.growth.reach());
+        let new = |after| before < Some(after) && Some(after) <= self.reach;
+        let parts = self.parts.iter().filter(|(after, _)| new(*after));
+        let parts: Vec<ActorHandle> = parts.filter_map(|(_, part)| part.current()).collect();
         Box::pin(async move {
             for cell in handles {
                 tell(&cell, Grow).await;
@@ -243,14 +246,14 @@ impl Making {
             let cells = group.cells.len();
             actor.model.growth = Growth::new(group.rule, cells);
             actor.model.handles = vec![None; cells];
-            let keeper = keeper.clone();
+            let (keeper, after) = (keeper.clone(), group.after);
             actor.after_start(move |actor| {
                 let (me, keeper) = (actor.handle().clone(), keeper.clone());
                 async move {
                     tell(&me, Populate).await;
                     // The slide belongs to nobody and begins right away.
                     match keeper {
-                        Some(keeper) => tell(&keeper, Joined { handle: me }).await,
+                        Some(keeper) => tell(&keeper, Joined { after, handle: me }).await,
                         None => tell(&me, Begin).await,
                     }
                 }
@@ -265,43 +268,62 @@ impl Making {
         }
     }
 
-    /// Has a supervisor start its cells and then its parts.
+    /// Has a supervisor start its cells, and each part after the cells that
+    /// come before it.
     fn populate(&self, actor: &mut ManagedActor<Started, Tissue>, group: &Group) {
+        for nth in 0..=group.cells.len() {
+            for part in group.parts.iter().filter(|part| part.after == nth) {
+                self.supervise_part(actor, part);
+            }
+            if let Some(cell) = group.cells.get(nth) {
+                self.supervise_cell(actor, group.rule, *cell, nth);
+            }
+        }
+    }
+
+    fn supervise_cell(
+        &self,
+        actor: &mut ManagedActor<Started, Tissue>,
+        rule: Rule,
+        cell: u32,
+        nth: usize,
+    ) {
         let me = actor.handle().clone();
-        let stage = match group.rule {
+        let stage = match rule {
             Rule::Outwards(_) => self.pace.outwards,
             Rule::Alone | Rule::InStep => self.pace.stage,
         };
-        for (nth, cell) in group.cells.clone().enumerate() {
-            let blueprint = self.clone().cell(cell, nth, stage, me.clone());
-            let child = ActorConfig::for_supervised_child(format!("cell-{nth}"), me.clone(), None)
-                .ok()
-                .map(|config| config.with_restart_limiter(Arc::clone(&self.pace.patience)))
-                .and_then(|config| actor.supervise_deferred(config, blueprint).ok());
-            actor.model.cells.extend(child);
-        }
-        let tireless = Arc::new(RestartLimiterConfig {
+        let blueprint = self.clone().cell(cell, nth, stage, me.clone());
+        // `Group::check` has ruled out the one error a name like this can
+        // have. A supervisor that is stopping may still refuse a child.
+        let child = ActorConfig::for_supervised_child(format!("cell-{nth}"), me, None)
+            .ok()
+            .map(|config| config.with_restart_limiter(Arc::clone(&self.pace.patience)))
+            .and_then(|config| actor.supervise_deferred(config, blueprint).ok());
+        actor.model.cells.extend(child);
+    }
+
+    fn supervise_part(&self, actor: &mut ManagedActor<Started, Tissue>, part: &Group) {
+        let me = actor.handle().clone();
+        // Nobody gives up on a whole group.
+        let tireless = RestartLimiterConfig {
             max_restarts: u32::MAX,
             ..(*self.pace.patience).clone()
-        });
-        for part in &group.parts {
-            let config = ActorConfig::for_supervised_child(part.name.clone(), me.clone(), None);
-            let child = config
-                .ok()
-                .map(|config| {
-                    config
-                        .with_supervision_strategy(part.strategy)
-                        .with_restart_policy(RestartPolicy::Permanent)
-                        // Nobody gives up on a whole group.
-                        .with_restart_limiter(Arc::clone(&tireless))
-                })
-                .and_then(|config| {
-                    let part = Arc::new(part.clone());
-                    let blueprint = self.clone().group(part, Some(me.clone()));
-                    actor.supervise_deferred(config, blueprint).ok()
-                });
-            actor.model.parts.extend(child);
-        }
+        };
+        let child = ActorConfig::for_supervised_child(part.name.clone(), me.clone(), None)
+            .ok()
+            .map(|config| {
+                config
+                    .with_supervision_strategy(part.strategy)
+                    .with_restart_policy(RestartPolicy::Permanent)
+                    .with_restart_limiter(Arc::new(tireless))
+            })
+            .and_then(|config| {
+                let blueprint = self.clone().group(Arc::new(part.clone()), Some(me));
+                actor.supervise_deferred(config, blueprint).ok()
+            });
+        let child = child.map(|child| (part.after, child));
+        actor.model.parts.extend(child);
     }
 
     /// Has a supervisor follow its cells and tell those to grow that can.
@@ -311,11 +333,11 @@ impl Making {
             Reply::pending(actor.model.urge(&next))
         });
         tissue.mutate_on::<Joined>(|actor, ctx| {
-            let part = ctx.message().handle.clone();
-            let begins = actor.model.growth.bears();
+            let Joined { after, handle } = ctx.message().clone();
+            let begins = actor.model.growth.reach() >= Some(after);
             Reply::pending(async move {
                 if begins {
-                    tell(&part, Begin).await;
+                    tell(&handle, Begin).await;
                 }
             })
         });
@@ -336,6 +358,7 @@ impl Making {
             let cell = ctx.message().cell;
             actor.model.handles[cell] = None;
             actor.model.growth.lost(cell);
+            actor.model.reach = actor.model.growth.reach();
             Reply::ready()
         });
     }
@@ -346,11 +369,11 @@ impl Making {
         let of = Arc::clone(&group);
         tissue.mutate_on::<Poke>(move |actor, ctx| {
             let cell = ctx.message().cell;
-            let own = of.cells.clone().position(|it| it == cell);
+            let own = of.cells.iter().position(|it| *it == cell);
             // Nobody is there while it is being replaced.
             let own = own.and_then(|nth| actor.model.handles[nth].clone());
             let part = of.parts.iter().position(|it| it.span().contains(&cell));
-            let part = part.and_then(|nth| actor.model.parts.get(nth)?.current());
+            let part = part.and_then(|nth| actor.model.parts.get(nth)?.1.current());
             Reply::pending(async move {
                 if let Some(own) = own {
                     tell(&own, Wound).await;
@@ -365,7 +388,7 @@ impl Making {
         tissue.mutate_on::<SupervisionEscalated>(move |actor, ctx| {
             let tired = &ctx.message().supervisor;
             let mut parts = actor.model.parts.iter().zip(&group.parts);
-            let found = parts.find_map(|(child, part)| {
+            let found = parts.find_map(|((_, child), part)| {
                 let handle = child.current().filter(|it| it.id() == *tired)?;
                 Some((handle, part.span()))
             });
@@ -385,14 +408,19 @@ impl Making {
 }
 
 /// Starts a slide with all its groups. Send it a [`Poke`] to hurt a cell.
+///
+/// # Errors
+///
+/// Fails if the groups lie within each other too often to be supervised.
 pub async fn prepare(
     app: &mut ActorRuntime,
     slide: Group,
     pace: Pace,
     watch: UnboundedSender<Event>,
-) -> ActorHandle {
+) -> Result<ActorHandle, TooDeep> {
+    slide.check()?;
     let making = Making { pace, watch };
     let mut actor = app.new_actor::<Tissue>();
     making.group(Arc::new(slide), None)(&mut actor);
-    actor.start().await
+    Ok(actor.start().await)
 }

@@ -34,7 +34,9 @@ impl Bench {
     pub async fn new(group: Group, all: Range<u32>) -> Self {
         let mut app = ActonApp::launch_async().await;
         let (watch, seen) = unbounded_channel();
-        let slide = prepare(&mut app, group, quick(), watch).await;
+        let slide = prepare(&mut app, group, quick(), watch)
+            .await
+            .expect("it isn't nested too deep");
         let mut bench = Self { app, slide, seen };
         bench.grown(all).await;
         bench
@@ -79,8 +81,8 @@ pub fn stopped(events: &[Event]) -> Vec<u32> {
     events.iter().filter_map(cell).collect()
 }
 
-/// Which cells were started. A supervisor launches them in order, but side by side, so on several threads any of them can be
-/// the first to be there.
+/// Which cells were started. A supervisor launches them in order, but side by
+/// side, so on several threads any of them can be the first to be there.
 pub fn born(events: &[Event]) -> Vec<u32> {
     let cell = |event: &Event| match event {
         Event::Born { cell } => Some(*cell),

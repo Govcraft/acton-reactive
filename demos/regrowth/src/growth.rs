@@ -1,6 +1,7 @@
 //! How cells are grouped, and which of a group may grow.
 
-use acton_reactive::prelude::SupervisionStrategy;
+use acton_reactive::prelude::{SupervisionStrategy, MAX_SUPERVISION_DEPTH};
+use std::fmt;
 use std::ops::Range;
 
 /// The last stage of a cell. It begins at 0.
@@ -21,52 +22,95 @@ pub enum Rule {
     Outwards(usize),
 }
 
-/// A supervisor and what it looks after: some cells, and after those some
-/// groups with supervisors of their own.
+/// A supervisor and what it looks after: some cells, and some groups with
+/// supervisors of their own.
 #[derive(Clone, Debug)]
 pub struct Group {
     pub name: String,
     pub strategy: SupervisionStrategy,
     pub rule: Rule,
     /// Its own cells. No two groups share a number.
-    pub cells: Range<u32>,
+    pub cells: Vec<u32>,
     pub parts: Vec<Self>,
+    /// How many cells of the group it belongs to come before it. It starts
+    /// after those and grows from the last of them.
+    pub after: usize,
 }
 
 impl Group {
-    const fn of_cells(
+    fn of_cells(
         name: String,
         strategy: SupervisionStrategy,
         rule: Rule,
-        cells: Range<u32>,
+        cells: impl IntoIterator<Item = u32>,
     ) -> Self {
         Self {
             name,
             strategy,
             rule,
-            cells,
+            cells: cells.into_iter().collect(),
             parts: Vec::new(),
+            after: 0,
         }
     }
 
     /// One without cells of its own. Each of its parts gets by without the
     /// others.
-    fn of_parts(name: &str, first: u32, parts: Vec<Self>) -> Self {
+    fn of_parts(name: String, after: usize, parts: Vec<Self>) -> Self {
         Self {
-            name: name.to_owned(),
-            strategy: SupervisionStrategy::OneForOne,
-            rule: Rule::Alone,
-            cells: first..first,
             parts,
+            after,
+            ..Self::of_cells(name, SupervisionStrategy::OneForOne, Rule::Alone, [])
         }
     }
 
-    /// The numbers of its own cells and of all the cells below it.
+    /// The numbers of its own cells and of all the cells below it, which
+    /// have no gaps.
     pub fn span(&self) -> Range<u32> {
-        let end = self.parts.last().map_or(self.cells.end, |it| it.span().end);
-        self.cells.start..end
+        let own = self.cells.iter().map(|&cell| cell..cell + 1);
+        let all = own.chain(self.parts.iter().map(Self::span));
+        all.filter(|it| !it.is_empty())
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..0)
+    }
+
+    /// How many levels of supervised actors there are below this one.
+    fn levels(&self) -> usize {
+        let parts = self.parts.iter().map(|part| 1 + part.levels());
+        parts.max().unwrap_or(0).max(self.cells.len().min(1))
+    }
+
+    /// Whether Acton can supervise all of it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if groups lie within groups more often than supervision allows.
+    pub fn check(&self) -> Result<(), TooDeep> {
+        let levels = self.levels();
+        if levels > MAX_SUPERVISION_DEPTH {
+            return Err(TooDeep { levels });
+        }
+        Ok(())
     }
 }
+
+/// Groups that lie within each other too often to be supervised.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TooDeep {
+    pub levels: usize,
+}
+
+impl fmt::Display for TooDeep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { levels } = self;
+        write!(
+            f,
+            "it needs {levels} levels of supervision, and {MAX_SUPERVISION_DEPTH} are possible"
+        )
+    }
+}
+
+impl std::error::Error for TooDeep {}
 
 /// How many cells there are of each sort.
 #[derive(Clone, Debug)]
@@ -117,18 +161,17 @@ pub fn slide(sizes: &Sizes) -> Group {
     let mut arm = several("arm", &[sizes.arm], outwards, row(sizes.row));
     let fingers = several("finger", &sizes.fingers, outwards, row(sizes.finger_row));
 
-    let first = |groups: &[Group]| groups.first().map_or(0, |it| it.cells.start);
     // The hand comes after all cells of the arm, so any cut takes it too.
-    let hand = Group::of_parts("hand", first(&fingers), fingers);
     if let Some(arm) = arm.first_mut() {
+        let hand = Group::of_parts("hand".into(), arm.cells.len(), fingers);
         arm.parts.push(hand);
     }
     let mut tissues = vec![
-        Group::of_parts("gut", first(&villi), villi),
-        Group::of_parts("testis", first(&cysts), cysts),
+        Group::of_parts("gut".into(), 0, villi),
+        Group::of_parts("testis".into(), 0, cysts),
     ];
     tissues.append(&mut arm);
-    Group::of_parts("slide", 0, tissues)
+    Group::of_parts("slide".into(), 0, tissues)
 }
 
 /// A stretch of nerve fibre from one fork to the next, or to a tip.
@@ -142,48 +185,90 @@ pub struct Stretch {
 
 /// Nerve cells side by side, each with one branching fibre.
 ///
-/// Every stretch comes before those that go on from it, and a branch comes with all of its
-/// own branches before the next one does. The segments are numbered in the
-/// same order, each stretch from the cell body outwards.
+/// Every stretch comes before those that go on from it, and a branch comes
+/// with all of its own branches before the next one does. The segments are
+/// numbered in the same order, each stretch from the cell body outwards.
 pub fn nerve(stretches: &[Stretch]) -> Group {
     let mut left = stretches.iter().copied();
     let mut next = 0;
     let mut fibres = Vec::new();
     while let Some(first) = left.next() {
-        let name = format!("fibre-{}", fibres.len());
-        fibres.push(stretch(name, first, &mut left, &mut next));
+        let fibre = Path::from(first, &mut left, &mut next);
+        fibres.push(fibre.group(format!("fibre-{}", fibres.len())));
     }
-    Group::of_parts("nerve", 0, fibres)
+    Group::of_parts("nerve".into(), 0, fibres)
 }
 
-/// This stretch with all that goes on from it, which is taken from `left`.
-fn stretch(
-    name: String,
-    of: Stretch,
-    left: &mut impl Iterator<Item = Stretch>,
-    next: &mut u32,
-) -> Group {
-    let first = *next;
-    *next += of.segments;
-    let mut whole = Group::of_cells(
-        name,
-        SupervisionStrategy::RestForOne,
-        Rule::Outwards(1),
-        first..*next,
-    );
-    let fork = *next;
-    let branches: Vec<Group> = (0..of.branches)
-        .map_while(|nth| {
-            let of = left.next()?;
-            Some(stretch(format!("branch-{nth}"), of, left, next))
-        })
-        .collect();
-    if !branches.is_empty() {
-        // The fork comes after all segments, so a cut takes it with all its
-        // branches. Among each other the branches get by.
-        whole.parts.push(Group::of_parts("fork", fork, branches));
+/// A fibre followed from its beginning to one of its tips.
+///
+/// At each fork one branch carries it on, and the others are its side
+/// branches. So a fork only takes more supervisors for what turns off
+/// there, and a fibre can fork far more often than supervisors can nest.
+struct Path {
+    segments: Vec<u32>,
+    /// The side branches, with how many of the segments come before them.
+    sides: Vec<(usize, Vec<Self>)>,
+    /// How often side branches have side branches of their own.
+    nested: usize,
+}
+
+impl Path {
+    /// The path that begins with this stretch. All that goes on from it is
+    /// taken from `left`.
+    fn from(of: Stretch, left: &mut impl Iterator<Item = Stretch>, next: &mut u32) -> Self {
+        let first = *next;
+        *next += of.segments;
+        let mut segments: Vec<u32> = (first..*next).collect();
+        let mut branches = Vec::new();
+        for _ in 0..of.branches {
+            let Some(branch) = left.next() else { break };
+            branches.push(Self::from(branch, left, next));
+        }
+        // The one that nests most goes on, which keeps the rest shallow.
+        let most = (0..branches.len())
+            .max_by_key(|&nth| (branches[nth].nested, branches[nth].segments.len()));
+        let Some(most) = most else {
+            return Self {
+                segments,
+                sides: Vec::new(),
+                nested: 0,
+            };
+        };
+        let main = branches.remove(most);
+        let fork = segments.len();
+        segments.extend(main.segments);
+        let deepest = branches.iter().map(|side| 1 + side.nested).max();
+        let mut sides = Vec::new();
+        if !branches.is_empty() {
+            sides.push((fork, branches));
+        }
+        sides.extend(main.sides.into_iter().map(|(at, side)| (fork + at, side)));
+        Self {
+            segments,
+            sides,
+            nested: main.nested.max(deepest.unwrap_or(0)),
+        }
     }
-    whole
+
+    /// Its supervisors. A cut takes all that starts later, which is the rest
+    /// of the path and what turns off from there. Side branches get by
+    /// without each other.
+    fn group(self, name: String) -> Group {
+        let forks = self.sides.into_iter().map(|(at, sides)| {
+            let sides = (0..).zip(sides);
+            let sides = sides.map(|(nth, side): (u32, _)| side.group(format!("branch-{nth}")));
+            Group::of_parts(format!("fork-{at}"), at, sides.collect())
+        });
+        Group {
+            parts: forks.collect(),
+            ..Group::of_cells(
+                name,
+                SupervisionStrategy::RestForOne,
+                Rule::Outwards(1),
+                self.segments,
+            )
+        }
+    }
 }
 
 /// How far the cells of one group have grown.
@@ -234,9 +319,11 @@ impl Growth {
         self.note(cell, None);
     }
 
-    /// Whether it has begun and others can grow from its end.
-    pub fn bears(&self) -> bool {
-        self.open && self.stages.iter().all(|stage| *stage >= Some(BEARING))
+    /// How many of its first cells others can grow from, once it has begun.
+    pub fn reach(&self) -> Option<usize> {
+        let bears = |stage: &&Option<u8>| **stage >= Some(BEARING);
+        self.open
+            .then(|| self.stages.iter().take_while(bears).count())
     }
 
     fn note(&mut self, cell: usize, stage: Option<u8>) {
@@ -277,8 +364,8 @@ impl Growth {
 
 #[cfg(test)]
 mod tests {
-    use super::{nerve, slide, Growth, Rule, Sizes, Stretch, GROWN};
-    use acton_reactive::prelude::SupervisionStrategy;
+    use super::{nerve, slide, Growth, Rule, Sizes, Stretch, TooDeep, GROWN};
+    use acton_reactive::prelude::{SupervisionStrategy, MAX_SUPERVISION_DEPTH};
 
     fn alive(rule: Rule, cells: usize) -> Growth {
         let mut growth = Growth::new(rule, cells);
@@ -318,16 +405,20 @@ mod tests {
         assert_eq!(growth.reached(1, GROWN), [3]);
         assert_eq!(growth.reached(3, GROWN), []);
         assert_eq!(growth.reached(2, 1), [2, 4]);
-        assert!(!growth.bears());
+        assert_eq!(growth.reach(), Some(4));
         growth.reached(4, 1);
-        assert!(growth.bears());
-        growth.lost(4);
-        assert!(!growth.bears());
+        assert_eq!(growth.reach(), Some(5));
+        growth.lost(2);
+        assert_eq!(growth.reach(), Some(2));
+        assert_eq!(alive(Rule::Outwards(1), 3).reach(), None);
+    }
+
+    const fn stretch(segments: u32, branches: u32) -> Stretch {
+        Stretch { segments, branches }
     }
 
     #[test]
-    fn a_fork_comes_after_the_stretch_it_ends() {
-        let stretch = |segments, branches| Stretch { segments, branches };
+    fn a_fibre_goes_on_through_its_forks() {
         let nerve = nerve(&[
             stretch(5, 2),
             stretch(3, 2),
@@ -341,18 +432,38 @@ mod tests {
             panic!("there are two fibres");
         };
         assert_eq!((branched.span(), plain.span()), (0..20, 20..27));
-        assert_eq!(branched.cells, 0..5);
         assert_eq!(branched.strategy, SupervisionStrategy::RestForOne);
-        let fork = &branched.parts[0];
-        assert_eq!((fork.cells.clone(), fork.span()), (5..5, 5..20));
-        assert_eq!(fork.strategy, SupervisionStrategy::OneForOne);
-        assert_eq!(fork.parts[0].span(), 5..14);
-        assert_eq!(fork.parts[1].cells, 14..20);
-        let twigs = &fork.parts[0].parts[0].parts;
-        assert_eq!(
-            (twigs[0].cells.clone(), twigs[1].cells.clone()),
-            (8..10, 10..14)
-        );
+        // It goes on where there are more forks, and then where it is longer.
+        let path: Vec<u32> = (0..8).chain(10..14).collect();
+        assert_eq!(branched.cells, path);
+        let [first, second] = branched.parts.as_slice() else {
+            panic!("it forks twice");
+        };
+        assert_eq!((first.after, first.span()), (5, 14..20));
+        assert_eq!((second.after, second.span()), (8, 8..10));
+        assert_eq!(first.strategy, SupervisionStrategy::OneForOne);
+        assert_eq!(first.parts[0].strategy, SupervisionStrategy::RestForOne);
+        assert_ne!(first.name, second.name);
+    }
+
+    /// Stretches that all fork until there are this many forks on every way.
+    fn bushy(forks: u32) -> Vec<Stretch> {
+        if forks == 0 {
+            return vec![stretch(1, 0)];
+        }
+        let branch = bushy(forks - 1);
+        [vec![stretch(1, 2)], branch.clone(), branch].concat()
+    }
+
+    #[test]
+    fn a_fibre_may_fork_often_but_not_nest_too_deep() {
+        // Each side branch of a side branch takes two more levels.
+        assert_eq!(nerve(&bushy(4)).check(), Ok(()));
+        let levels = MAX_SUPERVISION_DEPTH + 2;
+        assert_eq!(nerve(&bushy(5)).check(), Err(TooDeep { levels }));
+        let mut long = [stretch(2, 2), stretch(1, 0)].repeat(40);
+        long.push(stretch(2, 0));
+        assert_eq!(nerve(&long).check(), Ok(()));
     }
 
     #[test]
@@ -371,12 +482,10 @@ mod tests {
             panic!("there are three tissues");
         };
         assert_eq!((gut.span(), testis.span()), (0..7, 7..11));
-        assert_eq!((arm.cells.clone(), arm.span()), (11..17, 11..22));
+        assert_eq!(arm.cells, (11..17).collect::<Vec<_>>());
+        assert_eq!((arm.span(), arm.parts[0].after), (11..22, 6));
         let fingers = &arm.parts[0].parts;
-        assert_eq!(
-            (fingers[0].cells.clone(), fingers[1].cells.clone()),
-            (17..19, 19..22)
-        );
+        assert_eq!((fingers[0].span(), fingers[1].span()), (17..19, 19..22));
         assert_eq!(gut.parts[1].strategy, SupervisionStrategy::OneForOne);
         assert_eq!(testis.parts[1].strategy, SupervisionStrategy::OneForAll);
         assert_eq!(arm.strategy, SupervisionStrategy::RestForOne);
