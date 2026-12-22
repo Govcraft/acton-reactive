@@ -10,7 +10,9 @@ use inline_dyn::{inline_dyn_try, InlineDyn};
 use crate::traits::ActonMessage;
 
 type Message = dyn ActonMessage + Send + Sync;
-type SmallMessage = InlineDyn<Message, 8>;
+// Two eight-byte words fit alongside the type metadata without increasing
+// the size of a queued envelope on our 64-bit hosts.
+type SmallMessage = InlineDyn<Message, 16, 8>;
 
 /// Keep small messages in the queue itself. Larger or over-aligned values
 /// follow the same path as messages that arrive with an existing owner.
@@ -76,6 +78,10 @@ mod tests {
         let mismatch = mail.into_value::<i64>().unwrap_err();
         assert_eq!(mismatch.into_value::<u64>().unwrap(), u64::MAX);
         Payload::local(()).into_value::<()>().unwrap();
+        let pair = Payload::local([4_u64, 9]);
+        assert!(matches!(pair, Payload::Inline(_)));
+        assert_eq!(pair.into_value::<[u64; 2]>().unwrap(), [4, 9]);
+        assert!(matches!(Payload::local([0_u8; 17]), Payload::Shared(_)));
     }
 
     #[test]
