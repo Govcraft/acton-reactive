@@ -120,6 +120,18 @@ impl Matter {
         }
     }
 
+    /// Blows away all but a core of this mass, the hydrogen first because
+    /// it lies furthest out, and returns what is blown away.
+    #[must_use]
+    pub fn bare(&mut self, core: f64) -> Self {
+        let blown = (self.mass() - core).max(0.0);
+        let hydrogen = blown.min(self.hydrogen);
+        self.hydrogen -= hydrogen;
+        let mut gas = self.take(blown - hydrogen);
+        gas.hydrogen += hydrogen;
+        gas
+    }
+
     /// Divides all of this matter in proportion to `weights`, or evenly
     /// when no weight is positive. The parts add up to the whole.
     pub fn split(self, weights: &[f64]) -> Vec<Self> {
@@ -209,6 +221,20 @@ mod tests {
         assert!(close(star.hydrogen, 0.0) && close(star.helium, 0.1));
         assert!(close(star.metals, 0.1) && close(star.mass() + layers.mass(), 1.0));
         assert_eq!(star.peel(), Matter::default());
+    }
+
+    #[test]
+    fn an_explosion_bares_a_core_without_hydrogen() {
+        let mut star = sample();
+        let gas = star.bare(0.2);
+        assert!(close(gas.hydrogen, 0.6) && close(gas.mass(), 0.8));
+        assert!(close(star.hydrogen, 0.0) && close(star.mass(), 0.2));
+        // Of the rest it keeps every element in proportion.
+        assert!(close(star.helium, 0.15) && close(star.metals, 0.05));
+        // A core heavier than all that is not hydrogen holds some of it.
+        let mut star = sample();
+        assert!(close(star.bare(0.7).hydrogen, 0.3) && close(star.hydrogen, 0.3));
+        assert_eq!(star.bare(2.0), Matter::default());
     }
 
     #[test]

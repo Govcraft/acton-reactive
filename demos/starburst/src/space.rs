@@ -120,7 +120,7 @@ fn plus(one: Point, other: Point) -> Point {
     (one.0 + other.0, one.1 + other.1)
 }
 
-fn scaled(one: Point, times: f64) -> Point {
+pub fn scaled(one: Point, times: f64) -> Point {
     (one.0 * times, one.1 * times)
 }
 

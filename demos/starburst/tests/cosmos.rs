@@ -354,6 +354,7 @@ async fn a_sky_that_is_given_up_starts_no_more_stars() {
 
 #[acton_test]
 async fn a_busy_sky_neither_loses_nor_makes_matter() {
+    const STARS: u32 = 900;
     // Half of these are giants, so many explode and some collapse.
     let laws = Laws {
         giants: 0.5,
@@ -361,13 +362,13 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
         shock: 0.4,
         rain: Duration::from_millis(100),
         // Slow enough for clusters to trade stars before those burn out.
-        beat: Duration::from_millis(250),
+        beat: Duration::from_millis(600),
         ..quiet()
     };
-    // Close enough for clusters to form and to trade stars.
-    let places: Vec<Point> = scatter(400, 1.0, &mut Dice::new(3))
+    // Close enough for several clusters to form and to trade stars.
+    let places: Vec<Point> = scatter(STARS, 1.0, &mut Dice::new(3))
         .iter()
-        .map(|(x, y)| (x.mul_add(0.4, 0.3), y.mul_add(0.4, 0.3)))
+        .map(|(x, y)| (x.mul_add(0.55, 0.225), y.mul_add(0.55, 0.225)))
         .collect();
     let mut night = Night::begin(places, Care::OneForOne, laws);
     night.until(busy).await;
@@ -379,7 +380,7 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
         ..quiet()
     };
     night.order(Order::Decree(calm));
-    let whole = (0..400).map(|star| night.first[&star]).sum();
+    let whole = (0..STARS).map(|star| night.first[&star]).sum();
     night.adds_up_to(whole).await;
     night.end().await;
 }

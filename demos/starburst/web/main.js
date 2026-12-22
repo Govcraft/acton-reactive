@@ -218,8 +218,9 @@ ${TINT}void main() {
   float heat = 1.2 - 1.3 * age - 0.24 * thread + 0.24 * (rim - 0.5) + 0.55 * (warp.x - 0.5) + 0.12 * of.w;
   heat = mix(heat, 1.15 - 0.8 * age - 0.75 * rim * rim + 0.25 * (warp.x - 0.5), shed);
   // Once it is thin, every element shines in lines of its own: helium
-  // blue where it is hottest, oxygen teal, hydrogen red, and sulphur a
-  // deep red that is the last to go out. What is left is rust.
+  // blue and calcium violet where it is hottest, oxygen teal, hydrogen
+  // red, and sulphur a deep red that is the last to go out. What is left
+  // is rust. Hydrogen this hot has violet lines too, but weaker ones.
   float knots = smoothstep(0.3, 0.7, haze(place * 1.6 + own + 53.0));
   float metals = clamp(1.0 - of.x - of.y, 0.0, 1.0);
   float white = step(0.5, of.z) * (1.0 - shed);
@@ -227,12 +228,15 @@ ${TINT}void main() {
   float oxygen = min(1.3, 0.45 + 2.6 * metals) * smoothstep(0.42, 0.7, heat) * (0.35 + 0.9 * knots) * (1.0 - 0.7 * white);
   float hydrogen = mix(0.35 + 1.3 * of.x, 1.2, white) * smoothstep(0.08, 0.34, heat) * (1.0 - 0.55 * smoothstep(0.6, 0.95, heat)) * (1.2 - 0.6 * knots);
   float sulphur = 0.75 * (1.0 - smoothstep(0.18, 0.5, heat));
+  float veins = smoothstep(0.38, 0.68, haze(place * 2.1 + own.yx + 89.0));
+  float calcium = min(1.5, 0.35 * of.x + 3.4 * metals) * smoothstep(0.6, 0.86, heat) * (0.12 + 1.1 * veins) * (1.0 - 0.6 * white);
+  calcium *= calcium;
   vec4 lines = vec4(helium, oxygen, hydrogen, sulphur);
   lines *= lines;
   // A white dwarf has no hydrogen. Its iron and silicon glow like gold.
   vec3 red = mix(vec3(1.0, 0.17, 0.24), vec3(1.0, 0.62, 0.22), white);
   vec3 last = mix(vec3(0.34, 0.1, 0.05), mix(vec3(0.74, 0.07, 0.07), vec3(0.8, 0.27, 0.07), white), smoothstep(-0.05, 0.25, heat));
-  vec3 thin = (vec3(0.4, 0.52, 1.0) * lines.x + vec3(0.1, 0.84, 0.7) * lines.y + red * lines.z + last * lines.w) / max(0.001, lines.x + lines.y + lines.z + lines.w);
+  vec3 thin = (vec3(0.56, 0.2, 1.0) * calcium + vec3(0.4, 0.52, 1.0) * lines.x + vec3(0.1, 0.84, 0.7) * lines.y + red * lines.z + last * lines.w) / max(0.001, calcium + lines.x + lines.y + lines.z + lines.w);
   // Before that it is so dense that it glows by its heat alone, as a star
   // does: from blue over white and gold to orange.
   vec3 fire = tint(mix(0.88, 0.24, smoothstep(0.0, 0.15, age + 0.03 * (rim - 0.5))));
@@ -370,12 +374,13 @@ function blank() {
     told: { x: floats(), y: floats(), vx: floats(), vy: floats(), ax: floats(), ay: floats(), light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     drawn: { light: floats(), warmth: floats(), mass: floats(), swell: floats() },
     // Where and when stars exploded, the newest over the oldest.
-    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, hydrogen: 0, helium: 0 })),
+    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, shed: false, supernova: false, hydrogen: 0, helium: 0 })),
     clusters: [],
     // How many clouds of gas stars have left, and how many of them in a
     // supernova.
     blown: 0,
     novae: 0,
+    supernovae: 0,
     reformed: 0,
     met: 0,
     medium: 0,
@@ -419,7 +424,7 @@ async function open() {
   // The canvas takes its final size once the type is in.
   await document.fonts.ready;
   const sky = $("sky");
-  const [grain, widest, massive] = Field.measures();
+  const [grain, widest, massive, limit] = Field.measures();
   const mostClusters = Math.ceil(MOST / 6) + 1;
 
   const largest = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
@@ -615,9 +620,10 @@ async function open() {
           mass: (((b >>> 16) & 255) / 255) ** 2 * 100,
           kind: shed ? GIANT : b >>> 24,
           shed,
+          supernova: !shed && c === 1,
         };
         s.blown += 1;
-        s.novae += shed ? 0 : 1;
+        if (!shed) s[c === 1 ? "supernovae" : "novae"] += 1;
       } else if (kind === 4) {
         s.alive[who] = 0;
         s.into[who] = -1;
@@ -729,9 +735,13 @@ async function open() {
     $("label-life").textContent = `${what}${keeper} and starts it again when it explodes.${again}`;
     const pulls = portrait.ghost > 0.005 ? ` It has radiated ${portrait.ghost.toFixed(2)} more away and still pulls with them.` : "";
     $("label-matter").textContent = `${portrait.mass.toFixed(2)} suns: ${percent(portrait.hydrogen / mass)} hydrogen, ${percent(portrait.helium / mass)} helium, ${percent(portrait.metals / mass)} heavier.${pulls}`;
-    const heavy = portrait.mass >= massive ? "Heavy enough to explode when its core has burned out." : "Too light to explode by itself: it will end as a white dwarf.";
-    const swollen = `Its core has burned out and it has swollen up. ${portrait.mass >= massive ? "It is about to explode." : "It is about to shed its outer layers and leave a white dwarf."}`;
-    const fate = [heavy, "It has burned out and only cools.", "What is left of a star that exploded.", "Nothing that gets close gets away.", swollen][portrait.kind];
+    const dead = `${portrait.core.toFixed(2)} suns`;
+    const heavy = `${dead} of it have burned out. A core of ${limit} collapses in a supernova.`;
+    const end = portrait.core >= limit
+      ? "too much to carry itself: it is about to go supernova."
+      : `less than the ${limit} at which it would collapse: ${portrait.mass >= massive ? "it is about to end in a nova" : "it is about to shed its outer layers"} and leave a white dwarf.`;
+    const swollen = `It has swollen up because its core has burned out. That weighs ${dead}, ${end}`;
+    const fate = [heavy, `It has burned out and only cools. At ${limit} suns it would explode.`, "What is left of a star that exploded.", "Nothing that gets close gets away.", swollen][portrait.kind];
     const surface = portrait.luminosity > 0
       ? `It is ${about(portrait.radius)} times as wide as the Sun, gives off ${about(portrait.luminosity)} times the light and is ${about(portrait.temperature)} K at the surface.`
       : "No light gets out of it.";
@@ -897,10 +907,12 @@ async function open() {
     s.blasts.forEach((blast, index) => {
       const at = MOST + index;
       const since = now - blast.at;
-      const flash = since / FLASH_MS;
-      // The heavier the star was, the brighter and larger its end.
-      const force = Math.min(2.2, Math.sqrt(blast.mass));
-      looks.set([flash < 1 && !blast.shed ? 0.55 + 0.35 * force : -1, 0, 13 + 12 * force, Math.min(1, flash)], at * 4);
+      const flash = since / (blast.supernova ? 2.4 * FLASH_MS : FLASH_MS);
+      // The heavier the star was, the brighter and larger its end. A
+      // supernova outshines everything around it.
+      const force = blast.supernova ? Math.min(3.6, Math.max(2.8, Math.sqrt(blast.mass))) : Math.min(1.8, Math.sqrt(blast.mass));
+      const wide = (13 + 12 * force) * (blast.supernova ? 2 : 1);
+      looks.set([flash < 1 && !blast.shed ? 0.55 + 0.35 * force : -1, 0, wide, Math.min(1, flash)], at * 4);
       const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
       places[at * 2] = blast.x + blast.vx * across * gone;
       places[at * 2 + 1] = blast.y + blast.vy * height * gone;
@@ -1020,6 +1032,7 @@ async function open() {
       $("clusters").textContent = whole.format(s.clusters.filter(Boolean).length);
       $("rate").textContent = whole.format(Math.round(rate / 10) * 10);
       $("novae").textContent = whole.format(s.novae);
+      $("supernovae").textContent = whole.format(s.supernovae);
       $("formed").textContent = whole.format(s.reformed);
       $("met").textContent = whole.format(s.met);
       $("holes").textContent = whole.format(holes);

@@ -5,7 +5,7 @@
 use crate::dice::Dice;
 use crate::engine::{tend, Dawn, Order, Portrait, Report, Sighting, Watch};
 use crate::space::{horizon, scatter, Care, GRAIN};
-use crate::stellar::{Laws, MASSIVE};
+use crate::stellar::{Laws, CHANDRASEKHAR, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use wasm_bindgen::prelude::*;
 
@@ -78,11 +78,12 @@ impl Field {
         self.watch.handled()
     }
 
-    /// Two lengths and a mass the page draws by: the length close to
+    /// Two lengths and two masses the page goes by: the length close to
     /// which stars touch, how wide a sky may be for its height at most,
-    /// and the mass from which a star ends in a supernova.
+    /// the mass from which a star explodes at its end, and the mass of the
+    /// burned-out core that makes it a supernova.
     pub fn measures() -> Vec<f64> {
-        vec![GRAIN, WIDEST, MASSIVE]
+        vec![GRAIN, WIDEST, MASSIVE, CHANDRASEKHAR]
     }
 
     /// How close to a singularity of this mass nothing gets away.
@@ -142,6 +143,9 @@ pub struct Likeness {
     /// Its mass.
     #[wasm_bindgen(readonly)]
     pub mass: f64,
+    /// The mass of its burned-out core.
+    #[wasm_bindgen(readonly)]
+    pub core: f64,
     /// The mass it has radiated away as a singularity, which still
     /// pulls.
     #[wasm_bindgen(readonly)]
@@ -192,6 +196,7 @@ impl From<Portrait> for Likeness {
             life: portrait.life,
             kind: portrait.kind.code(),
             mass: portrait.matter.mass(),
+            core: portrait.core,
             ghost: portrait.ghost,
             speed: portrait.speed,
             hydrogen: portrait.matter.hydrogen,

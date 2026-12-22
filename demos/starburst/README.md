@@ -26,7 +26,7 @@ out.
 | A cluster or galaxy | One `Region` actor. The sky is a `Region` too |
 | Stars drawn to each other | `Shine` messages between neighbours, and an `Around` message from the region with the pull of all the rest |
 | Two stars becoming one | One sends the other all it has in an `Absorb` message and stops. The other adds it with `+=` |
-| A supernova | The star stops, and its shock and matter go out as messages |
+| A nova or supernova | The star stops, and its shock and matter go out as messages |
 | A star forming again | Its cluster restarts it from a blueprint, of the gas that is left |
 | The label beside the pointer | The star's reply to an `ask` |
 
@@ -42,9 +42,19 @@ star a bright blue one that burns out first. Point at a star to read them.
 A star burns only the hydrogen in its core, some two fifths of it. When
 that is gone it swells up as a red giant. Its surface cools to a deep red,
 and yet it gives off far more light than before, because it is so large.
-How it ends depends on its mass. A light one lets its outer layers drift
-off as a small round nebula and leaves a white dwarf. A heavy one explodes
-and may leave a neutron star or a singularity. A singularity is as wide on the page as the Schwarzschild
+A light one then lets its outer layers drift off as a small round nebula.
+A heavy one explodes. Either leaves its dead core behind as a white dwarf.
+
+Every star keeps count of what it has burned, because the mass of its dead
+core decides whether it goes supernova. Below 1.4 suns, the Chandrasekhar
+limit, the core carries itself and the explosion is a nova. From there on
+the core collapses. That takes a star of some eight suns, so fewer than
+one explosion in ten is a supernova. It reaches further, pushes the stars
+around it harder and leaves a neutron star, or a singularity if the core
+weighs more than 2.2 suns. A white dwarf that meets a star becomes the
+core of that star. One that grows to 1.4 suns explodes and leaves nothing.
+
+A singularity is as wide on the page as the Schwarzschild
 radius of its mass, so one of twice the mass is twice as wide. It gives
 off no light. Its disc shines only while there are stars in it, and the
 more at a time the brighter. It tears a star apart first, and half of the gas
@@ -53,8 +63,9 @@ gets away to form new ones.
 The gas of a supernova has the colours that real gas has at its
 temperature. For the first seconds it is so dense that it glows the way a
 star does: blue-white, then white, gold and orange. Once it is thin, each
-element shines in a colour of its own while the heat for it lasts. Oxygen
-is teal, hydrogen red, and sulphur a deep red that goes out last. Dense
+element shines in a colour of its own while the heat for it lasts. Calcium
+is violet where the gas is hottest, oxygen is teal, hydrogen red, and sulphur a deep red that goes out last. The ultraviolet
+that such gas gives off most of is left out, as no eye can see it. Dense
 threads cool before the rest, so one cloud shows several colours at once.
 Heavy stars forge more oxygen than light ones and leave more teal. A white
 dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
@@ -65,7 +76,7 @@ dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
   hundreds of suns settles in the middle of some of them.
 - Hold the pointer on a star to pour heat into it until it explodes.
 - Choose **One for all**, which starts the same sky over. Now every
-  supernova makes its whole cluster form again.
+  explosion makes its whole cluster form again.
 - Move the **Stars** slider, which starts a new sky with that many
   actors.
 - Point at a star to ask it for its mass, its elements and its

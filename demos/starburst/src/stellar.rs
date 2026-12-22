@@ -7,7 +7,7 @@
 use crate::dice::Dice;
 use core::time::Duration;
 
-/// The heat at which a star goes supernova.
+/// The heat at which a star explodes.
 pub const LIMIT: f64 = 1.0;
 
 /// The heat above which a star blows a wind.
@@ -28,20 +28,35 @@ const CORE: f64 = 0.4;
 /// an ordinary star. In a newborn it is three times that.
 const REVIVED: f64 = 0.1;
 
-/// The mass from which a star that has burned its fuel ends in a
-/// supernova. A lighter one settles as a white dwarf.
+/// The mass from which a star that has burned its fuel explodes. A lighter
+/// one lets its outer layers drift off. Either leaves a white dwarf, unless
+/// its core weighs [`CHANDRASEKHAR`].
 pub const MASSIVE: f64 = 1.5;
 
-/// The mass at which a white dwarf can no longer carry itself. One that
-/// gathers so much explodes after all.
-const BRIM: f64 = 1.0;
+/// The share of the hydrogen a star has burned that ends up in its dead
+/// core. The rest is helium around that.
+const INERT: f64 = 0.6;
 
-/// The mass from which what a supernova leaves is a singularity. Below
-/// it, it is a neutron star.
-pub const HEAVIEST: f64 = 3.5;
+/// The most a burned-out core or a white dwarf can weigh. From here on it
+/// cannot carry itself: it collapses, and that is a supernova.
+pub const CHANDRASEKHAR: f64 = 1.4;
 
-/// The mass from which it leaves a neutron star. A lighter one leaves
-/// nothing but gas.
+/// The share of hydrogen in a white dwarf from which on that burns in a
+/// shell around it, which swells up as a red giant.
+const SKIN: f64 = 0.1;
+
+/// The most a neutron star can weigh. From here on it is a singularity.
+const HEAVIEST: f64 = 2.2;
+
+/// The share of a star that falls into the singularity it leaves.
+const FALLEN: f64 = 0.6;
+
+/// How many times as far as a nova a supernova reaches, and how many times
+/// as hard it pushes.
+const MIGHT: f64 = 2.5;
+
+/// The mass from which the pull of a body counts by itself, however far
+/// off it is among those close by.
 pub const HEAVY: f64 = 1.8;
 
 /// How much matter a singularity radiates away on each beat, in suns. Its
@@ -244,19 +259,62 @@ impl Kind {
     }
 }
 
-/// What becomes of a red giant of this mass, which has gone this share of
-/// the way to its end.
-///
-/// `None` while it is on its way. A light one settles as a white dwarf. A
-/// massive one collapses, which [`remnant`] tells the end of.
-pub fn ending(mass: f64, swell: f64) -> Option<Kind> {
+/// How a red giant ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Its outer layers drift off and bare a white dwarf.
+    Shed,
+    /// It explodes, and [`remnant`] tells what is left.
+    Blast,
+}
+
+/// What becomes of a red giant of this mass and with this core, which has
+/// gone this share of the way to its end. `None` while it is on its way.
+pub fn ending(mass: f64, core: f64, swell: f64) -> Option<Ending> {
     // Steps that make up the whole way may add up to a hair less.
     if swell < 0.999 {
         None
-    } else if mass < MASSIVE {
-        Some(Kind::Dwarf)
+    } else if mass < MASSIVE && !collapses(core) {
+        Some(Ending::Shed)
     } else {
-        Some(remnant(Kind::Giant, mass).map_or(Kind::Star, |(kind, _)| kind))
+        Some(Ending::Blast)
+    }
+}
+
+/// How much of a body of this kind and mass is burned out, when it has made
+/// this much hydrogen into ash. What does not burn is so all through.
+pub fn core(kind: Kind, mass: f64, ash: f64) -> f64 {
+    if kind.burns() {
+        (INERT * ash).min(mass)
+    } else {
+        mass
+    }
+}
+
+/// The hydrogen a star has burned whose dead core has this mass.
+pub fn burned(core: f64) -> f64 {
+    core / INERT
+}
+
+/// Whether a white dwarf of this mass has gathered so much hydrogen that it
+/// is the core of a red giant from now on.
+pub fn buried(mass: f64, hydrogen: f64) -> bool {
+    hydrogen >= SKIN * mass
+}
+
+/// Whether a core of this mass cannot carry itself. What explodes with one
+/// is a supernova, and without one a mere nova.
+pub fn collapses(core: f64) -> bool {
+    core >= CHANDRASEKHAR
+}
+
+/// How far an explosion with this core reaches and how hard it pushes,
+/// where a nova is one.
+pub fn might(core: f64) -> f64 {
+    if collapses(core) {
+        MIGHT
+    } else {
+        1.0
     }
 }
 
@@ -272,7 +330,7 @@ pub fn revived(mass: f64, fuel: f64) -> bool {
     fuel >= REVIVED * mass
 }
 
-/// The share of a body of this kind and mass that its supernova makes into
+/// The share of a body of this kind and mass that its explosion makes into
 /// heavier elements.
 ///
 /// The heavier a star, the more of it has been hot enough. A white dwarf
@@ -291,13 +349,17 @@ pub fn girth(swell: f64) -> f64 {
     (GIRTH - 1.0).mul_add(swell * swell, 1.0)
 }
 
-/// What the supernova of a body of this kind and mass leaves behind, and
-/// the share of its mass that stays in it. A light star and a white
-/// dwarf leave nothing.
-pub fn remnant(kind: Kind, mass: f64) -> Option<(Kind, f64)> {
+/// What the explosion of a body of this kind, mass and core leaves behind,
+/// and the mass that stays in it.
+///
+/// The nova of a red giant bares its core. A core that collapses becomes a
+/// neutron star, or a singularity that takes much of the star with it. A
+/// star torn apart by heat before its time and a white dwarf leave nothing.
+pub fn remnant(kind: Kind, mass: f64, core: f64) -> Option<(Kind, f64)> {
     match kind {
-        Kind::Star | Kind::Giant if mass >= HEAVIEST => Some((Kind::Hole, 0.6)),
-        Kind::Star | Kind::Giant if mass >= HEAVY => Some((Kind::Neutron, 0.45)),
+        Kind::Star | Kind::Giant if core >= HEAVIEST => Some((Kind::Hole, core.max(FALLEN * mass))),
+        Kind::Star | Kind::Giant if collapses(core) => Some((Kind::Neutron, core)),
+        Kind::Giant => Some((Kind::Dwarf, core)),
         _ => None,
     }
 }
@@ -319,7 +381,7 @@ pub fn spilt(into: Kind, taken: Kind) -> f64 {
 /// changes: a white dwarf explodes, a neutron star collapses further.
 pub fn overgrown(kind: Kind, mass: f64) -> bool {
     match kind {
-        Kind::Dwarf => mass >= BRIM,
+        Kind::Dwarf => collapses(mass),
         Kind::Neutron => mass >= HEAVIEST,
         Kind::Star | Kind::Giant | Kind::Hole => false,
     }
@@ -453,9 +515,10 @@ pub fn level(share: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ending, faded, forged, fuel, girth, level, overgrown, overloaded, remnant, rest, revived,
-        spilt, steps, thirst, Dice, Duration, Kind, Laws, Light, BRIM, GIRTH, HEAVIEST, HEAVY,
-        LIMIT, MASSIVE, RED, SUNNY, THIRST,
+        burned, collapses, core, ending, faded, forged, fuel, girth, level, might, overgrown,
+        overloaded, remnant, rest, revived, spilt, steps, thirst, Dice, Duration, Ending, Kind,
+        Laws, Light, CHANDRASEKHAR, CORE, GIRTH, HEAVIEST, LIMIT, MASSIVE, MIGHT, RED, SUNNY,
+        THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -490,34 +553,49 @@ mod tests {
     #[test]
     fn a_star_out_of_hydrogen_ends_by_its_mass() {
         // A light one settles as a white dwarf.
-        assert_eq!(ending(1.49, 1.0), Some(Kind::Dwarf));
-        assert_eq!(ending(0.2, 1.0), Some(Kind::Dwarf));
-        // A massive one explodes. What is left of a heavy one is a neutron
-        // star, and of the heaviest a singularity.
-        assert_eq!(ending(MASSIVE, 1.0), Some(Kind::Star));
-        assert_eq!(ending(HEAVY, 1.0), Some(Kind::Neutron));
-        assert_eq!(ending(HEAVIEST - 0.01, 1.0), Some(Kind::Neutron));
-        assert_eq!(ending(HEAVIEST, 1.0), Some(Kind::Hole));
+        assert_eq!(ending(1.49, 0.3, 1.0), Some(Ending::Shed));
+        assert_eq!(ending(0.2, 0.1, 1.0), Some(Ending::Shed));
+        // A massive one explodes, and so does any whose core collapses.
+        assert_eq!(ending(MASSIVE, 0.3, 1.0), Some(Ending::Blast));
+        assert_eq!(ending(1.45, CHANDRASEKHAR, 1.0), Some(Ending::Blast));
         // None of it while there is enough.
-        assert_eq!(ending(2.0, 0.99), None);
-        assert_eq!(ending(0.4, 0.99), None);
+        assert_eq!(ending(2.0, 0.4, 0.99), None);
+        assert_eq!(ending(0.4, 0.1, 0.99), None);
     }
 
     #[test]
-    fn a_supernova_leaves_a_core_only_of_a_massive_star() {
-        assert_eq!(remnant(Kind::Star, HEAVY - 0.01), None);
-        assert_eq!(remnant(Kind::Star, HEAVY), Some((Kind::Neutron, 0.45)));
-        assert_eq!(remnant(Kind::Star, HEAVIEST), Some((Kind::Hole, 0.6)));
-        assert_eq!(remnant(Kind::Giant, HEAVY), remnant(Kind::Star, HEAVY));
+    fn a_star_needs_some_eight_suns_for_a_supernova() {
+        // Three quarters of a newborn star are hydrogen, and it burns what
+        // is in its core.
+        let dead = |mass: f64| core(Kind::Giant, mass, CORE * 0.75 * mass);
+        assert!(!collapses(dead(7.5)) && collapses(dead(8.0)));
+        assert!(close(might(dead(7.5)), 1.0) && close(might(dead(8.0)), MIGHT));
+        // A white dwarf is burned out all through, and no star is so by
+        // more than all of it.
+        assert!(close(core(Kind::Dwarf, 1.2, 0.0), 1.2));
+        assert!(close(core(Kind::Star, 1.0, 5.0), 1.0));
+        assert!(close(core(Kind::Giant, 9.0, burned(1.1)), 1.1));
+    }
+
+    #[test]
+    fn what_is_left_of_a_star_depends_on_its_core() {
+        // A nova bares the core, unless heat tore the star apart too soon.
+        assert_eq!(remnant(Kind::Giant, 3.0, 0.6), Some((Kind::Dwarf, 0.6)));
+        assert_eq!(remnant(Kind::Star, 3.0, 0.6), None);
+        for kind in [Kind::Star, Kind::Giant] {
+            assert_eq!(remnant(kind, 9.0, 1.4), Some((Kind::Neutron, 1.4)));
+            assert_eq!(remnant(kind, 20.0, 2.2), Some((Kind::Hole, 12.0)));
+        }
+        assert_eq!(remnant(Kind::Giant, 3.0, 2.5), Some((Kind::Hole, 2.5)));
         // A heavy star forges more of itself than a light one.
         assert!(close(forged(Kind::Giant, MASSIVE), 0.06) && close(forged(Kind::Star, 3.0), 0.15));
         assert!(close(forged(Kind::Giant, 50.0), 0.3) && close(forged(Kind::Star, 0.2), 0.06));
         assert!(forged(Kind::Dwarf, 1.0) > 0.8);
         // A white dwarf that explodes is gone, however heavy.
-        assert_eq!(remnant(Kind::Dwarf, 1.2), None);
-        assert_eq!(remnant(Kind::Neutron, 9.0), None);
+        assert_eq!(remnant(Kind::Dwarf, 1.5, 1.5), None);
+        assert_eq!(remnant(Kind::Neutron, 9.0, 9.0), None);
         // What does not burn changes once it has gathered too much.
-        assert!(overgrown(Kind::Dwarf, BRIM) && !overgrown(Kind::Dwarf, 0.99));
+        assert!(overgrown(Kind::Dwarf, CHANDRASEKHAR) && !overgrown(Kind::Dwarf, 1.39));
         assert!(overgrown(Kind::Neutron, HEAVIEST) && !overgrown(Kind::Neutron, 1.5));
         assert!(!overgrown(Kind::Star, 9.0) && !overgrown(Kind::Hole, 9.0));
         assert_eq!(

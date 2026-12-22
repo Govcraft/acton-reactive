@@ -36,13 +36,14 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    apart, approach, captures, fly, force, gathered, huddle, shove, span, spirals, stride, tears,
-    Body, Bulk, Care, Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE, COMMON,
-    GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
+    apart, approach, captures, fly, force, gathered, huddle, scaled, shove, span, spirals, stride,
+    tears, Body, Bulk, Care, Currents, Gathering, Point, Pulls, Swarm, Well, BLAST, CLEARANCE,
+    COMMON, GRAIN, HIT, HUDDLE, NEARBY, QUORUM, STRIDE, TOUCH,
 };
 use crate::stellar::{
-    ending, forged, fuel, level, overgrown, overloaded, remnant, revived, spilt, steps, sweep,
-    thirst, Kind, Laws, Light, EJECTED, HAWKING, HEAVY, NURSERY, RAIN, SEED, SWELLING,
+    buried, burned, collapses, core, ending, forged, fuel, level, might, overgrown, overloaded,
+    remnant, revived, spilt, steps, sweep, thirst, Ending, Kind, Laws, Light, EJECTED, HAWKING,
+    HEAVY, NURSERY, RAIN, SEED, SWELLING,
 };
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -85,7 +86,7 @@ pub enum Sighting {
         /// How far a red giant is on its way to its end, from 0 to 1.
         swell: f64,
     },
-    /// A star went supernova.
+    /// A star exploded.
     Burst {
         /// Its number.
         star: u32,
@@ -93,6 +94,8 @@ pub enum Sighting {
         matter: Matter,
         /// What it was.
         kind: Kind,
+        /// Whether its core collapsed, which is a supernova and not a nova.
+        supernova: bool,
     },
     /// A light star at its end let its outer layers drift off.
     Shed {
@@ -215,9 +218,17 @@ impl Sighting {
                     | kind.code() << 24
                     | steps(swell * 31.0, 5) << 27,
             ],
-            Self::Burst { star, matter, kind } => {
-                [3 << 28 | star & WHO, gas(matter) | kind.code() << 24, 0, 0]
-            }
+            Self::Burst {
+                star,
+                matter,
+                kind,
+                supernova,
+            } => [
+                3 << 28 | star & WHO,
+                gas(matter) | kind.code() << 24,
+                u32::from(supernova),
+                0,
+            ],
             Self::Shed { star, matter } => [15 << 28 | star & WHO, gas(matter), 0, 0],
             Self::Faded(star) => [4 << 28 | star & WHO, 0, 0, 0],
             Self::Founded { cluster, at } => [5 << 28 | cluster & WHO, place(at), 0, 0],
@@ -347,6 +358,8 @@ pub struct Portrait {
     pub kind: Kind,
     /// What it is made of.
     pub matter: Matter,
+    /// The mass of its burned-out core.
+    pub core: f64,
     /// The mass it has radiated away as a singularity, which still
     /// pulls.
     pub ghost: f64,
@@ -496,7 +509,13 @@ impl Star {
         self.matter.mass() + self.ghost
     }
 
-    const fn bulk(&self) -> Bulk {
+    fn bulk(&self) -> Bulk {
+        // A white dwarf is the dead core of whatever it becomes part of.
+        let ash = if self.kind == Kind::Dwarf {
+            burned(self.matter.mass() - self.matter.hydrogen)
+        } else {
+            self.ash
+        };
         Bulk {
             matter: self.matter,
             heat: self.heat,
@@ -504,7 +523,7 @@ impl Star {
             speed: self.speed,
             ghost: self.ghost,
             swell: self.swell,
-            ash: self.ash,
+            ash,
         }
     }
 
@@ -553,6 +572,11 @@ impl Star {
         watch.report(self.looks());
     }
 
+    /// The mass of what is burned out in it.
+    fn core(&self) -> f64 {
+        core(self.kind, self.matter.mass(), self.ash)
+    }
+
     /// Lives through `share` of a beat by what it is. A star burns
     /// the hydrogen of its core and swells up as a red giant when that is
     /// gone. At the end a massive one collapses, and a light one sheds
@@ -581,10 +605,10 @@ impl Star {
                 // What it burns now is heavier than hydrogen.
                 self.warm(self.laws.burn(mass) * share, now);
                 self.swell = (self.swell + share / SWELLING).min(1.0);
-                let end = ending(mass, self.swell);
+                let end = ending(mass, self.core(), self.swell);
                 if revived(mass, fuel(self.matter.hydrogen, self.ash)) {
                     self.kind = Kind::Star;
-                } else if end == Some(Kind::Dwarf) {
+                } else if end == Some(Ending::Shed) {
                     // Its outer layers drift off and bare the core.
                     self.kind = Kind::Dwarf;
                     gas = self.matter.peel();
@@ -596,8 +620,13 @@ impl Star {
             }
             Kind::Dwarf => {
                 self.warm(0.0, now);
+                let buried = buried(mass, self.matter.hydrogen);
+                if buried {
+                    self.ash = self.bulk().ash;
+                    self.kind = Kind::Giant;
+                }
                 // One that has gathered too much explodes after all.
-                overgrown(Kind::Dwarf, mass)
+                !buried && overgrown(Kind::Dwarf, mass)
             }
             Kind::Neutron => {
                 self.warm(0.0, now);
@@ -660,7 +689,8 @@ impl Star {
 }
 
 impl AddAssign<Bulk> for Star {
-    /// Takes in a star it met: the two are one from now on.
+    /// Takes in a star it met: the two are one from now on. A white dwarf
+    /// sinks to the middle of one that has hydrogen.
     fn add_assign(&mut self, other: Bulk) {
         let both = self.bulk() + other;
         self.matter = both.matter;
@@ -670,6 +700,9 @@ impl AddAssign<Bulk> for Star {
         self.ghost = both.ghost;
         self.swell = both.swell;
         self.ash = both.ash;
+        if self.kind == Kind::Dwarf && buried(self.matter.mass(), self.matter.hydrogen) {
+            self.kind = Kind::Giant;
+        }
         self.relight();
     }
 }
@@ -758,23 +791,26 @@ struct Shock {
     kick: Point,
 }
 
-/// A star went supernova and gives its region all it throws off.
+/// A star exploded and gives its region all it throws off.
 #[acton_message]
 #[derive(Copy)]
 struct Burst {
     star: u32,
     at: Point,
     heat: f64,
+    // How many times as far and as hard as a nova it strikes.
+    might: f64,
     matter: Matter,
 }
 
-/// A cluster tells the region around it of a supernova inside, for the
+/// A cluster tells the region around it of an explosion inside, for the
 /// stars out there that are near.
 #[acton_message]
 #[derive(Copy)]
 struct Blast {
     at: Point,
     heat: f64,
+    might: f64,
 }
 
 /// The region two stars are in tells one that it met the other and is
@@ -819,6 +855,7 @@ struct Stopped {
 struct Remains {
     kind: Kind,
     matter: Matter,
+    ash: f64,
     ghost: f64,
 }
 
@@ -1274,10 +1311,10 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     });
 }
 
-/// When its fuse runs out a star goes supernova. It forges heavy
-/// elements, gives its region everything it throws off, and stops. A
-/// massive star keeps back its core, which its region starts again as
-/// what it has become.
+/// When its fuse runs out a star explodes. It forges heavy elements, gives
+/// its region everything it throws off, and stops. If its core outlasts
+/// that, its region starts it again as what it has become. How heavy the
+/// core is decides whether this is a nova or a supernova.
 fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
     let watch = watch.clone();
     star.mutate_on::<Blow>(move |actor, _| {
@@ -1289,22 +1326,25 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         }
         model.stage = Stage::Ended;
         let mass = model.matter.mass();
-        let left = remnant(model.kind, mass);
+        let core = model.core();
+        let left = remnant(model.kind, mass, core);
         model.matter.forge(forged(model.kind, mass));
         watch.report(Sighting::Burst {
             star: model.id,
             matter: model.matter,
             kind: model.kind,
+            supernova: collapses(core),
         });
-        let core = left.map_or_else(Matter::default, |(_, share)| {
-            model.matter.take(share * mass)
-        });
-        let matter = std::mem::replace(&mut model.matter, core);
+        let matter = model.matter.bare(left.map_or(0.0, |(_, mass)| mass));
         model.kind = left.map_or(Kind::Star, |(kind, _)| kind);
+        if left.is_none() {
+            model.ash = 0.0;
+        }
         let burst = Burst {
             star: model.id,
             at: model.at,
             heat: model.laws.blast(mass),
+            might: might(core),
             matter,
         };
         let (region, sky) = (model.region.clone(), model.sky.clone());
@@ -1344,6 +1384,7 @@ fn attend(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             bound: model.bound,
             kind: model.kind,
             matter: model.matter,
+            core: model.core(),
             ghost: model.ghost,
             speed: strength(model.speed),
             heat: model.heat,
@@ -1383,6 +1424,7 @@ fn farewell(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             remains: Remains {
                 kind: model.kind,
                 matter,
+                ash: model.ash,
                 ghost: model.ghost,
             },
         };
@@ -1601,6 +1643,7 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             if let Some(remains) = remains {
                 model.kind = remains.kind;
                 model.matter += remains.matter;
+                model.ash = remains.ash;
                 model.ghost = remains.ghost;
                 // It is white hot when it forms, and cools from there.
                 model.heat = 0.8;
@@ -2124,17 +2167,17 @@ impl Region {
         Some((goes, Fuse { star, into }, wait))
     }
 
-    /// The stars a supernova at this place reaches, each with the share
-    /// of its force that gets there and the push it gives.
-    fn struck(&self, at: Point) -> Vec<(ActorHandle, f64, Point)> {
+    /// The stars an explosion of this might at this place reaches, each
+    /// with the share of its force that gets there and the push it gives.
+    fn struck(&self, at: Point, might: f64) -> Vec<(ActorHandle, f64, Point)> {
         let still = (at, (0.0, 0.0));
         self.chart
-            .passing(still, 0.0, BLAST, Instant::now())
+            .passing(still, 0.0, BLAST * might, Instant::now())
             .into_iter()
             .filter_map(|other| Some((other, self.stars.get(&other.star)?.handle.clone()?)))
             .enumerate()
             .map(|(nth, (Passer { body, kind, .. }, handle))| {
-                let force = force(span(at, body.at));
+                let force = force(span(at, body.at) / might);
                 // Nearest first: the first few take the heat as well.
                 let heat = if nth < TOUCHED { force } else { 0.0 };
                 // A heavy star is harder to push, and what has collapsed
@@ -2144,7 +2187,7 @@ impl Region {
                 } else {
                     force / (body.mass / COMMON).max(1.0)
                 };
-                (handle, heat, shove(at, body.at, push))
+                (handle, heat, scaled(shove(at, body.at, push), might))
             })
             .collect()
     }
@@ -2490,7 +2533,7 @@ impl Making {
             let model = &mut actor.model;
             let around = model.around.clone();
             model.chart.forget(burst.star);
-            let hit = model.struck(burst.at);
+            let hit = model.struck(burst.at, burst.might);
             let mut matter = burst.matter;
             let weights: Vec<f64> = hit.iter().map(|(_, force, _)| *force).collect();
             let parts = if hit.is_empty() {
@@ -2514,6 +2557,7 @@ impl Making {
                     let blast = Blast {
                         at: burst.at,
                         heat: burst.heat,
+                        might: burst.might,
                     };
                     tell(&around, blast).await;
                 }
@@ -2523,7 +2567,7 @@ impl Making {
         region.mutate_on::<Blast>(move |actor, ctx| {
             count.count();
             let blast = *ctx.message();
-            let hit = actor.model.struck(blast.at);
+            let hit = actor.model.struck(blast.at, blast.might);
             Reply::pending(async move {
                 for (star, force, kick) in &hit {
                     // Its matter stays in the cluster. Out here it is
@@ -3225,7 +3269,72 @@ pub async fn tend(
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Bulk, Chart, Instant, Kind, Light, Matter, Sighting, Star, Where, NEARBY};
+    use super::{
+        begin, tell, unbounded_channel, ActorHandle, Body, Bulk, Care, Chart, Dawn, Enrol, Find,
+        Found, Gone, Instant, Kind, Laws, Left, Light, Matter, Sighting, Star, Watch, Where,
+        NEARBY,
+    };
+    use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
+    use acton_test::prelude::*;
+
+    /// The actor that is this star now, for the region that supervises it.
+    async fn who(region: &ActorHandle, star: u32) -> Option<ActorHandle> {
+        match region.ask(Find(star)).await {
+            Ok(Found::Star(handle)) => Some(handle),
+            _ => None,
+        }
+    }
+
+    #[acton_test]
+    async fn a_star_that_comes_back_is_not_taken_for_the_one_it_was() {
+        let mut app = ActonApp::launch_async().await;
+        let (watch, mut seen) = Watch::new();
+        let (_orders, desk) = unbounded_channel();
+        let dawn = Dawn {
+            wide: 1.0,
+            stars: vec![(0.2, 0.2), (0.8, 0.8)],
+            care: Care::OneForOne,
+            seed: 7,
+        };
+        let sky = begin(&mut app, &dawn, Laws::default(), &watch, &desk)
+            .await
+            .expect("the sky starts");
+        let formed = Sighting::Formed { star: 0, life: 0 };
+        while seen.recv().await.expect("it forms") != formed {}
+        let before = who(&sky, 0).await.expect("it is there");
+        // It moves away and is back before its first actor has ended.
+        let left = Left {
+            star: 0,
+            actor: before.id(),
+            cluster: Some(9),
+        };
+        tell(&sky, left.clone()).await;
+        assert!(who(&sky, 0).await.is_none());
+        let back = Enrol {
+            star: 0,
+            life: 0,
+            kind: Kind::Star,
+            bulk: Bulk {
+                matter: Matter::pristine(0.5),
+                at: (0.4, 0.4),
+                ..Bulk::default()
+            },
+        };
+        tell(&sky, back).await;
+        while seen.recv().await.expect("it forms again") != formed {}
+        let after = who(&sky, 0).await.expect("it is back");
+        assert_ne!(after.id(), before.id());
+        // What is still on its way about the first does not touch it.
+        tell(&sky, left).await;
+        let gone = Gone {
+            star: 0,
+            cluster: Some(9),
+        };
+        tell(&sky, gone).await;
+        let still = who(&sky, 0).await.expect("it stays");
+        assert_eq!(still.id(), after.id());
+        app.shutdown_all().await.expect("the sky ends");
+    }
 
     #[test]
     fn a_heavy_star_that_moved_leaves_no_weight_behind() {
@@ -3309,6 +3418,40 @@ mod tests {
     }
 
     #[test]
+    fn a_white_dwarf_becomes_the_core_of_the_star_it_meets() {
+        let dwarf = || Star {
+            kind: Kind::Dwarf,
+            matter: Matter {
+                helium: 0.6,
+                ..Matter::default()
+            },
+            ..Star::default()
+        };
+        let star = Bulk {
+            matter: Matter::pristine(1.0),
+            ..Bulk::default()
+        };
+        // It weighs more than a dwarf can, but most of that is not its core.
+        let mut one = dwarf();
+        one += star;
+        assert!(one.kind == Kind::Giant && (one.core() - 0.6).abs() < 1e-9);
+        assert!(!one.age(1.0, Instant::now()).0);
+        // It is the same the other way round.
+        let mut other = Star {
+            matter: star.matter,
+            ..Star::default()
+        };
+        other += dwarf().bulk();
+        assert!(other.kind == Kind::Star && (other.core() - 0.6).abs() < 1e-9);
+        // Two dwarfs that meet have no hydrogen to burn, and are too heavy.
+        let mut both = dwarf();
+        both += dwarf().bulk();
+        assert!(both.kind == Kind::Dwarf && !both.age(1.0, Instant::now()).0);
+        both += dwarf().bulk();
+        assert!(both.age(1.0, Instant::now()).0);
+    }
+
+    #[test]
     fn stars_that_run_into_each_other_between_two_reports_become_one() {
         let here = |star: u32, x: f64, y: f64, speed: f64, mass: f64| Where {
             star,
@@ -3355,9 +3498,10 @@ mod tests {
                 metals: 0.4,
             },
             kind: Kind::Dwarf,
+            supernova: true,
         };
         // Two fifths hydrogen and one fifth helium, of one sun in all.
-        assert_eq!(burst(4262).packed(1.0), [0x3000_10a6, 0x011a_3366, 0, 0, 0]);
+        assert_eq!(burst(4262).packed(1.0), [0x3000_10a6, 0x011a_3366, 1, 0, 0]);
         assert_eq!(Sighting::Faded(1).packed(1.0), [0x4000_0001, 0, 0, 0, 0]);
         assert_eq!(
             Sighting::Formed { star: 7, life: 3 }.packed(1.0),
