@@ -270,7 +270,7 @@ const start = async () => {
   canvas.addEventListener("pointerleave", () => (over = -1));
   for (const button of document.querySelectorAll("main button")) button.addEventListener("click", () => seen.somewhere());
 
-  // When most frames come late, it draws fewer pixels until they don't. After
+  // When many frames come late, it draws fewer pixels until they don't. After
   // a while in time it tries more again, and waits longer each time that was
   // too much.
   let [frames, late, steady, wait] = [0, 0, 0, 10];
@@ -278,7 +278,7 @@ const start = async () => {
     if (took > 0.2) return;
     [frames, late] = [frames + 1, late + (took > LATE ? 1 : 0)];
     if (frames < 40) return;
-    const slow = late > frames / 3;
+    const slow = late > frames / 8;
     [frames, late, steady] = [0, 0, slow ? 0 : steady + 1];
     const next = slow ? Math.max(COARSEST, detail * 0.88) : steady >= wait ? Math.min(1, detail / 0.88) : detail;
     if (next === detail) return;
