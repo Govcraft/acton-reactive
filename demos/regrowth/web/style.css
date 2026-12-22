@@ -141,3 +141,20 @@ button:hover {
   overflow: hidden;
   clip-path: inset(50%);
 }
+
+/* A phone held sideways. */
+@media (max-height: 30rem) {
+  body {
+    font-size: 0.875rem;
+  }
+
+  nav {
+    grid-auto-flow: column;
+    gap: 1.2rem;
+    font-size: 1.4rem;
+  }
+
+  .says {
+    min-height: 2.9em;
+  }
+}

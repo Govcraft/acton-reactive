@@ -87,7 +87,8 @@ const fill = (roll, bodies, apart, free, wide, high) => {
       const turn = drift(node.x, node.y, node.root * 1.7);
       let [dx, dy] = [px / long + bx * 0.55 + cos(turn) * 0.42, py / long + by * 0.55 + sin(turn) * 0.42];
       const all = hypot(dx, dy) || 1;
-      meet(add(node.x + (dx / all) * STEP, node.y + (dy / all) * STEP, nth, node.root, true));
+      const [x, y] = [node.x + (dx / all) * STEP, node.y + (dy / all) * STEP];
+      if (free(x, y)) meet(add(x, y, nth, node.root, true));
     }
   }
   return nodes;
@@ -115,6 +116,23 @@ export const arbor = (wide, high, free) => {
       ],
     },
   ];
+
+  // Where one would be in the way, it moves to a place nearby that is free,
+  // rather beside the text than above it on a wide screen.
+  const [aside, up] = tall ? [0.4, 1] : [1, 0.4];
+  const set = [];
+  for (const body of layers.flatMap((it) => it.bodies)) {
+    const [x0, y0] = [body.x, body.y];
+    const room = body.radius + 8;
+    const fits = (x, y) =>
+      x > room && x < wide - room && y > room && y < high - room &&
+      [-room, room].every((dx) => [-room, room].every((dy) => free(x + dx, y + dy))) &&
+      set.every((it) => hypot(it.x - x, it.y - y) > 2.6 * room);
+    for (let far = 0; far < wide + high && !fits(body.x, body.y); far += 0.5) {
+      [body.x, body.y] = [x0 + far * aside * cos(far * 2.4), y0 + far * up * sin(far * 2.4)];
+    }
+    set.push(body);
+  }
 
   const bodies = [];
   const fibres = { segments: [], branches: [] };
