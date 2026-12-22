@@ -5,6 +5,12 @@ on:
     branches: ["main"]
     paths:
       - 'acton-docs-site/**'
+      # The demo pages run these in the browser.
+      - 'demos/**'
+      - 'acton-executor/**'
+      - 'acton-macro/**'
+      - 'acton-reactive/**'
+      - 'acton-web/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -46,6 +52,16 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: wasm-pack
+
+      - name: Build the demos
+        run: |
+          rustup target add wasm32-unknown-unknown
+          python3 -B scripts/build-demos.py
 
       - name: Build with Next.js
         run: pnpm run build

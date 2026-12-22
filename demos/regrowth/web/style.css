@@ -101,6 +101,17 @@ a {
   text-underline-offset: 0.15em;
 }
 
+.docs {
+  position: fixed;
+  top: clamp(0.8rem, 2vw, 2rem);
+  right: clamp(1rem, 2.6vw, 3rem);
+  text-shadow: 0 0 0.4em #000, 0 0 0.9em #000;
+}
+
+.docs:hover {
+  color: #fff;
+}
+
 button {
   min-height: 2.75rem;
   padding: 0.2rem 1.1rem;
