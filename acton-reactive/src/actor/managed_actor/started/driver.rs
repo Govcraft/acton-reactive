@@ -1,12 +1,14 @@
 //! The hosted scheduler tracks readiness. The portable executor accounts for each event,
 //! flushes pending work and carries the stop reason through a graceful drain.
 
-use crate::runtime::time::{Duration, Instant};
+use crate::runtime::time::{sleep_until, Duration, Instant, Sleep};
 use futures_util::FutureExt;
 use std::any::TypeId;
 use std::fmt::Debug;
+use std::future::{poll_fn, Future};
 use std::pin::{pin, Pin};
 use std::sync::Arc;
+use std::task::Poll;
 
 use crate::runtime::sync::WaitForCancellationFutureOwned;
 use acton_executor::{Driver, Turn};
@@ -34,6 +36,9 @@ struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     /// made by the first one that does.
     reads: Option<Reads>,
     last_flush: Instant,
+    /// When that work is flushed at the latest, set while there is any. On
+    /// the heap, as most actors never need it.
+    flush_due: Option<Pin<Box<Sleep>>>,
     cancelled: Pin<&'a mut WaitForCancellationFutureOwned>,
 }
 
@@ -51,6 +56,7 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static>(
         handlers: &handlers,
         reads: None,
         last_flush: Instant::now(),
+        flush_due: None,
         cancelled: pin!(token.cancelled_owned()),
     };
     acton_executor::run(&mut driver, budget).await
@@ -67,16 +73,15 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             self.actor.launch_pending_starts();
         }
 
-        let deadline = self.is_reading().then(|| {
-            let wait = CONFIG.timeouts.read_only_handler_flush;
-            self.last_flush + Duration::from_millis(wait)
+        if self.flush_due.is_none() && self.is_reading() {
+            let wait = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
+            self.flush_due = Some(Box::pin(sleep_until(self.last_flush + wait)));
+        }
+        let flush_due = &mut self.flush_due;
+        let flush = poll_fn(|cx| match flush_due {
+            Some(due) => due.as_mut().poll(cx),
+            None => Poll::Pending,
         });
-        let flush = async move {
-            match deadline {
-                Some(at) => crate::runtime::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
         let mut envelope = futures_util::select_biased! {
             () = self.cancelled.as_mut().fuse() => {
                 trace!("Forceful cancellation triggered for actor: {}", self.actor.id());
@@ -149,6 +154,7 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
             Box::pin(self.actor.flush_read_only_handlers(reads)).await;
         }
         self.last_flush = Instant::now();
+        self.flush_due = None;
     }
 
     async fn close(&mut self, reason: &Self::Exit) {
@@ -209,10 +215,8 @@ fn revoked(envelope: &Envelope) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
-    use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Waker};
 
     use super::*;
     use crate::actor::{ActorConfig, Idle};

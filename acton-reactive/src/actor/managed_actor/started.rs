@@ -16,6 +16,7 @@
 
 use std::any::{Any, TypeId};
 use std::fmt::Debug;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +25,7 @@ use crate::runtime::task::TaskTracker;
 use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
-use tracing::{error, instrument, trace};
+use tracing::{error, instrument, trace, Instrument};
 
 use crate::actor::{ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
@@ -272,8 +273,10 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             match result {
                 Ok(Ok(_)) => { /* Handler succeeded */ }
                 Ok(Err((err, error_type_id))) => {
-                    self.handle_fallible_error(envelope, message_type_id, error_type_id, err)
-                        .await;
+                    let handling =
+                        self.handle_fallible_error(envelope, message_type_id, error_type_id, err);
+                    // On the heap, so that no actor reserves room for errors.
+                    Box::pin(handling).await;
                 }
                 Err(ref panic_payload) => {
                     log_handler_panic(
@@ -290,8 +293,10 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             match fut(self, envelope).await {
                 Ok(_) => { /* Handler succeeded */ }
                 Err((err, error_type_id)) => {
-                    self.handle_fallible_error(envelope, message_type_id, error_type_id, err)
-                        .await;
+                    let handling =
+                        self.handle_fallible_error(envelope, message_type_id, error_type_id, err);
+                    // On the heap, so that no actor reserves room for errors.
+                    Box::pin(handling).await;
                 }
             }
         }
@@ -539,8 +544,13 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
 
     // wake() and terminate() are internal implementation details (`pub(crate)` or private)
     // and do not require public documentation.
-    #[instrument(skip(self))]
-    pub(crate) async fn wake(&mut self) {
+    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + Send + use<'_, Actor> {
+        // The attribute macro keeps room for a second copy of the span.
+        self.live().instrument(tracing::info_span!("wake"))
+    }
+
+    /// Handles messages until the actor stops, then stops what is left of it.
+    async fn live(&mut self) {
         // With `catch-handler-panics` enabled, panics are caught (and logged) at each
         // handler dispatch site, so the message loop itself cannot unwind and the
         // actor keeps running after a panicking handler.
@@ -575,6 +585,12 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
             }
         };
 
+        // On the heap, so that an actor reserves no room for its end.
+        Box::pin(self.finish(termination_reason)).await;
+    }
+
+    /// Cleans up after the message loop and tells the parent why it ended.
+    async fn finish(&mut self, termination_reason: TerminationReason) {
         trace!(
             "Message loop finished for actor: {}. Initiating final termination.",
             self.id()

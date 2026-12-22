@@ -52,6 +52,10 @@ impl<T> Mailbox<T> {
         if queue.messages.len() == self.capacity {
             return Err(TrySendError::Full(value));
         }
+        if queue.messages.capacity() == 0 {
+            // Many mailboxes only ever hold one message at a time.
+            queue.messages.reserve_exact(1);
+        }
         queue.messages.push_back(value);
         let reader = queue.reader.take();
         drop(queue);

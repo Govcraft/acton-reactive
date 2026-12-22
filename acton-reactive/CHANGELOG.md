@@ -44,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it has some, and a status channel only while somebody holds its
   `SupervisedChild`. A cancellation token with one waiter needs no extra
   allocation.
+- The task of an actor keeps no room for what it rarely does: flushing
+  read-only work, handling an error, and shutting down. A mailbox starts
+  with room for one message. Together with the other changes here, an
+  actor with a small model takes well under half the memory it did.
 - On a target without threads, `runtime::Builder::build` starts no
   workers and `spawn_blocking` runs on the driving thread. Both used to
   fail. Native targets behave as before.
