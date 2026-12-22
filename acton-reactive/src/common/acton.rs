@@ -15,6 +15,7 @@
  */
 
 use crate::runtime::sync::CancellationToken;
+#[cfg(feature = "ipc")]
 use dashmap::DashMap;
 use tracing::trace;
 
@@ -66,7 +67,7 @@ impl ActonApp {
             #[cfg(feature = "distributed")]
             nodes: std::sync::Arc::default(),
             broker: ActorHandle::default(),
-            roots: std::sync::Arc::new(DashMap::default()),
+            roots: std::sync::Arc::default(),
             cancellation_token: CancellationToken::new(),
             config,
             #[cfg(feature = "ipc")]

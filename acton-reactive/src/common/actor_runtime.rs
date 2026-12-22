@@ -793,19 +793,11 @@ impl ActorRuntime {
 
         // Phase 1: Concurrently signal all root actors to terminate gracefully.
         trace!("Sending Terminate signal to all root actors.");
-        let stop_futures: Vec<_> = self
-            .0
-            .roots
-            .iter()
-            .map(|item| {
-                let handle = item.value().clone();
-                async move {
-                    if let Err(e) = handle.stop().await {
-                        error!("Error stopping actor {}: {:?}", handle.id(), e);
-                    }
-                }
-            })
-            .collect();
+        let stop_futures = self.0.roots.handles().into_iter().map(|handle| async move {
+            if let Err(e) = handle.stop().await {
+                error!("Error stopping actor {}: {:?}", handle.id(), e);
+            }
+        });
 
         let timeout_ms: u64 = self
             .0

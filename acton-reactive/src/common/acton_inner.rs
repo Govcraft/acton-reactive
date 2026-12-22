@@ -45,7 +45,7 @@ pub struct ActonInner {
 
     /// Registry of top-level (root) actors, keyed by live incarnation.
     /// Shared by every runtime clone, including runtimes held by actors.
-    pub(crate) roots: Arc<super::roots::Roots>,
+    pub(super) roots: Arc<super::roots::Roots>,
 
     /// Token for coordinating graceful shutdown across all actors.
     pub(crate) cancellation_token: CancellationToken,

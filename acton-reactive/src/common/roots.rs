@@ -3,10 +3,80 @@
 
 use super::{broker::SubscriptionTable, ActorHandle, ActorRuntime};
 use crate::actor::{ActorRole, Idle, ManagedActor};
+#[cfg(feature = "ipc")]
 use dashmap::DashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-pub(super) type Roots = DashMap<usize, ActorHandle>;
+// Actors created on the same thread usually reuse the same slots. Allocate
+// storage only on that thread's first registration in this runtime. Multiple
+// threads may share a shard and any thread can retire a registration.
+const SHARDS: usize = 16;
+
+#[derive(Default, Debug)]
+pub(super) struct Roots([OnceLock<Arc<Shard>>; SHARDS]);
+
+#[derive(Default, Debug)]
+struct Shard(Mutex<Vec<ActorHandle>>);
+
+impl Shard {
+    fn entries(&self) -> MutexGuard<'_, Vec<ActorHandle>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn retire(&self, slot: &Slot) {
+        let mut entries = self.entries();
+        // This lock serializes both accesses to the index, including
+        // when the actor moving into the gap is also retiring.
+        let index = slot.index.load(Ordering::Relaxed);
+        let retired = entries.swap_remove(index);
+        if let Some(moved) = entries.get(index) {
+            moved
+                .root()
+                .expect("registered root")
+                .index
+                .store(index, Ordering::Relaxed);
+        }
+        // Keep small populations warm and bound spare capacity even if
+        // a long-lived actor was created at the very end of a burst.
+        let capacity = entries.capacity();
+        if (capacity > 64 && entries.is_empty())
+            || (capacity > 512 && entries.len() <= capacity / 4)
+        {
+            entries.shrink_to_fit();
+        }
+        drop(entries);
+        drop(retired);
+    }
+}
+
+impl Roots {
+    fn local(&self) -> &Arc<Shard> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static INDEX: usize = NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS;
+        }
+        INDEX.with(|&index| self.0[index].get_or_init(Arc::default))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0
+            .iter()
+            .filter_map(OnceLock::get)
+            .map(|s| s.entries().len())
+            .sum()
+    }
+
+    /// Snapshot just the handles. A stop can retire its own slot, so the
+    /// caller must not poll any stop future while holding a shard lock.
+    pub(super) fn handles(&self) -> Vec<ActorHandle> {
+        let mut handles = Vec::new();
+        for shard in self.0.iter().filter_map(OnceLock::get) {
+            handles.extend_from_slice(&shard.entries());
+        }
+        handles
+    }
+}
 
 #[cfg(feature = "ipc")]
 type Registry = DashMap<String, ActorHandle>;
@@ -20,7 +90,9 @@ struct Links {
 
 #[derive(Debug)]
 pub(super) struct Slot {
-    registry: Weak<Roots>,
+    registry: Weak<Shard>,
+    // Read and written only under the owning shard's lock.
+    index: AtomicUsize,
     links: Mutex<Option<Links>>,
     #[cfg(feature = "ipc")]
     owns_names: bool,
@@ -40,27 +112,25 @@ impl ActorRuntime {
         &self,
         mut actor: ManagedActor<Idle, S, R>,
     ) -> ManagedActor<Idle, S, R> {
+        let shard = self.0.roots.local();
+        let mut entries = shard.entries();
         let slot = Arc::new(Slot {
-            registry: Arc::downgrade(&self.0.roots),
+            registry: Arc::downgrade(shard),
+            index: AtomicUsize::new(entries.len()),
             // Supervisors own child name retention across restarts.
             #[cfg(feature = "ipc")]
             owns_names: actor.parent.is_none(),
             links: Mutex::new(Some(Links::default())),
         });
         actor.handle.set_root(slot.clone());
-        self.0.roots.insert(slot.key(), actor.handle.clone());
+        entries.push(actor.handle.clone());
+        drop(entries);
         actor.registration = Some(RootRegistration(slot));
         actor
     }
 }
 
 impl Slot {
-    // Two incarnations can overlap with the same ERN. An Arc address is
-    // unique until every handle that could retire this slot is gone.
-    fn key(&self) -> usize {
-        std::ptr::from_ref(self).addr()
-    }
-
     fn links(&self) -> MutexGuard<'_, Option<Links>> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -79,13 +149,14 @@ impl Slot {
     }
 
     pub(super) fn retire(&self) {
-        // Detach once. Never wait for a registry shard with this lock held.
+        // Only the winner can return this index to the shard. Old handles
+        // can never retire the next actor to occupy the same slot.
         let links = self.links().take();
         let Some(links) = links else {
             return;
         };
-        if let Some(roots) = self.registry.upgrade() {
-            roots.remove(&self.key());
+        if let Some(shard) = self.registry.upgrade() {
+            shard.retire(self);
         }
         for broker in links.brokers {
             if let Some(table) = broker.upgrade() {
@@ -138,5 +209,74 @@ impl Slot {
             let target = Arc::downgrade(registry);
             links.names.retain(|(r, n)| n != name || !r.ptr_eq(&target));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retiring_an_old_incarnation_cannot_remove_a_reused_slot() {
+        let mut app = ActorRuntime::default();
+        let original = app.new_actor::<()>();
+        let old = original.handle().root().unwrap().clone();
+        old.retire();
+        let replacement = app.new_actor::<()>();
+        let current = replacement.handle().root().unwrap();
+        let entries = app.0.roots.local().entries();
+        assert_eq!(
+            current.index.load(Ordering::Relaxed),
+            old.index.load(Ordering::Relaxed)
+        );
+        drop(entries);
+        assert!(old.registry.ptr_eq(&current.registry));
+        drop(original);
+        old.retire();
+        let live = app.0.roots.handles();
+        assert_eq!(live.len(), 1);
+        assert!(Arc::ptr_eq(live[0].root().unwrap(), current));
+        drop(replacement);
+        assert_eq!(app.actor_count(), 0);
+    }
+
+    #[test]
+    fn a_late_survivor_does_not_pin_the_storage_of_a_large_burst() {
+        let mut app = ActorRuntime::default();
+        let actors: Vec<_> = (0..1023).map(|_| app.new_actor::<()>()).collect();
+        let survivor = app.new_actor::<()>();
+        let shard = app.0.roots.local();
+        assert_eq!(shard.entries().len(), actors.len() + 1);
+        drop(actors);
+        assert!(shard.entries().capacity() <= 512);
+        assert_eq!(app.actor_count(), 1);
+        drop(survivor);
+        assert_eq!(shard.entries().capacity(), 0);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn roots_can_outlive_the_registering_thread_and_retire_elsewhere() {
+        let app = ActorRuntime::default();
+        let builders = std::thread::scope(|scope| {
+            let joins: Vec<_> = (0..=SHARDS)
+                .map(|_| {
+                    let mut app = app.clone();
+                    scope.spawn(move || app.new_actor::<()>())
+                })
+                .collect();
+            joins
+                .into_iter()
+                .map(|join| join.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(app.actor_count(), builders.len());
+        let snapshot = app.0.roots.handles();
+        assert_eq!(snapshot.len(), builders.len());
+        for handle in snapshot {
+            handle.root().unwrap().retire();
+        }
+        assert_eq!(app.actor_count(), 0);
+        drop(builders);
     }
 }
