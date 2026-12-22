@@ -34,6 +34,27 @@ impl Wake for Probe {
 }
 
 #[test]
+fn a_waiting_send_keeps_one_large_value_and_returns_it_on_close() {
+    const SIZE: usize = 4096;
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send([0; SIZE]).unwrap();
+    let original = [7_u8; SIZE];
+    let waiting = tx.send(original);
+    assert!(size_of_val(&waiting) < 2 * SIZE);
+    let mut waiting = pin!(waiting);
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..3 {
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    }
+    rx.close();
+    assert_eq!(
+        waiting.as_mut().poll(&mut cx),
+        Poll::Ready(Err(mpsc::error::SendError(original)))
+    );
+    assert_eq!(rx.try_recv(), Ok([0; SIZE]));
+}
+
+#[test]
 fn cancelling_a_selected_writer_hands_the_slot_to_the_next_waiter() {
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(1).unwrap();

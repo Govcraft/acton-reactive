@@ -241,19 +241,29 @@ impl<T> Clone for Sender<T> {
 
 impl<T> Sender<T> {
     /// Waits for room. Dropping this future cancels a pending send.
-    pub async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
-        loop {
-            match self.try_send(value) {
-                Ok(()) => return Ok(()),
-                Err(TrySendError::Closed(item)) => return Err(SendError(item)),
-                Err(TrySendError::Full(item)) => value = item,
+    pub fn send(&self, value: T) -> impl Future<Output = Result<(), SendError<T>>> + '_ {
+        // Store the value just once across repeated attempts. A writer
+        // already queued must keep its ticket even on a spurious poll.
+        let mut value = Some(value);
+        let mut space = Space {
+            mailbox: &self.0.mailbox,
+            ticket: None,
+        };
+        let mut waiting = false;
+        core::future::poll_fn(move |cx| loop {
+            if waiting {
+                core::task::ready!(Pin::new(&mut space).poll(cx));
             }
-            Space {
-                mailbox: &self.0.mailbox,
-                ticket: None,
+            let item = value.take().expect("polled a completed send");
+            match space.mailbox.push(item) {
+                Ok(()) => return Poll::Ready(Ok(())),
+                Err(TrySendError::Closed(item)) => return Poll::Ready(Err(SendError(item))),
+                Err(TrySendError::Full(item)) => {
+                    value = Some(item);
+                    waiting = true;
+                }
             }
-            .await;
-        }
+        })
     }
 
     /// Attempts immediate admission.
