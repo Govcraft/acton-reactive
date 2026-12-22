@@ -294,6 +294,8 @@ pub struct Region {
     pub currents: Currents,
     // The region around it. The sky has none.
     around: Option<Arc<ActorHandle>>,
+    // Its own address, as its stars know it.
+    me: Option<Arc<ActorHandle>>,
     // Which part of the sky is looked after here, who stands for each of
     // the others, and what those last looked like.
     pub patch: Patch,
@@ -1315,8 +1317,10 @@ impl Making {
         enrol: Enrol,
     ) -> Option<(Arc<ActorHandle>, Gone)> {
         let me = actor.handle().clone();
-        let region = Arc::new(me.clone());
         let model = &mut actor.model;
+        // One address for all its stars. A copy for each would copy those of
+        // everyone above as well.
+        let region = Arc::clone(model.me.get_or_insert_with(|| Arc::new(me.clone())));
         let (star, bulk) = (enrol.star, enrol.bulk);
         let Some(view) = model.view().filter(|_| !model.gone) else {
             model.gas += bulk.matter;
