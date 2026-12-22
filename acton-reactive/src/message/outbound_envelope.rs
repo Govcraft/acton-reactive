@@ -29,14 +29,7 @@ use crate::message::Payload;
 use crate::runtime::sync::CancellationToken;
 use crate::traits::ActonMessage;
 
-// Enter the span for the synchronous admission attempt and transfer it
-// into the future. The caller need only store the instrumented operation.
-fn trace_delivery<F: Future>(
-    span: Span,
-    start: impl FnOnce() -> F,
-) -> impl Future<Output = F::Output> {
-    span.in_scope(start).instrument(span)
-}
+type DeliveryResult = Result<(), MessageError>;
 
 /// Represents a message prepared for sending, including sender and optional recipient addresses.
 ///
@@ -152,13 +145,15 @@ impl OutboundEnvelope {
     pub fn reply(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
         let envelope = self.clone();
         crate::runtime::spawn(async move {
-            envelope.send_message_inner(Payload::local(message)).await;
+            envelope
+                .send_message_inner(Span::none(), Payload::local(message))
+                .await;
         });
         Ok(())
     }
 
-    fn send_message_inner(&self, message: Payload) -> impl Future<Output = ()> + '_ {
-        self.try_send_payload(message).map(|result| {
+    fn send_message_inner(&self, span: Span, message: Payload) -> impl Future<Output = ()> + '_ {
+        self.send_payload(span, message, |result| {
             if let Err(error) = result {
                 error!(sender = %self.return_address.id(), %error, "Message delivery failed");
             }
@@ -178,9 +173,9 @@ impl OutboundEnvelope {
     ///
     /// * `message`: The message payload to send. Must implement [`ActonMessage`] and be `'static`.
     pub async fn send(&self, message: impl ActonMessage + 'static) {
-        trace_delivery(
+        self.send_message_inner(
             trace_span!("send", message_type = std::any::type_name_of_val(&message)),
-            || self.send_message_inner(Payload::local(message)),
+            Payload::local(message),
         )
         .await;
     }
@@ -212,12 +207,13 @@ impl OutboundEnvelope {
     ///
     /// Uses a fast-path with `try_send()` for the common case when the channel has capacity.
     pub async fn try_send(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
-        trace_delivery(
+        self.send_payload(
             trace_span!(
                 "try_send",
                 message_type = std::any::type_name_of_val(&message)
             ),
-            || self.try_send_payload(Payload::local(message)),
+            Payload::local(message),
+            std::convert::identity,
         )
         .await
     }
@@ -244,48 +240,72 @@ impl OutboundEnvelope {
         &self,
         message: Arc<dyn ActonMessage + Send + Sync>,
     ) -> impl Future<Output = Result<(), MessageError>> + '_ {
-        self.try_send_payload(Payload::Shared(message))
+        self.send_payload(
+            Span::none(),
+            Payload::Shared(message),
+            std::convert::identity,
+        )
     }
 
-    fn try_send_payload(
-        &self,
+    fn send_payload<'a, T: 'a>(
+        &'a self,
+        span: Span,
         message: Payload,
-    ) -> impl Future<Output = Result<(), MessageError>> + '_ {
-        // Determine the target address: recipient if Some, otherwise return_address.
-        let target_address = self
+        finish: impl FnOnce(DeliveryResult) -> T + 'a,
+    ) -> impl Future<Output = T> + 'a {
+        let target = self
             .recipient_address
             .as_ref()
             .unwrap_or(&self.return_address);
-
-        Self::deliver(target_address, &self.cancellation_token, message, || {
+        let guard = span.enter();
+        match Self::admit(target, &self.cancellation_token, message, || {
             self.reply_to()
-        })
+        }) {
+            Either::Left(result) => Either::Left(ready(finish(result))),
+            Either::Right(wait) => {
+                // Only a blocked sender needs the span and completion callback
+                // across a suspension. Keep both with the blocked envelope.
+                drop(guard);
+                Either::Right(Box::pin(wait.map(finish).instrument(span)))
+            }
+        }
     }
 
-    /// Public sends are lazy. Once polled, try admission immediately so
-    /// the caller's future need not reserve space for another envelope.
-    /// Only a full mailbox needs to hold the message across a suspension.
+    /// Requests have their own span covering both admission and reply.
     pub(crate) fn deliver<'a>(
         recipient: &'a MessageAddress,
         cancellation: &'a CancellationToken,
         message: Payload,
         reply_to: impl FnOnce() -> MessageAddress + 'a,
-    ) -> impl Future<Output = Result<(), MessageError>> + 'a {
+    ) -> impl Future<Output = DeliveryResult> + 'a {
+        match Self::admit(recipient, cancellation, message, reply_to) {
+            Either::Left(result) => Either::Left(ready(result)),
+            Either::Right(wait) => Either::Right(Box::pin(wait)),
+        }
+    }
+
+    /// Called on the first poll of a public send. Return the result directly
+    /// unless the inbox is full, in which case the waiter owns the original
+    /// envelope and rechecks cancellation before trying again.
+    fn admit<'a>(
+        recipient: &'a MessageAddress,
+        cancellation: &'a CancellationToken,
+        message: Payload,
+        reply_to: impl FnOnce() -> MessageAddress + 'a,
+    ) -> Either<DeliveryResult, impl Future<Output = DeliveryResult> + 'a> {
         if cancellation.is_cancelled() {
-            return Either::Left(ready(Err(MessageError::Cancelled)));
+            return Either::Left(Err(MessageError::Cancelled));
         }
 
-        // Only allocate a waiter when the inbox is full. The failed attempt
-        // gives back the entire envelope, so the payload is never cloned.
         match recipient.admit(message, reply_to) {
-            Delivery::Accepted => Either::Left(ready(Ok(()))),
-            Delivery::Closed => Either::Left(ready(Err(MessageError::ChannelClosed))),
-            Delivery::Full(channel_sender, pending) => Either::Right(Box::pin(async move {
+            Delivery::Accepted => Either::Left(Ok(())),
+            Delivery::Closed => Either::Left(Err(MessageError::ChannelClosed)),
+            Delivery::Full(channel_sender, pending) => Either::Right(async move {
                 futures_util::select_biased! {
                     () = cancellation.cancelled().fuse() => Err(MessageError::Cancelled),
                     result = channel_sender.send(pending).fuse() => result.map_err(|_| MessageError::ChannelClosed),
                 }
-            })),
+            }),
         }
     }
 
@@ -300,10 +320,8 @@ impl OutboundEnvelope {
     /// * `message`: An Arc-wrapped message payload to send.
     #[cfg(feature = "ipc")]
     pub async fn send_arc(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
-        trace_delivery(trace_span!("send_arc"), || {
-            self.send_message_inner(Payload::Shared(message))
-        })
-        .await;
+        self.send_message_inner(trace_span!("send_arc"), Payload::Shared(message))
+            .await;
     }
 
     /// Tries to send an Arc-wrapped message without blocking.
