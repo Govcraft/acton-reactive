@@ -70,8 +70,9 @@ pub trait ActorHandleInterface: Send + Sync + Debug + Clone + 'static {
     /// [`SupervisedChild`](crate::actor::SupervisedChild) for a reference that
     /// follows restarts.
     ///
-    /// Use `.len()`, `.iter()`, `.get()`, or `.contains_key()` to query without
-    /// cloning the map.
+    /// This call materializes the shared map if needed. Small families can
+    /// use [`find_child`](Self::find_child) to avoid it on an uncontended lookup.
+    /// Large families and concurrent callers share the same sharded map.
     fn children(&self) -> &DashMap<String, ActorHandle>;
 
     /// Attempts to find a direct child actor supervised by this actor, identified by its `Ern`.

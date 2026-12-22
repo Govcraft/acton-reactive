@@ -47,6 +47,9 @@ use crate::message::{
 use crate::prelude::ActonMessage;
 use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 
+mod children;
+use children::Children;
+
 /// A clonable handle for interacting with an actor.
 ///
 /// `ActorHandle` provides the primary mechanism for communicating with and managing
@@ -82,8 +85,7 @@ struct Core {
     tracker: TaskTracker,
     /// The message broker this actor publishes through, if it has one.
     broker: Option<ActorHandle>,
-    /// Handles to the direct children supervised by this actor, keyed by the
-    /// string form of the child's `Ern`.
+    /// Direct children adopted through this handle.
     ///
     /// Read it through [`ActorHandle::family`], so that a handle derived from
     /// this one reads and writes the same map.
@@ -93,8 +95,7 @@ struct Core {
     /// A handle stored in this map must not hold a strong reference to an
     /// ancestor's record, or the `Arc` becomes a cycle and leaks. A record
     /// names a broker and an origin, never a supervisor, so this holds today.
-    // Each DashMap allocates shards, so create it only for actors that use it.
-    children: OnceLock<DashMap<String, ActorHandle>>,
+    children: OnceLock<Box<Children>>,
     /// Scheduler that owns this actor, including when called from a foreign thread.
     executor: Option<crate::runtime::Handle>,
     /// The clock that scheduled sends made through this handle measure their
@@ -115,13 +116,20 @@ static SYSTEM_CLOCK: LazyLock<Arc<dyn Clock>> = LazyLock::new(|| Arc::new(System
 
 impl ActorHandle {
     /// The map of children that every handle to this actor shares.
-    fn family(&self) -> &OnceLock<DashMap<String, Self>> {
+    fn family(&self) -> &OnceLock<Box<Children>> {
         &self.0.origin.as_ref().unwrap_or(self).0.children
     }
 
-    /// Shutdown can inspect adopted children without creating an empty map.
-    pub(crate) fn existing_children(&self) -> Option<&DashMap<String, Self>> {
-        self.family().get()
+    fn adopted(&self) -> &Children {
+        self.family().get_or_init(Box::default)
+    }
+
+    /// Collect the handles to stop without forcing an index for small families.
+    /// The callback runs with a lock held and must only record handles.
+    pub(crate) fn visit_children(&self, record: impl FnMut(&Self)) {
+        if let Some(children) = self.family().get() {
+            children.visit(record);
+        }
     }
 
     pub(crate) fn executor(&self) -> crate::runtime::Handle {
@@ -461,8 +469,7 @@ impl ActorHandle {
             child_id,
             self.0.address.id()
         );
-        self.children()
-            .insert(handle.0.address.id().to_string(), handle.clone());
+        self.adopted().insert(handle.clone());
 
         // Ask the supervising actor's own task to record the child. The map
         // written just above is shared by every clone of this handle, so the
@@ -895,11 +902,11 @@ impl ActorHandleInterface for ActorHandle {
     /// [`SupervisedChild`](crate::actor::SupervisedChild) for a reference that
     /// follows restarts.
     ///
-    /// Use `.len()`, `.iter()`, `.get()`, or `.contains_key()` to query without
-    /// cloning the map.
+    /// This call materializes the shared map if needed. Small families can
+    /// use [`find_child`](Self::find_child) to avoid it on an uncontended lookup.
     #[inline]
     fn children(&self) -> &DashMap<String, ActorHandle> {
-        self.family().get_or_init(DashMap::new)
+        self.adopted().index()
     }
 
     /// Searches for a child supervised through this actor's handles by its
@@ -920,10 +927,7 @@ impl ActorHandleInterface for ActorHandle {
     #[instrument(skip(self))]
     fn find_child(&self, ern: &Ern) -> Option<Self> {
         trace!("Searching for child with ERN: {}", ern);
-        // Access the DashMap using the ERN's string representation as the key.
-        self.existing_children()?.get(&ern.to_string()).map(
-            |entry| entry.value().clone(), // Clone the handle if found
-        )
+        self.family().get()?.find(ern)
     }
 
     /// Returns a clone of the actor's task tracker.
@@ -1120,7 +1124,7 @@ mod tests {
     use super::*;
     use crate::common::ManualClock;
 
-    fn handle(name: &str) -> ActorHandle {
+    pub(super) fn handle(name: &str) -> ActorHandle {
         let id = Ern::with_root(name).expect("a plain name is a valid root");
         ActorHandle::new(id, mpsc::channel(1).0)
     }

@@ -382,14 +382,11 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
             }
         }
 
-        if let Some(children) = self.handle.existing_children() {
-            for entry in children {
-                let handle = entry.value();
-                if seen.insert(handle.id()) {
-                    handles.push(handle.clone());
-                }
+        self.handle.visit_children(|handle| {
+            if seen.insert(handle.id()) {
+                handles.push(handle.clone());
             }
-        }
+        });
 
         for handle in late_arrivals {
             if seen.insert(handle.id()) {

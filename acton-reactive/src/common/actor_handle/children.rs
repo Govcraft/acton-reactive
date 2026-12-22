@@ -1,0 +1,163 @@
+//! A small family needs only the handles it has adopted. The public
+//! `children()` API promises a live `&DashMap`, so the first request for
+//! that view, overflow or concurrent access moves them into a permanent map.
+
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use super::{ActorHandle, DashMap, Ern};
+
+type Slots = [Option<ActorHandle>; 8];
+type Index = DashMap<String, ActorHandle>;
+
+#[derive(Debug, Default)]
+pub(super) struct Children {
+    slots: Mutex<Slots>,
+    index: OnceLock<Index>,
+}
+
+impl Children {
+    pub(super) fn index(&self) -> &Index {
+        if let Some(index) = self.index.get() {
+            return index;
+        }
+        // Hold the write lock until publication. A concurrent adoption must
+        // either be copied into the index here or insert directly into it.
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        self.index.get_or_init(|| {
+            let index = Index::new();
+            for child in slots.iter_mut().filter_map(Option::take) {
+                index.insert(child.0.address.id().to_string(), child);
+            }
+            index
+        })
+    }
+
+    pub(super) fn insert(&self, child: ActorHandle) {
+        if let Some(mut slots) = self.compact() {
+            let id = child.0.address.id();
+            // Slots fill in order and never have holes before publication.
+            let available = slots
+                .iter_mut()
+                .find(|slot| slot.as_ref().is_none_or(|prior| prior.0.address.id() == id));
+            if let Some(slot) = available {
+                let prior = slot.replace(child);
+                drop(slots);
+                drop(prior);
+                return;
+            }
+        }
+        self.index().insert(child.0.address.id().to_string(), child);
+    }
+
+    fn compact(&self) -> Option<MutexGuard<'_, Slots>> {
+        if self.index.get().is_some() {
+            return None;
+        }
+        // Once callers overlap, use the sharded map to avoid serializing
+        // lookups. Check again under the lock in case publication just won.
+        let slots = self.slots.try_lock().ok()?;
+        self.index.get().is_none().then_some(slots)
+    }
+
+    pub(super) fn find(&self, id: &Ern) -> Option<ActorHandle> {
+        if let Some(slots) = self.compact() {
+            return slots
+                .iter()
+                .flatten()
+                .find(|child| child.0.address.id() == id)
+                .cloned();
+        }
+        self.index()
+            .get(&id.to_string())
+            .map(|entry| entry.value().clone())
+    }
+
+    pub(super) fn visit(&self, mut record: impl FnMut(&ActorHandle)) {
+        if let Some(slots) = self.compact() {
+            for child in slots.iter().flatten() {
+                record(child);
+            }
+        } else {
+            for entry in self.index() {
+                record(entry.value());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::handle;
+    use super::ActorHandle;
+    use crate::common::ManualClock;
+    use crate::runtime::mpsc;
+    use crate::traits::ActorHandleInterface;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn find_and_shutdown_keep_the_small_family_compact() {
+        let parent = handle("parent");
+        let timed = parent.with_clock(Arc::new(ManualClock::new()));
+        let original = handle("child");
+        let id = original.id();
+        assert!(timed.find_child(&id).is_none());
+        parent.visit_children(|_| panic!("no children yet"));
+        assert!(parent.family().get().is_none());
+
+        // The same identifier can be adopted with a different mailbox.
+        timed.adopted().insert(original);
+        let replacement = ActorHandle::new(id.clone(), mpsc::channel(1).0);
+        parent.adopted().insert(replacement.clone());
+        let found = timed.find_child(&id).unwrap();
+        assert!(Arc::ptr_eq(&replacement.0, &found.0));
+        let mut visited = Vec::new();
+        parent.visit_children(|child| visited.push(child.id()));
+        assert_eq!(visited, [id.clone()]);
+        assert!(parent.adopted().index.get().is_none());
+
+        // An exposed map becomes authoritative, including arbitrary removals.
+        assert_eq!(timed.children().len(), 1);
+        parent.children().remove(&id.to_string()).unwrap();
+        assert!(timed.find_child(&id).is_none());
+        parent.visit_children(|_| panic!("removed through a clone"));
+    }
+
+    #[test]
+    fn overflowing_the_slots_transfers_the_original_handles() {
+        let parent = handle("parent");
+        let children: Vec<_> = (0..20).map(|i| handle(&format!("worker{i}"))).collect();
+        for child in &children {
+            parent.adopted().insert(child.clone());
+        }
+        assert!(parent.adopted().index.get().is_some());
+        for child in children {
+            let found = parent.find_child(&child.id()).unwrap();
+            assert!(Arc::ptr_eq(&found.0, &child.0));
+        }
+    }
+
+    #[test]
+    fn concurrent_adoption_and_map_access_preserve_every_child() {
+        let parent = handle("parent");
+        let children: Vec<_> = (0..256).map(|i| handle(&format!("worker{i}"))).collect();
+        let start = Barrier::new(5);
+        std::thread::scope(|threads| {
+            for group in children.chunks_exact(64) {
+                let (start, parent) = (&start, &parent);
+                threads.spawn(move || {
+                    start.wait();
+                    for child in group {
+                        parent.adopted().insert(child.clone());
+                        assert!(parent.find_child(&child.id()).is_some());
+                    }
+                });
+            }
+            start.wait();
+            let _ = parent.children();
+        });
+        assert_eq!(parent.children().len(), children.len());
+        for child in children {
+            assert_eq!(parent.find_child(&child.id()), Some(child));
+        }
+    }
+}
