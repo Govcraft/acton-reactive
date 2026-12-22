@@ -133,7 +133,7 @@ mod tests {
         assert!(Arc::ptr_eq(&replacement.0, &found.0));
         let mut visited = Vec::new();
         parent.visit_children(|child| visited.push(child.id()));
-        assert_eq!(visited, [id.clone()]);
+        assert_eq!(visited, std::slice::from_ref(&id));
         assert!(parent.adopted().index.get().is_none());
 
         // An exposed map becomes authoritative, including arbitrary removals.
@@ -182,9 +182,10 @@ mod tests {
     fn concurrent_adoption_and_map_access_preserve_every_child() {
         let parent = handle("parent");
         let children: Vec<_> = (0..256).map(|i| handle(&format!("worker{i}"))).collect();
-        let start = Barrier::new(5);
+        let groups = children.chunks(64);
+        let start = Barrier::new(groups.len() + 1);
         std::thread::scope(|threads| {
-            for group in children.chunks_exact(64) {
+            for group in groups {
                 let (start, parent) = (&start, &parent);
                 threads.spawn(move || {
                     start.wait();

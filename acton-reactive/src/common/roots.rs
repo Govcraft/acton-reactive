@@ -259,16 +259,12 @@ mod tests {
     fn roots_can_outlive_the_registering_thread_and_retire_elsewhere() {
         let app = ActorRuntime::default();
         let builders = std::thread::scope(|scope| {
-            let joins: Vec<_> = (0..=SHARDS)
-                .map(|_| {
-                    let mut app = app.clone();
-                    scope.spawn(move || app.new_actor::<()>())
-                })
-                .collect();
-            joins
-                .into_iter()
-                .map(|join| join.join().unwrap())
-                .collect::<Vec<_>>()
+            // Launch every registration before joining any thread.
+            let joins: [_; SHARDS + 1] = std::array::from_fn(|_| {
+                let mut app = app.clone();
+                scope.spawn(move || app.new_actor::<()>())
+            });
+            joins.map(|join| join.join().unwrap())
         });
         assert_eq!(app.actor_count(), builders.len());
         let snapshot = app.0.roots.handles();

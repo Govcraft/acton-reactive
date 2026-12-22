@@ -595,7 +595,7 @@ mod tests {
             request.message_type_id,
             &request.message,
         );
-        assert!(routes.is_empty());
+        assert_eq!(routes, []);
         assert_eq!(waiting.len(), 2);
         let (first, mut second) = if waiting[0].0 == a.reply_address() {
             (a_rx, b_rx)
