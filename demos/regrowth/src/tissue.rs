@@ -137,7 +137,7 @@ impl Tissue {
     fn urge(&self, cells: &[usize]) -> Work {
         let handles = cells.iter().filter_map(|cell| self.handles[*cell].clone());
         let handles: Vec<ActorHandle> = handles.collect();
-        let parts: Vec<ActorHandle> = if self.growth.finished() {
+        let parts: Vec<ActorHandle> = if self.growth.bears() {
             let parts = self.parts.iter();
             parts.filter_map(SupervisedChild::current).collect()
         } else {
@@ -312,7 +312,7 @@ impl Making {
         });
         tissue.mutate_on::<Joined>(|actor, ctx| {
             let part = ctx.message().handle.clone();
-            let begins = actor.model.growth.finished();
+            let begins = actor.model.growth.bears();
             Reply::pending(async move {
                 if begins {
                     tell(&part, Begin).await;

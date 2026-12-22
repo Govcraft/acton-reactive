@@ -2,7 +2,7 @@
 //! tissues: it starts them and carries words between the page and the
 //! actors.
 
-use crate::growth::{slide, Sizes};
+use crate::growth::{nerve, slide, Group, Sizes, Stretch};
 use crate::tissue::{prepare, Event, Pace, Poke};
 use acton_reactive::prelude::{ActonApp, ActorHandleInterface};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -31,28 +31,26 @@ impl Slide {
         row: u32,
         finger_row: u32,
     ) -> Self {
-        let sizes = Sizes {
+        Self::of(slide(&Sizes {
             villi,
             cysts,
             arm,
             fingers,
             row,
             finger_row,
-        };
-        let pace = Pace::default();
-        let (watch, seen) = unbounded_channel();
-        let (pokes, mut orders) = unbounded_channel();
-        let begun = pace.clone();
-        acton_web::spawn(async move {
-            let mut app = ActonApp::launch_async().await;
-            let slide = prepare(&mut app, slide(&sizes), begun, watch).await;
-            while let Some(poke) = orders.recv().await {
-                slide.send(poke).await;
-            }
-            // The page has let go of the slide.
-            app.shutdown_all().await.ok();
-        });
-        Self { pokes, seen, pace }
+        }))
+    }
+
+    /// Starts nerve cells with their fibres, stretch by stretch. A stretch
+    /// goes from one fork to the next and comes before its `branches`, each
+    /// of which comes with all of its own. The segments are numbered in this
+    /// order, outwards from the cell body.
+    pub fn nerve(segments: &[u32], branches: &[u32]) -> Self {
+        let both = segments.iter().zip(branches);
+        let stretches: Vec<Stretch> = both
+            .map(|(&segments, &branches)| Stretch { segments, branches })
+            .collect();
+        Self::of(nerve(&stretches))
     }
 
     /// Hurts a cell.
@@ -84,5 +82,25 @@ impl Slide {
     #[wasm_bindgen(getter)]
     pub fn span(&self) -> f64 {
         std::time::Duration::from_secs(self.pace.patience.window_secs).as_secs_f64()
+    }
+}
+
+impl Slide {
+    /// Starts these cells with all their supervisors.
+    fn of(group: Group) -> Self {
+        let pace = Pace::default();
+        let (watch, seen) = unbounded_channel();
+        let (pokes, mut orders) = unbounded_channel();
+        let begun = pace.clone();
+        acton_web::spawn(async move {
+            let mut app = ActonApp::launch_async().await;
+            let slide = prepare(&mut app, group, begun, watch).await;
+            while let Some(poke) = orders.recv().await {
+                slide.send(poke).await;
+            }
+            // The page has let go of the slide.
+            app.shutdown_all().await.ok();
+        });
+        Self { pokes, seen, pace }
     }
 }

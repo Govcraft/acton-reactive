@@ -6,6 +6,9 @@ use std::ops::Range;
 /// The last stage of a cell. It begins at 0.
 pub const GROWN: u8 = 4;
 
+/// The stage from which others can grow outwards from a cell.
+const BEARING: u8 = 1;
+
 /// What a cell of a group needs before it can grow by one stage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Rule {
@@ -14,7 +17,7 @@ pub enum Rule {
     Alone,
     /// All the others, none of them behind it.
     InStep,
-    /// The one that is this many before it, which must be finished.
+    /// The one that is this many before it, which must have begun to grow.
     Outwards(usize),
 }
 
@@ -128,6 +131,61 @@ pub fn slide(sizes: &Sizes) -> Group {
     Group::of_parts("slide", 0, tissues)
 }
 
+/// A stretch of nerve fibre from one fork to the next, or to a tip.
+#[derive(Clone, Copy, Debug)]
+pub struct Stretch {
+    /// How many segments it has.
+    pub segments: u32,
+    /// How many stretches go on from its end.
+    pub branches: u32,
+}
+
+/// Nerve cells side by side, each with one branching fibre.
+///
+/// Every stretch comes before those that go on from it, and a branch comes with all of its
+/// own branches before the next one does. The segments are numbered in the
+/// same order, each stretch from the cell body outwards.
+pub fn nerve(stretches: &[Stretch]) -> Group {
+    let mut left = stretches.iter().copied();
+    let mut next = 0;
+    let mut fibres = Vec::new();
+    while let Some(first) = left.next() {
+        let name = format!("fibre-{}", fibres.len());
+        fibres.push(stretch(name, first, &mut left, &mut next));
+    }
+    Group::of_parts("nerve", 0, fibres)
+}
+
+/// This stretch with all that goes on from it, which is taken from `left`.
+fn stretch(
+    name: String,
+    of: Stretch,
+    left: &mut impl Iterator<Item = Stretch>,
+    next: &mut u32,
+) -> Group {
+    let first = *next;
+    *next += of.segments;
+    let mut whole = Group::of_cells(
+        name,
+        SupervisionStrategy::RestForOne,
+        Rule::Outwards(1),
+        first..*next,
+    );
+    let fork = *next;
+    let branches: Vec<Group> = (0..of.branches)
+        .map_while(|nth| {
+            let of = left.next()?;
+            Some(stretch(format!("branch-{nth}"), of, left, next))
+        })
+        .collect();
+    if !branches.is_empty() {
+        // The fork comes after all segments, so a cut takes it with all its
+        // branches. Among each other the branches get by.
+        whole.parts.push(Group::of_parts("fork", fork, branches));
+    }
+    whole
+}
+
 /// How far the cells of one group have grown.
 #[derive(Clone, Debug, Default)]
 pub struct Growth {
@@ -176,10 +234,9 @@ impl Growth {
         self.note(cell, None);
     }
 
-    /// Whether it has begun and all its cells are grown, so that others can
-    /// grow from it.
-    pub fn finished(&self) -> bool {
-        self.open && self.stages.iter().all(|stage| *stage == Some(GROWN))
+    /// Whether it has begun and others can grow from its end.
+    pub fn bears(&self) -> bool {
+        self.open && self.stages.iter().all(|stage| *stage >= Some(BEARING))
     }
 
     fn note(&mut self, cell: usize, stage: Option<u8>) {
@@ -212,7 +269,7 @@ impl Growth {
                 .all(|other| other.is_some_and(|other| other >= stage)),
             Rule::Outwards(row) => cell
                 .checked_sub(row)
-                .is_none_or(|before| self.stages[before] == Some(GROWN)),
+                .is_none_or(|before| self.stages[before] >= Some(BEARING)),
         };
         self.open && stage < GROWN && !self.growing[cell] && depends
     }
@@ -220,7 +277,7 @@ impl Growth {
 
 #[cfg(test)]
 mod tests {
-    use super::{slide, Growth, Rule, Sizes, GROWN};
+    use super::{nerve, slide, Growth, Rule, Sizes, Stretch, GROWN};
     use acton_reactive::prelude::SupervisionStrategy;
 
     fn alive(rule: Rule, cells: usize) -> Growth {
@@ -257,14 +314,45 @@ mod tests {
     fn an_arm_grows_from_the_body_outwards() {
         let mut growth = alive(Rule::Outwards(2), 5);
         assert_eq!(growth.begin(), [0, 1]);
-        assert_eq!(growth.reached(0, 1), [0]);
-        assert_eq!(growth.reached(0, GROWN), [2]);
+        assert_eq!(growth.reached(0, 1), [0, 2]);
         assert_eq!(growth.reached(1, GROWN), [3]);
         assert_eq!(growth.reached(3, GROWN), []);
-        assert_eq!(growth.reached(2, GROWN), [4]);
-        assert!(!growth.finished());
-        growth.reached(4, GROWN);
-        assert!(growth.finished());
+        assert_eq!(growth.reached(2, 1), [2, 4]);
+        assert!(!growth.bears());
+        growth.reached(4, 1);
+        assert!(growth.bears());
+        growth.lost(4);
+        assert!(!growth.bears());
+    }
+
+    #[test]
+    fn a_fork_comes_after_the_stretch_it_ends() {
+        let stretch = |segments, branches| Stretch { segments, branches };
+        let nerve = nerve(&[
+            stretch(5, 2),
+            stretch(3, 2),
+            stretch(2, 0),
+            stretch(4, 0),
+            stretch(6, 0),
+            stretch(7, 0),
+        ]);
+        assert_eq!(nerve.strategy, SupervisionStrategy::OneForOne);
+        let [branched, plain] = nerve.parts.as_slice() else {
+            panic!("there are two fibres");
+        };
+        assert_eq!((branched.span(), plain.span()), (0..20, 20..27));
+        assert_eq!(branched.cells, 0..5);
+        assert_eq!(branched.strategy, SupervisionStrategy::RestForOne);
+        let fork = &branched.parts[0];
+        assert_eq!((fork.cells.clone(), fork.span()), (5..5, 5..20));
+        assert_eq!(fork.strategy, SupervisionStrategy::OneForOne);
+        assert_eq!(fork.parts[0].span(), 5..14);
+        assert_eq!(fork.parts[1].cells, 14..20);
+        let twigs = &fork.parts[0].parts[0].parts;
+        assert_eq!(
+            (twigs[0].cells.clone(), twigs[1].cells.clone()),
+            (8..10, 10..14)
+        );
     }
 
     #[test]
