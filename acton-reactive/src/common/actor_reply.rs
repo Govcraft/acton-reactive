@@ -111,7 +111,9 @@ impl Reply {
     /// ```
     #[inline]
     pub fn ready() -> Pin<Box<impl Future<Output = ()> + Sized>> {
-        Box::pin(async move {})
+        // A stateless poll function is zero-sized, so boxing it preserves
+        // the handler's return type without allocating a completion flag.
+        Box::pin(std::future::poll_fn(|_| std::task::Poll::Ready(())))
     }
 
     /// Wraps an async block into the required handler return type.
@@ -267,6 +269,7 @@ mod tests {
     #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn test_ready() {
         let fut = Reply::ready();
+        assert_eq!(size_of_val(fut.as_ref().get_ref()), 0);
         fut.await; // Should complete immediately
     }
 
