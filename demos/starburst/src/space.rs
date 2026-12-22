@@ -83,6 +83,12 @@ pub const TOUCH: f64 = 0.25 * GRAIN;
 /// become one.
 pub const SPIRAL: f64 = 3.0 * GRAIN;
 
+/// The mass of a common star, in suns.
+pub const COMMON: f64 = 0.4;
+
+/// From this mass on a body sinks to the middle of its cluster.
+const HEFT: f64 = 2.0;
+
 /// How close the pull of a star stops growing.
 pub const SOFT: f64 = GRAIN;
 
@@ -238,6 +244,19 @@ pub fn captures(one: (Body, Point), other: (Body, Point), reach: f64) -> bool {
         speed: one.1,
     };
     span(one.0.at, other.0.at) <= reach && both.holds(other.0.at, other.1)
+}
+
+/// How much of its way round a cluster a body of this mass gives up to
+/// the lighter ones it passes: nothing if it is as light as they are, and
+/// nearly all of it if it is far heavier. So it sinks to the middle.
+pub fn sinks(mass: f64) -> f64 {
+    1.0 - HEFT / mass.max(HEFT)
+}
+
+/// How far from a singularity of this weight the free stars it gathers a
+/// cluster of may be. It is never less than for a star.
+pub fn huddle(weight: f64) -> f64 {
+    (HUDDLE * (weight.max(COMMON) / COMMON).cbrt()).min(NEARBY)
 }
 
 /// How much the gas around a star changes its velocity in `seconds`:
@@ -465,6 +484,12 @@ impl Gathering {
         let round = self.well().orbit(at);
         between(self.speed, round, self.turning.clamp(-1.0, 1.0))
     }
+
+    /// The speed a body among its stars is slowly brought to: that of the
+    /// gas there, or the heavier it is, that of the cluster as a whole.
+    pub fn settles(&self, body: Body) -> Point {
+        between(self.swirl(body.at), self.speed, sinks(body.mass))
+    }
 }
 
 /// What some stars make up together, each given by where it is, how
@@ -583,9 +608,10 @@ impl Add for Bulk {
 #[cfg(test)]
 mod tests {
     use super::{
-        captures, drift, force, gathered, horizon, middle, pull, scatter, shove, span, stride,
-        swept, tears, Body, Bulk, Currents, Dice, Duration, Matter, Point, Swarm, Well, BLAST,
-        GRAVITY, KICK, NEARBY, SHORTEST, SOFT, TIGHT, TOUCH,
+        captures, drift, force, gathered, horizon, huddle, middle, pull, scatter, shove, sinks,
+        span, stride, swept, tears, Body, Bulk, Currents, Dice, Duration, Gathering, Matter, Point,
+        Swarm, Well, BLAST, COMMON, GRAVITY, HEFT, HUDDLE, KICK, NEARBY, SHORTEST, SOFT, THIN,
+        TIGHT, TOUCH,
     };
     use crate::stellar::steps;
 
@@ -819,6 +845,45 @@ mod tests {
         assert!(close(rest.at.0, 0.2) && close(rest.at.1, 0.1));
         assert_eq!(heavy.without(heavy).mass, 0.0);
         assert_eq!(light.without(heavy).mass, 0.0);
+    }
+
+    #[test]
+    fn only_a_heavy_body_sinks_to_the_middle_of_its_cluster() {
+        assert!(close(sinks(COMMON), 0.0) && close(sinks(HEFT), 0.0));
+        assert!(close(sinks(4.0 * HEFT), 0.75) && sinks(200.0) < 1.0);
+        let turning = Gathering {
+            body: Body {
+                at: (0.5, 0.5),
+                mass: 100.0,
+            },
+            speed: (0.01, 0.0),
+            radius: 0.05,
+            turning: 1.0,
+        };
+        let at = (0.55, 0.5);
+        let light = Body { at, mass: COMMON };
+        assert_eq!(turning.settles(light), turning.swirl(at));
+        // One that gives up its way round falls in, and stays with the
+        // cluster wherever that goes.
+        let mut body = Body { at, mass: 50.0 };
+        let mut speed = turning.swirl(at);
+        let mut hub = turning;
+        for _ in 0..200 {
+            let tug = hub.well().tug(body.at, SHORTEST);
+            let gas = swept(speed, hub.settles(body), SHORTEST, THIN);
+            speed = (speed.0 + tug.0 + gas.0, speed.1 + tug.1 + gas.1);
+            (body.at, speed) = drift(body.at, speed, SHORTEST, 1.6);
+            (hub.body.at, hub.speed) = drift(hub.body.at, hub.speed, SHORTEST, 1.6);
+        }
+        let far = span(body.at, hub.body.at);
+        assert!(far < 0.2 * hub.radius, "it is still {far} away");
+    }
+
+    #[test]
+    fn a_heavier_singularity_gathers_stars_from_further_away() {
+        assert!(close(huddle(0.0), HUDDLE) && close(huddle(COMMON), HUDDLE));
+        assert!(close(huddle(8.0 * COMMON), 2.0 * HUDDLE));
+        assert!(close(huddle(1.0e6), NEARBY));
     }
 
     #[test]

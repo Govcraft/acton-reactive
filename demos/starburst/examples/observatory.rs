@@ -15,7 +15,7 @@ use runtime::mpsc::unbounded_channel;
 use runtime::time::sleep;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
-use starburst::space::{scatter, span, Care, Point};
+use starburst::space::{huddle, scatter, span, Care, Point};
 use starburst::stellar::{Kind, Laws};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -75,7 +75,7 @@ impl Chart {
                 (seen.kind, seen.mass, seen.at) = (kind, mass, at);
                 seen.pace = speed.0.hypot(speed.1);
             }
-            Sighting::Burst(_) => round.burst += 1,
+            Sighting::Burst { .. } => round.burst += 1,
             Sighting::Faded(star) => {
                 self.stars.remove(&star);
             }
@@ -208,7 +208,18 @@ async fn main() -> Result<(), Trouble> {
             // Where it is in its cluster, in sizes of that from its middle.
             let home = seen.cluster.and_then(|home| chart.clusters.get(&home));
             let place = home.map_or_else(
-                || "alone".to_owned(),
+                || {
+                    let near = chart
+                        .stars
+                        .values()
+                        .filter(|other| span(other.at, seen.at) < huddle(seen.mass));
+                    let free = near.clone().filter(|other| other.cluster.is_none());
+                    format!(
+                        "alone, with {} near and {} free",
+                        near.count(),
+                        free.count()
+                    )
+                },
                 |told| {
                     let far = span(told.at, seen.at) / told.radius.max(1e-9);
                     format!("{far:.2} out among {}", told.members)

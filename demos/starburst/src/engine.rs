@@ -36,9 +36,9 @@
 use crate::dice::Dice;
 use crate::matter::Matter;
 use crate::space::{
-    captures, drift, force, gathered, shove, span, stride, swept, tears, Body, Bulk, Care,
-    Currents, Gathering, Point, Swarm, Well, BLAST, CLEARANCE, GRAIN, HUDDLE, NEARBY, QUORUM,
-    SPIRAL, THICK, THIN, TOUCH,
+    captures, drift, force, gathered, huddle, shove, span, stride, swept, tears, Body, Bulk, Care,
+    Currents, Gathering, Point, Swarm, Well, BLAST, CLEARANCE, COMMON, GRAIN, HUDDLE, NEARBY,
+    QUORUM, SPIRAL, THICK, THIN, TOUCH,
 };
 use crate::stellar::{
     ending, level, overgrown, overloaded, remnant, steps, sweep, temperature, thirst, Kind, Laws,
@@ -84,7 +84,14 @@ pub enum Sighting {
         kind: Kind,
     },
     /// A star went supernova.
-    Burst(u32),
+    Burst {
+        /// Its number.
+        star: u32,
+        /// What it was made of. That is what its gas glows of.
+        matter: Matter,
+        /// What it was.
+        kind: Kind,
+    },
     /// A star stopped.
     Faded(u32),
     /// Two stars met, and this one became part of the other.
@@ -186,7 +193,19 @@ impl Sighting {
                     | level((mass / MOST).sqrt()) << 16
                     | kind.code() << 24,
             ],
-            Self::Burst(star) => [3 << 28 | star & WHO, 0, 0, 0],
+            Self::Burst { star, matter, kind } => {
+                let mass = matter.mass();
+                let share = |part: f64| level(part / mass.max(1e-9));
+                [
+                    3 << 28 | star & WHO,
+                    share(matter.hydrogen)
+                        | share(matter.helium) << 8
+                        | level((mass / MOST).sqrt()) << 16
+                        | kind.code() << 24,
+                    0,
+                    0,
+                ]
+            }
             Self::Faded(star) => [4 << 28 | star & WHO, 0, 0, 0],
             Self::Founded { cluster, at } => [5 << 28 | cluster & WHO, place(at), 0, 0],
             Self::Enrolled {
@@ -1177,13 +1196,17 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         model.stage = Stage::Ended;
         let mass = model.matter.mass();
         let left = remnant(model.kind, mass);
+        watch.report(Sighting::Burst {
+            star: model.id,
+            matter: model.matter,
+            kind: model.kind,
+        });
         model.matter.forge(FORGED);
         let core = left.map_or_else(Matter::default, |(_, share)| {
             model.matter.take(share * mass)
         });
         let matter = std::mem::replace(&mut model.matter, core);
         model.kind = left.map_or(Kind::Star, |(kind, _)| kind);
-        watch.report(Sighting::Burst(model.id));
         let burst = Burst {
             star: model.id,
             at: model.at,
@@ -1505,6 +1528,13 @@ fn awake(actor: &mut ManagedActor<Started, Star>, watch: &Watch) {
     kindle(actor);
 }
 
+/// Tells a star that has met another to become part of it.
+async fn joined(meeting: Option<(ActorHandle, Fuse)>) {
+    if let Some((goes, fuse)) = meeting {
+        tell(&goes, fuse).await;
+    }
+}
+
 /// What a region knows of a star's motion, besides where it is.
 #[derive(Clone, Debug, Default)]
 struct Charted {
@@ -1725,7 +1755,7 @@ impl Region {
     /// move to and fro and leaves how they go round.
     fn sweep(&self, here: &Where) -> Point {
         let (gas, carries) = if self.around.is_some() {
-            (self.hub.swirl(here.body.at), THIN)
+            (self.hub.settles(here.body), THIN)
         } else {
             (self.currents.at(here.body.at), THICK)
         };
@@ -1811,7 +1841,7 @@ impl Region {
                 let push = if matches!(kind, Some(Kind::Neutron | Kind::Hole)) {
                     0.0
                 } else {
-                    force / (body.mass / 0.4).max(1.0)
+                    force / (body.mass / COMMON).max(1.0)
                 };
                 (handle, heat, shove(at, body.at, push))
             })
@@ -1974,8 +2004,11 @@ impl Making {
                 // Nobody else is to meet it.
                 model.chart.forget(goes);
                 near.retain(|(other, _)| *other != goes);
-            } else if model.around.is_none() && making.found(actor, &here, &near) {
-                return Reply::ready();
+            }
+            // One that swallows others all the time gathers a cluster too.
+            let stays = model.chart.moves.contains_key(&star);
+            if stays && model.around.is_none() && making.found(actor, &here, &near) {
+                return Reply::pending(async move { joined(ending).await });
             }
             let model = &mut actor.model;
             let around = Around {
@@ -1984,9 +2017,7 @@ impl Making {
             };
             Reply::pending(async move {
                 tell(&handle, around).await;
-                if let Some((goes, fuse)) = ending {
-                    tell(&goes, fuse).await;
-                }
+                joined(ending).await;
             })
         });
     }
@@ -2001,9 +2032,16 @@ impl Making {
         near: &[(u32, Body)],
     ) -> bool {
         let model = &actor.model;
+        // A singularity gathers stars from further away the heavier it
+        // is, and right next to another cluster too.
+        let (within, room) = if here.kind == Kind::Hole {
+            (huddle(here.body.mass), 0.0)
+        } else {
+            (HUDDLE, CLEARANCE)
+        };
         let mut crowd: Vec<(u32, (Body, Point))> = near
             .iter()
-            .filter(|(_, body)| span(body.at, here.body.at) <= HUDDLE)
+            .filter(|(_, body)| span(body.at, here.body.at) <= within)
             .filter_map(|(star, body)| Some((*star, (*body, model.chart.moves.get(star)?.speed))))
             .collect();
         crowd.push((here.star, (here.body, here.speed)));
@@ -2018,7 +2056,7 @@ impl Making {
         crowd.retain(|(_, (body, speed))| well.holds(body.at, *speed));
         let clear = model.clusters.values().all(|inner| {
             let far = span(inner.hub.body.at, well.body.at);
-            far > REACH.mul_add(inner.hub.radius, CLEARANCE)
+            far > REACH.mul_add(inner.hub.radius, room)
         });
         if crowd.len() < QUORUM || !clear {
             return false;
@@ -2849,11 +2887,21 @@ pub async fn tend(
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Sighting};
+    use super::{Kind, Matter, Sighting};
 
     #[test]
     fn a_packed_sighting_keeps_its_kind_apart_from_what_it_is_about() {
-        assert_eq!(Sighting::Burst(4262).packed(1.0), [0x3000_10a6, 0, 0, 0]);
+        let burst = |star| Sighting::Burst {
+            star,
+            matter: Matter {
+                hydrogen: 0.4,
+                helium: 0.2,
+                metals: 0.4,
+            },
+            kind: Kind::Dwarf,
+        };
+        // Two fifths hydrogen and one fifth helium, of one sun in all.
+        assert_eq!(burst(4262).packed(1.0), [0x3000_10a6, 0x011a_3366, 0, 0]);
         assert_eq!(Sighting::Faded(1).packed(1.0), [0x4000_0001, 0, 0, 0]);
         assert_eq!(
             Sighting::Formed { star: 7, life: 3 }.packed(1.0),
@@ -2874,7 +2922,7 @@ mod tests {
         assert_eq!(merged.packed(1.0), [0xe000_0007, 4, 0, 0]);
         assert_eq!(Sighting::Ready(4263).packed(1.0), [0xa000_10a7, 0, 0, 0]);
         // A number too large for its field cannot change the kind.
-        assert_eq!(Sighting::Burst(u32::MAX).packed(1.0)[0] >> 28, 3);
+        assert_eq!(burst(u32::MAX).packed(1.0)[0] >> 28, 3);
     }
 
     #[test]

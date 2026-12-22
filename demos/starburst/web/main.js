@@ -13,15 +13,16 @@ const CARE = [
   { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
 ];
 const MOST = 3000;
-// How long the gas of a supernova takes to fade, and how long it keeps
-// going the way its star went.
-const NOVA_MS = 15000;
+// How long the flash of a supernova takes, how long its gas glows, and
+// how long that keeps going the way its star went.
+const FLASH_MS = 2600;
+const GAS_MS = 30000;
 const COAST_MS = 3000;
 const FADE_MS = 260;
 // How long a singularity glows with what it has swallowed.
 const FEAST_MS = 2600;
 // Supernovae that can be drawn at once, after the stars.
-const NOVAE = 240;
+const NOVAE = 320;
 const POINTS = MOST + NOVAE;
 // What a star has become, as the actors number it.
 const [DWARF, NEUTRON, HOLE] = [1, 2, 3];
@@ -34,11 +35,9 @@ const whole = new Intl.NumberFormat("en-US");
 
 // Every star is one point. The shader gives a star a core and a halo in
 // the colour of its temperature, a singularity that has just swallowed one
-// a tilted disc of gas around nothing, and a supernova a flash that throws
-// out torn gas. The last number of its look is the age of a supernova, or
-// below zero -1 for a star, -2 for a white dwarf, -3 for a neutron star
-// and -4 for a singularity. The first two numbers of a supernova are what
-// tells its gas from that of the others and how bright it is.
+// a tilted disc of gas around nothing, and a supernova its flash. The last
+// number of its look is the age of a flash, or below zero -1 for a star,
+// -2 for a white dwarf, -3 for a neutron star and -4 for a singularity.
 const STAR_VERTEX = `
 attribute vec2 at;
 attribute vec4 look;
@@ -46,35 +45,21 @@ uniform vec2 view;
 uniform float unit;
 uniform float ratio;
 uniform float widest;
+uniform float holes;
 varying vec4 seen;
 void main() {
   seen = look;
   float nova = look.w;
   float size = nova >= 0.0 ? unit * look.z : nova < -1.5 ? max(5.0, unit * look.z) : max(3.0, unit * look.z * (1.5 + 1.9 * max(look.x, 0.0)));
   vec2 clip = at / view * 2.0 - 1.0;
-  bool hidden = look.x < 0.0;
+  bool hidden = look.x < 0.0 || (look.w < -3.5) != (holes > 0.5);
   gl_Position = hidden ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
   gl_PointSize = min(widest, size * ratio);
 }`;
 
 const STAR_FRAGMENT = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
 precision mediump float;
-#endif
 varying vec4 seen;
-float speck(vec2 p) {
-  p = fract(p * vec2(0.1031, 0.1137));
-  p += dot(p, p.yx + 33.33);
-  return fract((p.x + p.y) * p.x * 7.13);
-}
-float haze(vec2 p) {
-  vec2 cell = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(speck(cell), speck(cell + vec2(1.0, 0.0)), f.x), mix(speck(cell + vec2(0.0, 1.0)), speck(cell + vec2(1.0, 1.0)), f.x), f.y);
-}
 vec3 tint(float t) {
   vec3 ember = vec3(1.0, 0.27, 0.12);
   vec3 amber = vec3(1.0, 0.55, 0.22);
@@ -92,32 +77,12 @@ void main() {
   vec3 colour;
   if (seen.w >= 0.0) {
     float age = seen.w;
-    float seconds = age * 15.0;
     vec2 p = (gl_PointCoord - 0.5) * 2.0;
-    vec2 own = vec2(seen.x * 191.0 + 7.0, seen.x * 67.0 + 11.0);
-    // The gas shoots out and slows down, further on some sides than on
-    // others, and what is in it is carried along.
-    float spread = 0.9 * pow(age, 0.34) + 0.02;
-    vec2 q = p / spread;
-    float r = length(q);
-    if (seconds > 1.5 && r > 1.15) discard;
-    vec2 way = p / max(d, 0.001);
-    float reach = 0.42 + 0.62 * haze(way * 1.7 + own) + 0.2 * (haze(way * 6.0 + own.yx) - 0.5);
-    float body = 1.0 - smoothstep(reach * 0.35, reach, r);
-    // Torn into threads, which thin out until only those are left.
-    vec2 bent = q * 3.2 + own + 1.6 * vec2(haze(q * 2.1 + own.yx), haze(q * 2.1 + own + 31.0));
-    float thread = 1.0 - abs(2.0 * haze(bent) - 1.0);
-    float fine = 1.0 - abs(2.0 * haze(bent * 2.3 + 17.0) - 1.0);
-    float torn = pow(thread, 3.0) * 0.8 + pow(fine, 4.0) * 0.6;
-    float gas = body * mix(0.75, torn, smoothstep(0.0, 0.9, seconds)) * (0.42 * pow(1.0 - age, 1.5) + 0.58 * exp(-seconds * 0.55));
-    vec3 cooled = mix(vec3(1.0, 0.36, 0.2), vec3(0.28, 0.72, 0.8), smoothstep(0.45, 0.75, haze(q * 1.5 + own + 53.0)));
-    vec3 hue = mix(vec3(1.0, 0.9, 0.76), cooled, smoothstep(0.1, 1.6, seconds));
-    // The flash itself is over almost at once.
-    float blaze = exp(-seconds * 5.5);
+    float blaze = exp(-age * 14.0);
     float flash = exp(-d * d * 90.0) * 2.4 + exp(-d * d * 9.0) * 0.5;
     float rays = exp(-abs(p.x) * 70.0 - abs(p.y) * 5.0) + exp(-abs(p.y) * 70.0 - abs(p.x) * 5.0);
-    float ember = exp(-d * d * 700.0) * exp(-seconds * 0.8);
-    colour = (hue * gas * 0.95 + vec3(0.88, 0.94, 1.0) * (flash + rays * 0.8) * blaze + vec3(0.8, 0.9, 1.0) * ember) * seen.y;
+    float ember = exp(-d * d * 700.0) * pow(1.0 - age, 2.0);
+    colour = (vec3(0.88, 0.94, 1.0) * (flash + rays * 0.8) * blaze + vec3(0.8, 0.9, 1.0) * ember) * seen.x;
   } else if (seen.w < -3.5) {
     // A tilted disc of hot gas, brighter where it turns towards us,
     // around a core that lets no light out.
@@ -126,10 +91,12 @@ void main() {
     float r = length(vec2(q.x, q.y * 2.6));
     float disc = exp(-pow((r - 0.44) * 4.2, 2.0)) * (0.62 - 0.55 * q.x);
     float lens = exp(-pow((length(p) - 0.2) * 15.0, 2.0)) * 0.55;
-    float core = smoothstep(0.12, 0.2, length(p));
-    float front = step(0.0, q.y);
+    float core = smoothstep(0.17, 0.2, length(p));
     vec3 gas = mix(vec3(1.0, 0.45, 0.16), vec3(1.0, 0.9, 0.72), clamp(disc, 0.0, 1.0));
-    colour = (gas * disc * max(core, front) + vec3(1.0, 0.82, 0.6) * lens + vec3(0.5, 0.34, 0.8) * exp(-d * d * 4.0) * 0.12) * seen.x;
+    colour = (gas * disc + vec3(1.0, 0.82, 0.6) * lens + vec3(0.5, 0.34, 0.8) * exp(-d * d * 4.0) * 0.12) * seen.x * core * edge;
+    // Its middle is black and hides whatever is there.
+    gl_FragColor = vec4(colour, max(1.0 - core, max(colour.r, max(colour.g, colour.b))));
+    return;
   } else if (seen.w < -1.5) {
     float core = exp(-d * d * 26.0);
     float halo = exp(-d * d * 5.0);
@@ -145,6 +112,111 @@ void main() {
   colour *= edge;
   gl_FragColor = vec4(colour, max(colour.r, max(colour.g, colour.b)));
 }`;
+
+// The gas a supernova throws out is a cloud of its own, drawn in a square
+// that grows with it.
+const GAS_VERTEX = `
+attribute vec2 corner;
+attribute vec2 at;
+attribute vec4 cloud;
+attribute vec4 made;
+uniform vec2 view;
+varying vec2 place;
+varying vec4 gas;
+varying vec4 of;
+void main() {
+  place = corner * 1.2;
+  gas = cloud;
+  of = made;
+  // Each turns slowly, its own way and at its own pace.
+  float turn = (fract(cloud.z * 7.3) < 0.5 ? -1.0 : 1.0) * (0.5 + 0.9 * fract(cloud.z * 3.7)) * cloud.y;
+  mat2 turned = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
+  vec2 clip = (at + turned * place * cloud.x) / view * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+}`;
+
+const GAS_FRAGMENT = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 place;
+varying vec4 gas;
+varying vec4 of;
+// Random numbers, which the graphics card blends into a smooth haze.
+uniform sampler2D noise;
+float haze(vec2 p) {
+  vec2 f = fract(p);
+  return texture2D(noise, (floor(p) + f * f * (3.0 - 2.0 * f) + 0.5) / 256.0).r;
+}
+float ridge(vec2 p) {
+  return 1.0 - abs(2.0 * haze(p) - 1.0);
+}
+// What an element glows like while it is hot, then warm, then cold.
+vec3 glow(vec3 hot, vec3 warm, vec3 cold, float cool) {
+  return mix(mix(hot, warm, smoothstep(0.04, 0.36, cool)), cold, smoothstep(0.46, 0.95, cool));
+}
+void main() {
+  float age = gas.y;
+  float r = length(place);
+  if (r > 1.2) discard;
+  vec2 own = vec2(gas.z * 191.0 + 7.0, gas.z * 67.0 + 11.0);
+  // It gets further on some sides than on others.
+  vec2 way = place / max(r, 0.001);
+  float reach = 0.46 + 0.6 * haze(way * 1.7 + own) + 0.24 * (haze(way * 5.0 + own.yx) - 0.5);
+  float body = 1.0 - smoothstep(reach * 0.3, reach, r);
+  if (body <= 0.0) discard;
+  // Torn into threads, with finer ones showing the larger it gets.
+  vec2 warp = vec2(haze(place * 1.7 + own.yx + age * 0.7), haze(place * 1.7 + own + 31.0 - age * 0.5));
+  vec2 bent = place * 2.7 + own + 1.9 * warp;
+  float thread = ridge(bent);
+  float fine = ridge(bent * 2.3 + 17.0);
+  float finest = ridge(bent * 5.3 + 5.0);
+  float torn = pow(thread, 3.0) * 0.7 + pow(fine, 4.0) * (0.2 + 0.4 * thread) + pow(finest, 4.0) * thread * 0.45 * smoothstep(0.1, 0.45, age);
+  float veil = 0.2 * haze(bent * 0.8 + 3.0) * haze(bent * 1.9 + 9.0);
+  float dense = body * mix(0.7, torn + veil, smoothstep(0.0, 0.03, age));
+  // It begins in the colour of its star. Then each element glows in its
+  // own, over as much of the gas as there is of it, until that has cooled.
+  // The outermost gas is the first to cool.
+  float cool = clamp(1.2 * pow(age, 0.6) + 0.35 * (r / reach - 0.5) + 0.35 * (warp.x - 0.5), 0.0, 1.0);
+  float where = 0.08 + 0.84 * smoothstep(0.22, 0.78, haze(place * 1.6 + own + 53.0));
+  vec3 star = mix(vec3(1.0, 0.8, 0.58), vec3(0.64, 0.8, 1.0), of.w);
+  vec3 hydrogen = glow(star, mix(vec3(1.0, 0.3, 0.42), vec3(0.9, 0.34, 0.85), of.w), vec3(0.52, 0.08, 0.24), cool);
+  vec3 helium = glow(star, mix(vec3(1.0, 0.66, 0.34), vec3(0.5, 0.48, 1.0), of.w), mix(vec3(0.55, 0.18, 0.3), vec3(0.3, 0.14, 0.6), of.w), cool);
+  vec3 heavy = glow(vec3(0.8, 1.0, 0.96), vec3(0.22, 0.88, 0.68), vec3(0.06, 0.3, 0.62), cool);
+  vec3 dead = glow(vec3(1.0, 0.95, 0.86), mix(vec3(1.0, 0.5, 0.26), vec3(0.7, 0.5, 1.0), smoothstep(0.4, 0.6, where)), vec3(0.34, 0.12, 0.42), cool);
+  vec3 colour = mix(hydrogen, helium, smoothstep(of.x - 0.08, of.x + 0.08, where));
+  colour = mix(colour, heavy, smoothstep(of.x + of.y - 0.08, of.x + of.y + 0.08, where));
+  colour = mix(colour, dead, of.z);
+  // An ease-out: it dims fast at first and then ever more slowly.
+  colour *= dense * pow(1.0 - age, 1.8) * gas.w;
+  colour = max(vec3(0.0), colour + (texture2D(noise, gl_FragCoord.xy / 256.0).g - 0.5) / 255.0);
+  gl_FragColor = vec4(colour, max(colour.r, max(colour.g, colour.b)));
+}`;
+
+// Lays what was drawn aside over the whole sky.
+const SHEET_VERTEX = `
+attribute vec2 corner;
+varying vec2 at;
+void main() {
+  at = corner * 0.5 + 0.5;
+  gl_Position = vec4(corner, 0.0, 1.0);
+}`;
+
+const SHEET_FRAGMENT = `
+precision mediump float;
+uniform sampler2D sheet;
+varying vec2 at;
+void main() {
+  gl_FragColor = texture2D(sheet, at);
+}`;
+
+// The two triangles of a square.
+const CORNERS = [-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1];
+// The numbers each corner of a cloud takes, and how many there are in all.
+const CLOUD = [["corner", 2], ["at", 2], ["cloud", 4], ["made", 4]];
+const CLOUD_WIDTH = 12;
 
 // The gas of each cluster is a soft disc.
 const GLOW_VERTEX = `
@@ -222,7 +294,7 @@ function blank() {
     told: { x: floats(), y: floats(), vx: floats(), vy: floats(), heat: floats(), warmth: floats(), mass: floats() },
     drawn: { heat: floats(), warmth: floats(), mass: floats() },
     // Where and when stars exploded, the newest over the oldest.
-    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0 })),
+    blasts: Array.from({ length: NOVAE }, () => ({ x: 0, y: 0, vx: 0, vy: 0, at: -1e9, mass: 0, kind: 0, hydrogen: 0, helium: 0 })),
     clusters: [],
     novae: 0,
     reformed: 0,
@@ -251,9 +323,13 @@ async function open() {
   }
   let starProgram;
   let glowProgram;
+  let gasProgram;
+  let sheetProgram;
   try {
     starProgram = painter(gl, STAR_VERTEX, STAR_FRAGMENT);
     glowProgram = painter(gl, GLOW_VERTEX, GLOW_FRAGMENT);
+    gasProgram = painter(gl, GAS_VERTEX, GAS_FRAGMENT);
+    sheetProgram = painter(gl, SHEET_VERTEX, SHEET_FRAGMENT);
   } catch (error) {
     explain(`This browser could not prepare the drawing of the sky: ${error.message}`);
     return;
@@ -277,6 +353,43 @@ async function open() {
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(at);
     gl.vertexAttribPointer(at, width, gl.FLOAT, false, 0, 0);
+  };
+  // Gas is soft and covers a lot of sky, so it is drawn at half the size
+  // on a sheet of its own.
+  const clouds = new Float32Array(NOVAE * 6 * CLOUD_WIDTH);
+  const square = new Float32Array(CORNERS);
+  const [cloudBuffer, squareBuffer, sheet, easel] = [gl.createBuffer(), gl.createBuffer(), gl.createTexture(), gl.createFramebuffer()];
+  gl.bindTexture(gl.TEXTURE_2D, sheet);
+  for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
+    gl.texParameteri(gl.TEXTURE_2D, name, value);
+  }
+  const noise = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, noise);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, Uint8Array.from({ length: 256 * 256 * 4 }, () => Math.random() * 256));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  /** Draws the gas of this many supernovae on the sheet. */
+  const drawGas = (count) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
+    gl.viewport(0, 0, Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2));
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (count > 0) {
+      gl.useProgram(gasProgram);
+      gl.bindTexture(gl.TEXTURE_2D, noise);
+      gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, clouds.subarray(0, count * 6 * CLOUD_WIDTH), gl.DYNAMIC_DRAW);
+      let from = 0;
+      for (const [name, size] of CLOUD) {
+        const at = gl.getAttribLocation(gasProgram, name);
+        gl.enableVertexAttribArray(at);
+        gl.vertexAttribPointer(at, size, gl.FLOAT, false, CLOUD_WIDTH * 4, from * 4);
+        from += size;
+      }
+      gl.uniform2f(gl.getUniformLocation(gasProgram, "view"), width, height);
+      gl.drawArrays(gl.TRIANGLES, 0, count * 6);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
   };
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE);
@@ -322,6 +435,11 @@ async function open() {
     canvas.width = marks.width = Math.round(width * ratio);
     canvas.height = marks.height = Math.round(height * ratio);
     gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.bindTexture(gl.TEXTURE_2D, sheet);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2), 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, easel);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   /** Takes in everything the actors reported since the last call. */
@@ -375,7 +493,17 @@ async function open() {
         }
       } else if (kind === 3) {
         s.alive[who] = 0;
-        s.blasts[s.novae % NOVAE] = { x: places[who * 2], y: places[who * 2 + 1], vx: s.told.vx[who], vy: s.told.vy[who], at: now, mass: s.told.mass[who] };
+        s.blasts[s.novae % NOVAE] = {
+          x: places[who * 2],
+          y: places[who * 2 + 1],
+          vx: s.told.vx[who],
+          vy: s.told.vy[who],
+          at: now,
+          hydrogen: (b & 255) / 255,
+          helium: ((b >>> 8) & 255) / 255,
+          mass: (((b >>> 16) & 255) / 255) ** 2 * 100,
+          kind: b >>> 24,
+        };
         s.novae += 1;
       } else if (kind === 4) {
         s.alive[who] = 0;
@@ -594,7 +722,7 @@ async function open() {
       if (kind === HOLE) {
         // It gives off no light. Only what falls into it does.
         const glow = 1 - (now - s.fedAt[star]) / FEAST_MS;
-        looks[look] = glow > 0 ? fade * glow ** 1.5 * 1.3 : -1;
+        looks[look] = glow > 0 ? fade * glow ** 1.5 * 1.3 : 0;
         // The dark core is drawn as far as nothing gets away from it.
         looks[look + 2] = (Field.horizon(s.drawn.mass[star]) / grain) * 11;
       } else if (kind === NEUTRON) {
@@ -611,15 +739,37 @@ async function open() {
       }
       looks[look + 3] = -1 - kind;
     }
+    let puffs = 0;
+    const unit = grain * height;
     s.blasts.forEach((blast, index) => {
       const at = MOST + index;
-      const age = (now - blast.at) / NOVA_MS;
-      const gone = (COAST_MS / 1000) * (1 - Math.exp((blast.at - now) / COAST_MS));
+      const since = now - blast.at;
+      const flash = since / FLASH_MS;
       // The heavier the star was, the brighter and larger its end.
-      const force = Math.min(2, Math.sqrt(blast.mass));
-      looks.set([age < 1 ? (index * 0.618) % 1 : -1, 0.55 + 0.35 * force, 13 + 12 * force, Math.min(1, age)], at * 4);
+      const force = Math.min(2.2, Math.sqrt(blast.mass));
+      looks.set([flash < 1 ? 0.55 + 0.35 * force : -1, 0, 13 + 12 * force, Math.min(1, flash)], at * 4);
+      const gone = (COAST_MS / 1000) * (1 - Math.exp(-since / COAST_MS));
       places[at * 2] = blast.x + blast.vx * across * gone;
       places[at * 2 + 1] = blast.y + blast.vy * height * gone;
+      const age = since / GAS_MS;
+      if (age >= 0.94) return;
+      // It bursts out, and from then on grows ever faster: an ease-in.
+      const burst = (2.5 + 3.5 * force) * (1 - Math.exp(-since / 350));
+      const radius = unit * (burst + (14 + 52 * force) * age ** 2);
+      // What there is little of shows more than its share, as it does in
+      // the light of real gas.
+      const heavier = Math.max(0, 1 - blast.hydrogen - blast.helium);
+      const [hydrogen, helium, metals] = [blast.hydrogen, blast.helium, 2.5 * heavier].map(Math.sqrt);
+      const all = Math.max(0.01, hydrogen + helium + metals);
+      const hot = Math.min(1, Math.max(0, (force - 0.45) / 0.8));
+      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, 0.7 + 0.35 * force, hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
+      for (let corner = 0; corner < 6; corner += 1) {
+        const to = (puffs * 6 + corner) * CLOUD_WIDTH;
+        clouds[to] = CORNERS[corner * 2];
+        clouds[to + 1] = CORNERS[corner * 2 + 1];
+        clouds.set(cloud, to + 2);
+      }
+      puffs += 1;
     });
 
     // The gas of each cluster: blue while it is as the universe made it,
@@ -638,11 +788,18 @@ async function open() {
       glows.set([amount * (0.25 + 0.95 * rich), amount * (0.5 - 0.3 * rich), amount * (1.25 - 0.6 * rich), 4 + (5 * cluster.radius) / grain], index * 4);
     }
 
+    drawGas(puffs);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const unit = grain * height;
-    for (const [program, total, pairs] of [
+    gl.useProgram(sheetProgram);
+    gl.bindTexture(gl.TEXTURE_2D, sheet);
+    bind(sheetProgram, "corner", 2, squareBuffer, square);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    const light = [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]];
+    for (const [program, total, pairs, holes] of [
       [glowProgram, count, [["at", 2, buffers.glowPlaces, glowPlaces], ["glow", 4, buffers.glows, glows]]],
-      [starProgram, POINTS, [["at", 2, buffers.places, places], ["look", 4, buffers.looks, looks]]],
+      [starProgram, POINTS, light, 0],
+      // The singularities come last, over everything else.
+      [starProgram, MOST, light, 1],
     ]) {
       if (total === 0) continue;
       gl.useProgram(program);
@@ -651,8 +808,11 @@ async function open() {
       gl.uniform1f(gl.getUniformLocation(program, "unit"), unit);
       gl.uniform1f(gl.getUniformLocation(program, "ratio"), ratio);
       gl.uniform1f(gl.getUniformLocation(program, "widest"), largest);
+      if (holes !== undefined) gl.uniform1f(gl.getUniformLocation(program, "holes"), holes);
+      gl.blendFunc(gl.ONE, holes ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
       gl.drawArrays(gl.POINTS, 0, total);
     }
+    gl.blendFunc(gl.ONE, gl.ONE);
 
     mark();
     requestAnimationFrame(frame);
