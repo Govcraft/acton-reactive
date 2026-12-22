@@ -72,11 +72,13 @@ impl Matter {
         taken
     }
 
-    /// Burns a share of the hydrogen into helium.
-    pub fn fuse(&mut self, share: f64) {
-        let burnt = self.hydrogen * share.clamp(0.0, 1.0);
+    /// Burns up to `mass` of the hydrogen into helium and says how much
+    /// burned. Less than was asked for means the hydrogen is gone.
+    pub fn burn(&mut self, mass: f64) -> f64 {
+        let burnt = mass.clamp(0.0, self.hydrogen.max(0.0));
         self.hydrogen -= burnt;
         self.helium += burnt;
+        burnt
     }
 
     /// Turns a share of the hydrogen and of the helium into heavier
@@ -149,9 +151,16 @@ mod tests {
     }
 
     #[test]
-    fn fusing_and_forging_change_the_mix_and_keep_the_mass() {
+    fn burning_and_forging_change_the_mix_and_keep_the_mass() {
+        let mut spent = sample();
+        assert!(close(spent.burn(0.25), 0.25) && close(spent.hydrogen, 0.35));
+        // A star cannot burn more hydrogen than it has.
+        assert!(close(spent.burn(5.0), 0.35) && close(spent.hydrogen, 0.0));
+        assert!(close(spent.helium, 0.9) && close(spent.mass(), 1.0));
+        assert!(close(spent.burn(0.1), 0.0) && close(spent.burn(-1.0), 0.0));
+
         let mut star = sample();
-        star.fuse(0.5);
+        assert!(close(star.burn(0.3), 0.3));
         assert!(close(star.hydrogen, 0.3) && close(star.helium, 0.6) && close(star.mass(), 1.0));
         star.forge(0.1);
         assert!(close(star.hydrogen, 0.27) && close(star.helium, 0.54));

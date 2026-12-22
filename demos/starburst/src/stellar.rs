@@ -2,6 +2,7 @@
 //! and durations, so they are tested without a clock or an actor.
 //!
 //! Heat is counted in shares of the limit: a star at `1.0` goes supernova.
+//! So does a massive star that has burned all its hydrogen.
 
 use crate::dice::Dice;
 use core::time::Duration;
@@ -12,8 +13,18 @@ pub const LIMIT: f64 = 1.0;
 /// The heat above which a star blows a wind.
 pub const WINDY: f64 = 0.5;
 
-/// The share of its hydrogen a star burns into helium on each beat.
-pub const FUSED: f64 = 0.004;
+/// The mass from which a star collapses and goes supernova once its
+/// hydrogen is burned. A lighter star just goes dark.
+pub const MASSIVE: f64 = 1.0;
+
+/// The hydrogen a star of mass one burns into helium on each beat.
+pub const THIRST: f64 = 0.011;
+
+/// The heat no star reaches by burning alone, however heavy it is.
+const HOTTEST: f64 = 0.9;
+
+/// How strongly a star leans towards its neighbours.
+const LEAN: f64 = 0.45;
 
 /// The share of a dying star's light elements its supernova forges into
 /// heavier ones.
@@ -27,27 +38,18 @@ pub const EJECTED: f64 = 0.25;
 /// looks.
 const DIMMED: f64 = 0.5;
 
-/// The heat a flaring galaxy core adds to every star of its galaxy.
-pub const FLARE: f64 = 0.22;
+/// A star lighter than this share of the mass of a supernova next to it
+/// is thrown out of its cluster.
+pub const LIGHT: f64 = 0.3;
 
-/// The time in which a core forgets about two thirds of the supernovae
-/// it has heard of.
-pub const MEMORY: Duration = Duration::from_millis(2500);
+/// How strongly mass pulls on mass when the dial is at its middle.
+pub const GRAVITY: f64 = 2.0e-5;
 
-/// The time a core stays quiet after a flare, whatever it hears.
-pub const CALM: Duration = Duration::from_secs(20);
-
-/// The time a flare takes to travel from the core to the rim.
-pub const CROSSING: Duration = Duration::from_millis(1800);
-
-/// The mass of gas a cluster starts with for each of its stars.
-pub const GAS: f64 = 0.6;
+/// The least gas between the stars that gathers into a new star.
+pub const SEED: f64 = 0.25;
 
 /// The share of a cluster's cloud that falls onto its stars each time.
 pub const RAIN: f64 = 0.005;
-
-/// How strongly a star leans towards its neighbours.
-const LEAN: f64 = 0.45;
 
 /// The laws every star obeys. One broadcast changes them for all.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,8 +59,8 @@ pub struct Laws {
     /// The time in which a star left alone loses about two thirds of
     /// its heat.
     pub cooling: Duration,
-    /// The share of newborn stars that gather enough matter to reach the
-    /// limit unaided.
+    /// The share of newborn stars that gather enough matter to collapse
+    /// once their hydrogen is burned.
     pub giants: f64,
     /// The share of its mass the hottest star sheds as wind on each beat.
     pub wind: f64,
@@ -71,13 +73,16 @@ pub struct Laws {
     /// The time between a star reaching the limit and its supernova.
     pub fuse: Duration,
     /// The time between two falls of gas from a cluster's cloud onto its
-    /// stars.
+    /// stars, and between two looks at whether the gas between the stars
+    /// has gathered into a new one.
     pub rain: Duration,
+    /// How strongly mass pulls on mass.
+    pub gravity: f64,
 }
 
 impl Default for Laws {
     fn default() -> Self {
-        Self::from_dials(30, 4000, 3, 4)
+        Self::from_dials(30, 4000, 3, 4, 100)
     }
 }
 
@@ -86,7 +91,7 @@ impl Laws {
     /// milliseconds for the cooling time, tenths of a percent for the
     /// wind and percent for the rest. Values outside the workable range
     /// are pulled back into it.
-    pub fn from_dials(shock: u32, cooling_ms: u32, giants: u32, wind: u32) -> Self {
+    pub fn from_dials(shock: u32, cooling_ms: u32, giants: u32, wind: u32, gravity: u32) -> Self {
         Self {
             shock: f64::from(shock.clamp(5, 100)) / 100.0,
             cooling: Duration::from_millis(u64::from(cooling_ms.clamp(500, 20_000))),
@@ -96,6 +101,7 @@ impl Laws {
             beat: Duration::from_millis(900),
             fuse: Duration::from_millis(170),
             rain: Duration::from_secs(2),
+            gravity: GRAVITY * f64::from(gravity.min(400)) / 100.0,
         }
     }
 
@@ -106,8 +112,8 @@ impl Laws {
 
     /// The mass a newborn star tries to gather from its cluster's cloud.
     /// `quirk` in `0.0..1.0` is the star's rank among its peers: the top
-    /// share of them are the giants, which want more than the limit
-    /// allows a star to keep.
+    /// share of them are the giants, massive enough to end in a
+    /// supernova.
     pub fn appetite(&self, quirk: f64) -> f64 {
         let quirk = quirk.clamp(0.0, 1.0);
         let dwarfs = 1.0 - self.giants;
@@ -124,11 +130,11 @@ impl Laws {
         1.0 - faded(1.0, self.beat, self.cooling)
     }
 
-    /// The heat a star of this mass gives itself on each beat. It is
-    /// exactly what a star resting at its mass loses between beats, so a
-    /// star left alone settles at a heat equal to its mass.
+    /// The heat a star of this mass gives itself on each beat that it
+    /// has hydrogen to burn. It is exactly what a star at its resting
+    /// heat loses between beats, so a star left alone settles there.
     pub fn burn(&self, mass: f64) -> f64 {
-        mass.max(0.0) * self.lost_per_beat()
+        rest(mass) * self.lost_per_beat()
     }
 
     /// The mass a star this heavy and this hot sheds as wind on one beat.
@@ -162,6 +168,24 @@ impl Laws {
     }
 }
 
+/// The heat a star of this mass settles at while it burns: the heavier
+/// the hotter, but never at the limit on its own.
+pub fn rest(mass: f64) -> f64 {
+    -HOTTEST * (-mass.max(0.0)).exp_m1()
+}
+
+/// The hydrogen a star of this mass burns on each beat. A heavy star
+/// burns far more than in proportion, so it is the first to run out.
+pub fn thirst(mass: f64) -> f64 {
+    THIRST * mass.clamp(0.0, 4.0).powf(3.5)
+}
+
+/// Whether a star of this mass collapses now, having `burnt` less
+/// hydrogen on this beat than the `wanted` it needs to hold itself up.
+pub fn collapses(mass: f64, wanted: f64, burnt: f64) -> bool {
+    mass >= MASSIVE && burnt < wanted
+}
+
 /// What is left of `amount` after `elapsed`, when it loses about two
 /// thirds of itself in every `span`.
 pub fn faded(amount: f64, elapsed: Duration, span: Duration) -> f64 {
@@ -192,7 +216,8 @@ pub fn sweep(mass: f64) -> f64 {
 }
 
 /// How far a star leans out of its place, and which way, given the mass
-/// and the reach of each neighbour. The answer is never longer than one.
+/// and the reach of each neighbour. A heavy neighbour draws it closer.
+/// The answer is never longer than one.
 pub fn lean(neighbours: impl Iterator<Item = (f64, (f64, f64))>) -> (f64, f64) {
     let (x, y) = neighbours.fold((0.0, 0.0), |(x, y), (mass, reach)| {
         let length = reach.0.hypot(reach.1).max(1e-9);
@@ -205,6 +230,12 @@ pub fn lean(neighbours: impl Iterator<Item = (f64, (f64, f64))>) -> (f64, f64) {
     } else {
         (x, y)
     }
+}
+
+/// Whether a supernova of a star of mass `blast` throws a neighbour of
+/// this mass out of its cluster. Heavy stars hold their place.
+pub fn thrown(mass: f64, blast: f64) -> bool {
+    mass < LIGHT * blast
 }
 
 /// Whether a star this hot goes supernova.
@@ -233,17 +264,11 @@ pub fn level(share: f64) -> u32 {
     steps(share * 255.0, 8)
 }
 
-/// How many supernovae in quick succession make the core of a galaxy of
-/// this many stars flare.
-pub fn critical(stars: u32) -> f64 {
-    (f64::from(stars) * 0.05).max(2.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        critical, faded, lean, level, overloaded, steps, sweep, temperature, tug, Dice, Duration,
-        Laws,
+        collapses, faded, lean, level, overloaded, rest, steps, sweep, temperature, thirst, thrown,
+        tug, Dice, Duration, Laws, LIMIT, MASSIVE, THIRST,
     };
 
     const fn ms(millis: u64) -> Duration {
@@ -256,19 +281,22 @@ mod tests {
 
     #[test]
     fn dials_outside_the_workable_range_are_pulled_back() {
-        let wild = Laws::from_dials(0, u32::MAX, 999, 999);
+        let wild = Laws::from_dials(0, u32::MAX, 999, 999, 999);
         assert!(close(wild.shock, 0.05) && close(wild.giants, 0.3) && close(wild.wind, 0.1));
         assert_eq!(wild.cooling, ms(20_000));
-        let tame = Laws::from_dials(40, 3000, 5, 25);
+        let tame = Laws::from_dials(40, 3000, 5, 25, 50);
         assert!(close(tame.shock, 0.4) && close(tame.giants, 0.05) && close(tame.wind, 0.025));
+        assert!(
+            close(wild.gravity, 4.0 * super::GRAVITY) && close(tame.gravity, 0.5 * super::GRAVITY)
+        );
         assert_eq!(tame.cooling, ms(3000));
-        assert_eq!(Laws::from_dials(200, 0, 0, 0).cooling, ms(500));
-        assert!(close(Laws::from_dials(200, 0, 0, 0).shock, 1.0));
+        assert_eq!(Laws::from_dials(200, 0, 0, 0, 0).cooling, ms(500));
+        assert!(close(Laws::from_dials(200, 0, 0, 0, 0).shock, 1.0));
     }
 
     #[test]
     fn heat_fades_by_the_same_share_in_every_span() {
-        let laws = Laws::from_dials(40, 2000, 5, 2);
+        let laws = Laws::from_dials(40, 2000, 5, 2, 100);
         assert!(close(laws.cooled(0.8, ms(0)), 0.8));
         assert!(close(
             laws.cooled(0.8, ms(2000)),
@@ -281,7 +309,7 @@ mod tests {
 
     #[test]
     fn only_the_top_share_of_newborns_want_a_giants_mass() {
-        let laws = Laws::from_dials(40, 4000, 10, 2);
+        let laws = Laws::from_dials(40, 4000, 10, 2, 100);
         assert!(close(laws.appetite(0.0), 0.1));
         assert!(laws.appetite(0.899) < 0.8 && laws.appetite(0.899) > 0.75);
         assert!(close(laws.appetite(0.9), 1.05));
@@ -291,28 +319,60 @@ mod tests {
             .map(|rank| laws.appetite(f64::from(rank) / 100.0))
             .collect();
         assert!(wants.windows(2).all(|pair| pair[0] <= pair[1]));
-        // With no giants at all, nobody reaches the limit unaided.
-        let calm = Laws::from_dials(40, 4000, 0, 2);
+        // With no giants at all, no newborn is massive.
+        let calm = Laws::from_dials(40, 4000, 0, 2, 100);
         assert!((0..=100).all(|rank| calm.appetite(f64::from(rank) / 100.0) < 0.81));
     }
 
     #[test]
-    fn a_star_that_burns_alone_settles_at_its_mass() {
-        let laws = Laws::from_dials(40, 4000, 5, 2);
-        for mass in [0.2, 0.7, 1.3] {
+    fn a_star_that_burns_alone_settles_below_the_limit_however_heavy() {
+        let laws = Laws::from_dials(40, 4000, 5, 2, 100);
+        let mut last = 0.0;
+        for mass in [0.2, 0.7, 1.3, 4.0] {
             let mut heat = 0.0;
-            let mut beats_to_limit = None;
-            for beat in 1..=400 {
+            for _ in 0..400 {
                 heat = laws.cooled(heat, laws.beat) + laws.burn(mass);
-                if beats_to_limit.is_none() && overloaded(heat) {
-                    beats_to_limit = Some(beat);
-                }
+                assert!(!overloaded(heat));
             }
-            assert!((heat - mass).abs() < 1e-6, "mass {mass} settled at {heat}");
-            // Only a giant gets there, and it takes it a few seconds.
-            assert_eq!(beats_to_limit.is_some(), mass > 1.0);
-            assert!(beats_to_limit.is_none_or(|beats| (3..40).contains(&beats)));
+            assert!(
+                (heat - rest(mass)).abs() < 1e-6,
+                "mass {mass} settled at {heat}"
+            );
+            // The heavier, the hotter.
+            assert!(heat > last && heat < LIMIT);
+            last = heat;
         }
+        assert!(close(rest(0.0), 0.0) && close(rest(-3.0), 0.0));
+        assert!(rest(0.3) < 0.25 && rest(1.3) > 0.6);
+    }
+
+    #[test]
+    fn a_heavy_star_burns_through_its_hydrogen_first() {
+        assert!(close(thirst(1.0), THIRST) && close(thirst(0.0), 0.0) && close(thirst(-1.0), 0.0));
+        // The beats a newborn of three quarters hydrogen lasts.
+        let beats = |mass: f64| 0.75 * mass / thirst(mass);
+        assert!((25.0..45.0).contains(&beats(1.3)), "{}", beats(1.3));
+        assert!((60.0..80.0).contains(&beats(1.0)));
+        assert!(beats(0.35) > 800.0);
+        // Only a massive star collapses, and only once it runs short.
+        assert!(collapses(MASSIVE, 0.01, 0.009) && collapses(2.0, 0.01, 0.0));
+        assert!(!collapses(2.0, 0.01, 0.01) && !collapses(0.99, 0.01, 0.0));
+        assert!(!collapses(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_star_leans_towards_its_heavier_neighbours() {
+        // Equal neighbours on opposite sides cancel.
+        let (x, y) = lean([(0.5, (1.0, 0.0)), (0.5, (-1.0, 0.0))].into_iter());
+        assert!(close(x, 0.0) && close(y, 0.0));
+        // The heavier side wins, and only along the line between them.
+        let (x, y) = lean([(1.0, (1.0, 0.0)), (0.2, (-1.0, 0.0))].into_iter());
+        assert!(close(x, 0.45 * 0.4) && close(y, 0.0));
+        // However heavy the neighbours, the lean stays within one.
+        let (x, y) = lean([(900.0, (0.6, 0.8))].into_iter());
+        assert!(close(x, 0.6) && close(y, 0.8));
+        let (x, y) = lean(core::iter::empty());
+        assert!(close(x, 0.0) && close(y, 0.0));
     }
 
     #[test]
@@ -326,7 +386,10 @@ mod tests {
         for _ in 0..400 {
             heat = laws.cooled(heat, laws.beat) + laws.burn(0.4) + laws.radiance(0.8);
         }
-        assert!((heat - 0.05f64.mul_add(0.8, 0.4)).abs() < 1e-6, "{heat}");
+        assert!(
+            (heat - 0.05f64.mul_add(0.8, rest(0.4))).abs() < 1e-6,
+            "{heat}"
+        );
         let dark = Laws { glow: 0.0, ..laws };
         assert!(close(dark.radiance(0.8), 0.0));
     }
@@ -346,7 +409,7 @@ mod tests {
 
     #[test]
     fn only_a_hot_star_blows_a_wind_and_a_metal_rich_one_looks_cooler() {
-        let laws = Laws::from_dials(40, 4000, 5, 20);
+        let laws = Laws::from_dials(40, 4000, 5, 20, 100);
         assert!(close(laws.shed(0.8, 0.5), 0.0) && close(laws.shed(0.8, 0.2), 0.0));
         assert!(close(laws.shed(0.8, 0.75), 0.02 * 0.8 * 0.5));
         assert!(close(laws.shed(0.8, 1.0), 0.02 * 0.8));
@@ -395,23 +458,8 @@ mod tests {
     }
 
     #[test]
-    fn a_star_leans_towards_its_heavier_neighbours() {
-        // Equal neighbours on opposite sides cancel.
-        let (x, y) = lean([(0.5, (1.0, 0.0)), (0.5, (-1.0, 0.0))].into_iter());
-        assert!(close(x, 0.0) && close(y, 0.0));
-        // The heavier side wins, and only along the line between them.
-        let (x, y) = lean([(1.0, (1.0, 0.0)), (0.2, (-1.0, 0.0))].into_iter());
-        assert!(close(x, 0.45 * 0.4) && close(y, 0.0));
-        // However heavy the neighbours, the lean stays within one.
-        let (x, y) = lean([(900.0, (0.6, 0.8))].into_iter());
-        assert!(close(x, 0.6) && close(y, 0.8));
-        let (x, y) = lean(core::iter::empty());
-        assert!(close(x, 0.0) && close(y, 0.0));
-    }
-
-    #[test]
     fn a_heavier_star_hits_harder_within_bounds() {
-        let laws = Laws::from_dials(40, 4000, 5, 20);
+        let laws = Laws::from_dials(40, 4000, 5, 20, 100);
         assert!(close(laws.blast(1.0), 0.4));
         assert!(close(laws.blast(0.25), 0.2));
         assert!(close(laws.blast(0.0), 0.2));
@@ -419,9 +467,9 @@ mod tests {
     }
 
     #[test]
-    fn a_larger_galaxy_needs_more_supernovae_to_flare() {
-        assert!(close(critical(1024), 51.2));
-        assert!(close(critical(32), 2.0));
-        assert!(close(critical(0), 2.0));
+    fn a_supernova_throws_out_only_much_lighter_neighbours() {
+        assert!(thrown(0.2, 1.2) && thrown(0.35, 1.2));
+        assert!(!thrown(0.36, 1.2) && !thrown(1.2, 1.2) && !thrown(0.2, 0.5));
+        assert!(!thrown(0.0, 0.0));
     }
 }

@@ -1,92 +1,111 @@
-//! Watches a sky without a page: the same actors on a native runtime.
+//! Runs a sky without a page and prints what happens in it, to see how
+//! the laws play out before anyone watches.
 //!
-//! Prints what happened in every two seconds: the supernovae and the new
-//! stars of each galaxy, and what the clusters hold. The arguments are
-//! the number of rounds, the number of stars and the four dials of the
-//! page: `cargo run --release --example observatory 15 3000 24 4000 3 20`.
+//! ```sh
+//! cargo run --release --example observatory -- 15 2400 0 30 4000 3 4 100
+//! ```
+//!
+//! The arguments are the number of two-second rounds, the number of
+//! stars, how clusters restart their stars (0 one for one, 1 one for
+//! all, 2 rest for one), then the five dials: shock, cooling, giants,
+//! wind and gravity.
 
 use acton_reactive::prelude::*;
 use runtime::mpsc::unbounded_channel;
-use runtime::time::{timeout, Instant};
-use starburst::engine::{tend, Order, Report, Sighting, Trouble, Watch};
-use starburst::sky::{Sky, GALAXIES};
+use runtime::time::sleep;
+use starburst::dice::Dice;
+use starburst::engine::{tend, Dawn, Order, Report, Sighting, Trouble, Watch};
+use starburst::space::{scatter, Care};
 use starburst::stellar::Laws;
-use std::sync::Arc;
 use std::time::Duration;
 
 const ROUND: Duration = Duration::from_secs(2);
+const WIDE: f64 = 1.6;
 
-/// What one round saw in each galaxy.
+/// What one round saw.
 #[derive(Clone, Copy, Debug, Default)]
 struct Round {
-    formed: u32,
     burst: u32,
-    flared: u32,
+    founded: u32,
+    enrolled: u32,
+    thrown: u32,
+    formed: u32,
+}
+
+const fn count(round: &mut Round, sighting: Sighting) {
+    match sighting {
+        Sighting::Burst(_) => round.burst += 1,
+        Sighting::Founded { .. } => round.founded += 1,
+        Sighting::Enrolled { .. } => round.enrolled += 1,
+        Sighting::Thrown { .. } => round.thrown += 1,
+        Sighting::Formed { .. } => round.formed += 1,
+        _ => {}
+    }
 }
 
 #[acton_main]
 async fn main() -> Result<(), Trouble> {
-    let mut words = std::env::args().skip(1);
-    let rounds: u32 = words
-        .next()
-        .and_then(|word| word.parse().ok())
-        .unwrap_or(10);
-    let stars: u32 = words
-        .next()
-        .and_then(|word| word.parse().ok())
-        .unwrap_or(3000);
-    let dials: Vec<u32> = words.filter_map(|word| word.parse().ok()).collect();
-    let laws = match dials[..] {
-        [shock, cooling, giants, wind] => Laws::from_dials(shock, cooling, giants, wind),
-        _ => Laws::default(),
+    let numbers: Vec<u32> = std::env::args()
+        .skip(1)
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    let number = |index: usize, usual: u32| numbers.get(index).copied().unwrap_or(usual);
+    let (rounds, stars) = (number(0, 15), number(1, 2400));
+    let care = match number(2, 0) {
+        0 => Care::OneForOne,
+        1 => Care::OneForAll,
+        _ => Care::RestForOne,
     };
-    let sky = Arc::new(Sky::new(stars, 12, 2026));
-    let (watch, mut seen) = Watch::new();
+    let laws = Laws::from_dials(
+        number(3, 30),
+        number(4, 4000),
+        number(5, 3),
+        number(6, 4),
+        number(7, 100),
+    );
+    let dawn = Dawn {
+        wide: WIDE,
+        stars: scatter(stars, WIDE, &mut Dice::new(7)),
+        care,
+        seed: 7,
+    };
+
+    let (watch, mut sightings) = Watch::new();
     let (orders, desk) = unbounded_channel();
     let (reporter, mut reports) = unbounded_channel();
-    let tending = runtime::spawn(tend(sky.clone(), laws, 2026, watch.clone(), desk, reporter));
-    println!("{} stars in {} clusters", sky.stars(), sky.clusters());
-    let mut handled = 0;
+    let tending = runtime::spawn(tend(dawn, laws, watch.clone(), desk, reporter));
+
+    println!("{stars} stars, clusters restart {care:?}, {laws:?}");
+    println!("  time  messages/s   free  bound  clusters  founded  joined  thrown  burst  formed   in stars  in clouds  between");
+    let mut handled = watch.handled();
     for round in 1..=rounds {
-        let mut galaxies = [Round::default(); 3];
-        let until = Instant::now() + ROUND;
-        while let Ok(Some(sighting)) =
-            timeout(until.saturating_duration_since(Instant::now()), seen.recv()).await
-        {
-            let galaxy_of =
-                |star: u32| usize::try_from(sky.galaxy_of(sky.cluster_of(star))).unwrap_or(0);
-            match sighting {
-                Sighting::Formed { star, .. } => galaxies[galaxy_of(star)].formed += 1,
-                Sighting::Burst(star) => galaxies[galaxy_of(star)].burst += 1,
-                Sighting::Flared(galaxy) => {
-                    galaxies[usize::try_from(galaxy % GALAXIES).unwrap_or(0)].flared += 1;
-                }
-                _ => {}
-            }
+        sleep(ROUND).await;
+        let mut seen = Round::default();
+        while let Ok(sighting) = sightings.try_recv() {
+            count(&mut seen, sighting);
         }
         orders.send(Order::Audit)?;
-        let books = match timeout(Duration::from_secs(20), reports.recv()).await {
-            Ok(Some(Report::Books(books))) => books,
-            other => return Err(format!("no books: {other:?}").into()),
+        let Some(Report::Books(books)) = reports.recv().await else {
+            break;
         };
         let now = watch.handled();
-        println!(
-            "round {round:>3}: {:>6} messages/s, stars hold {:>7.1}, clouds {:>7.1} ({:>4.1}% heavy), burst {:>3} {:>3} {:>3}, formed {:>3} {:>3} {:>3}, flared {} {} {}",
-            now.wrapping_sub(handled) / 2,
-            books.stars,
-            books.cloud.mass(),
-            100.0 * books.cloud.metal_share(),
-            galaxies[0].burst,
-            galaxies[1].burst,
-            galaxies[2].burst,
-            galaxies[0].formed,
-            galaxies[1].formed,
-            galaxies[2].formed,
-            galaxies[0].flared,
-            galaxies[1].flared,
-            galaxies[2].flared,
-        );
+        let rate = f64::from(now.wrapping_sub(handled)) / ROUND.as_secs_f64();
         handled = now;
+        println!(
+            "{:5}s  {rate:10.0}  {:5}  {:5}  {:8}  {:7}  {:6}  {:6}  {:5}  {:6}  {:9.1}  {:9.1}  {:7.1}",
+            round * 2,
+            books.free,
+            books.bound,
+            books.clusters,
+            seen.founded,
+            seen.enrolled,
+            seen.thrown,
+            seen.burst,
+            seen.formed,
+            books.counted,
+            books.clouds.mass(),
+            books.medium.mass(),
+        );
     }
     drop(orders);
     tending.await??;

@@ -2,17 +2,21 @@
 //! stars: it starts the sky and carries words between the page and the
 //! actors.
 
-use crate::engine::{tend, Order, Portrait, Report, Sighting, Watch};
-use crate::sky::{Care, Sky};
-use crate::stellar::Laws;
+use crate::dice::Dice;
+use crate::engine::{tend, Dawn, Order, Portrait, Report, Sighting, Watch};
+use crate::space::{linked, scatter, slot, Care, GRAIN};
+use crate::stellar::{Laws, MASSIVE};
 use acton_reactive::runtime::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use std::sync::Arc;
 use wasm_bindgen::prelude::*;
+
+/// How many times as wide as it is high a sky may be, or as high as it
+/// is wide.
+const WIDEST: f64 = 5.0;
 
 /// A running sky.
 #[wasm_bindgen]
 pub struct Field {
-    sky: Arc<Sky>,
+    wide: f64,
     watch: Watch,
     sightings: UnboundedReceiver<Sighting>,
     orders: UnboundedSender<Order>,
@@ -20,32 +24,50 @@ pub struct Field {
     troubles: UnboundedReceiver<String>,
 }
 
+/// The laws five dials stand for, in the order shock, cooling, giants,
+/// wind and gravity. A dial that is missing stays where it usually is.
+fn laws(dials: &[u32]) -> Laws {
+    let dial = |index: usize, usual: u32| dials.get(index).copied().unwrap_or(usual);
+    Laws::from_dials(
+        dial(0, 30),
+        dial(1, 4000),
+        dial(2, 3),
+        dial(3, 4),
+        dial(4, 100),
+    )
+}
+
 #[wasm_bindgen]
 impl Field {
-    /// Starts a sky of about `stars` stars. `seed` makes one sky differ
-    /// from the next.
+    /// Starts a sky of `stars` free stars, `wide` times as wide as it is
+    /// high. `care` says how every cluster will restart its stars: 0 one
+    /// for one, 1 one for all, 2 rest for one. The same `seed` scatters
+    /// the stars the same way.
     #[wasm_bindgen(constructor)]
-    pub fn open(stars: u32, seed: u32) -> Self {
-        let sky = Arc::new(Sky::new(stars, 12, seed));
+    pub fn open(stars: u32, wide: f64, care: u32, seed: u32, dials: &[u32]) -> Self {
+        let wide = wide.clamp(1.0 / WIDEST, WIDEST);
+        let dawn = Dawn {
+            wide,
+            stars: scatter(stars, wide, &mut Dice::new(u64::from(seed))),
+            care: match care {
+                0 => Care::OneForOne,
+                1 => Care::OneForAll,
+                _ => Care::RestForOne,
+            },
+            seed,
+        };
         let (watch, sightings) = Watch::new();
         let (orders, desk) = unbounded_channel();
         let (reporter, reports) = unbounded_channel();
         let (complaints, troubles) = unbounded_channel();
-        let tending = tend(
-            sky.clone(),
-            Laws::default(),
-            seed,
-            watch.clone(),
-            desk,
-            reporter,
-        );
+        let tending = tend(dawn, laws(dials), watch.clone(), desk, reporter);
         drop(acton_web::spawn(async move {
             if let Err(trouble) = tending.await {
                 complaints.send(trouble.to_string()).ok();
             }
         }));
         Self {
-            sky,
+            wide,
             watch,
             sightings,
             orders,
@@ -54,12 +76,12 @@ impl Field {
         }
     }
 
-    /// Everything seen since the last call, two words per sighting. The
+    /// Everything seen since the last call, four words per sighting. The
     /// kind is in the top four bits of the first.
     pub fn sightings(&mut self) -> Vec<u32> {
-        let mut seen = Vec::with_capacity(2 * self.sightings.len());
+        let mut seen = Vec::with_capacity(4 * self.sightings.len());
         while let Ok(sighting) = self.sightings.try_recv() {
-            seen.extend(sighting.packed());
+            seen.extend(sighting.packed(self.wide));
         }
         seen
     }
@@ -69,45 +91,26 @@ impl Field {
         self.watch.handled()
     }
 
-    /// The number of stars, of clusters and of stars in each cluster.
-    pub fn layout(&self) -> Vec<u32> {
-        vec![self.sky.stars(), self.sky.clusters(), self.sky.crowd()]
+    /// Two lengths and a mass the page draws by: the distance between
+    /// two neighbouring stars of a cluster, how wide a sky may be for
+    /// its height at most, and the mass from which a star ends in a
+    /// supernova.
+    pub fn measures() -> Vec<f64> {
+        vec![GRAIN, WIDEST, MASSIVE]
     }
 
-    /// Where every star sits in the plane of its galaxy: two numbers a
-    /// star, with the core at the origin and the rim one unit away.
-    pub fn homes(&self) -> Vec<f64> {
-        (0..self.sky.stars())
-            .flat_map(|star| <[f64; 2]>::from(self.sky.home(star)))
+    /// Where the first `count` stars to join a cluster sit, measured
+    /// from its middle: two numbers a star.
+    pub fn slots(count: u32) -> Vec<f64> {
+        (0..count)
+            .flat_map(|order| <[f64; 2]>::from(slot(order)))
             .collect()
     }
 
-    /// Where the middle of every cluster sits, in the same way.
-    pub fn centres(&self) -> Vec<f64> {
-        (0..self.sky.clusters())
-            .flat_map(|cluster| <[f64; 2]>::from(self.sky.centre(cluster)))
-            .collect()
-    }
-
-    /// The typical distance between a star and its nearest neighbour.
-    pub fn grain(&self) -> f64 {
-        self.sky.grain()
-    }
-
-    /// The stars whose light and matter reach `star`.
-    pub fn reached(&self, star: u32) -> Vec<u32> {
-        self.sky.neighbours(star).to_vec()
-    }
-
-    /// The stars that form again together with `star`, itself included.
-    pub fn kin(&self, star: u32) -> Vec<u32> {
-        let cluster = self.sky.cluster_of(star);
-        let members = self.sky.members(cluster);
-        match Sky::care_of(self.sky.galaxy_of(cluster)) {
-            Care::OneForOne => vec![star],
-            Care::OneForAll => members.collect(),
-            Care::RestForOne => members.skip_while(|&member| member != star).collect(),
-        }
+    /// In a cluster of `members` stars, the stars that exchange light
+    /// with the `order`-th to join, each by when it joined.
+    pub fn linked(order: u32, members: u32) -> Vec<u32> {
+        linked(order, members)
     }
 
     /// Pours heat into these stars: `percent` of what a star can take.
@@ -115,18 +118,11 @@ impl Field {
         self.order(Order::Heat(stars, f64::from(percent.min(400)) / 100.0));
     }
 
-    /// Makes the core of a galaxy flare.
-    pub fn flare(&self, galaxy: u32) {
-        self.order(Order::Flare(galaxy));
-    }
-
     /// Broadcasts new laws: the shock in percent, the cooling time in
-    /// milliseconds, the giants in percent and the wind in tenths of a
-    /// percent.
-    pub fn decree(&self, shock: u32, cooling: u32, giants: u32, wind: u32) {
-        self.order(Order::Decree(Laws::from_dials(
-            shock, cooling, giants, wind,
-        )));
+    /// milliseconds, the giants in percent, the wind in tenths of a
+    /// percent and gravity in percent of its usual strength.
+    pub fn decree(&self, dials: &[u32]) {
+        self.order(Order::Decree(laws(dials)));
     }
 
     /// Asks one star to describe itself. The answer arrives through
@@ -140,12 +136,7 @@ impl Field {
         let mut newest = None;
         while let Ok(report) = self.reports.try_recv() {
             if let Report::Portrait(portrait) = report {
-                let cluster = self.sky.cluster_of(portrait.star);
-                newest = Some(Likeness::new(
-                    portrait,
-                    cluster,
-                    self.sky.galaxy_of(cluster),
-                ));
+                newest = Some(Likeness::from(portrait));
             }
         }
         newest
@@ -168,13 +159,10 @@ pub struct Likeness {
     /// The star.
     #[wasm_bindgen(readonly)]
     pub star: u32,
-    /// The cluster that supervises it.
+    /// The cluster that supervises it, unless it is free.
     #[wasm_bindgen(readonly)]
-    pub cluster: u32,
-    /// The galaxy of that cluster.
-    #[wasm_bindgen(readonly)]
-    pub galaxy: u32,
-    /// How many stars were in this place before it.
+    pub cluster: Option<u32>,
+    /// How many stars had this number before it.
     #[wasm_bindgen(readonly)]
     pub life: u32,
     /// Its mass.
@@ -201,7 +189,7 @@ pub struct Likeness {
     /// How many supernovae have hit it.
     #[wasm_bindgen(readonly)]
     pub shocks: u32,
-    /// How many neighbours it has been introduced to.
+    /// How many neighbours it exchanges light with.
     #[wasm_bindgen(readonly)]
     pub neighbours: u32,
     /// Its full actor name.
@@ -209,12 +197,11 @@ pub struct Likeness {
     pub name: String,
 }
 
-impl Likeness {
-    fn new(portrait: Portrait, cluster: u32, galaxy: u32) -> Self {
+impl From<Portrait> for Likeness {
+    fn from(portrait: Portrait) -> Self {
         Self {
             star: portrait.star,
-            cluster,
-            galaxy,
+            cluster: portrait.bound.map(|(cluster, _)| cluster),
             life: portrait.life,
             mass: portrait.matter.mass(),
             hydrogen: portrait.matter.hydrogen,

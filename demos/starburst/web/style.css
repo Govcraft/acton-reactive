@@ -152,42 +152,6 @@ h1 {
 
 /* What each galaxy does when a star explodes, written under it. */
 
-.galaxy {
-  position: absolute;
-  z-index: 2;
-  width: min(17rem, 30vw);
-  transform: translateX(-50%);
-  text-align: center;
-  pointer-events: none;
-  text-shadow:
-    0 0 0.35em rgb(5 6 14 / 0.95),
-    0 0 1.1em rgb(5 6 14 / 0.85);
-}
-
-.galaxy h2 {
-  font-family: var(--display);
-  font-style: italic;
-  font-weight: 600;
-  font-size: 1.375rem;
-  line-height: 1.15;
-}
-
-.galaxy p {
-  margin-top: 0.15rem;
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  color: var(--dust);
-  text-wrap: balance;
-}
-
-.galaxy .count {
-  margin-top: 0.3rem;
-  font-variant-numeric: tabular-nums lining-nums;
-  color: var(--starlight);
-}
-
-/* A catalogue entry, pinned beside the star it describes. */
-
 .label {
   position: absolute;
   z-index: 3;
@@ -230,15 +194,83 @@ h1 {
   border-top: 1px solid rgb(236 230 214 / 0.14);
 }
 
-.lead {
-  padding: 0 var(--gutter) 0.5rem;
+.care {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem clamp(1rem, 2.2vw, 2rem);
+  align-items: center;
+  padding: 0 var(--gutter) 0.7rem;
+}
+
+.care fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.care legend {
+  float: left;
+  padding: 0;
   font-size: 0.9375rem;
+}
+
+/* Three ways to restart, one of them lit. */
+.care label {
+  cursor: pointer;
+}
+
+.care input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.care label span {
+  display: block;
+  padding: 0.3rem 0.75rem 0.35rem;
+  border: 1px solid rgb(236 230 214 / 0.4);
+  border-radius: 2px;
+  font: 600 0.875rem/1.2 var(--text);
+  color: var(--dust);
+}
+
+.care label:hover span {
+  border-color: var(--starlight);
+  color: var(--starlight);
+}
+
+.care input:checked + span {
+  border-color: var(--sun);
+  background: var(--sun);
+  color: #0b0e20;
+}
+
+.care input:focus-visible + span {
+  outline: 2px solid var(--rigel);
+  outline-offset: 3px;
+}
+
+.care-says {
+  flex: 1 1 18rem;
+  font-size: 0.8125rem;
+  color: var(--dust);
+  text-wrap: pretty;
+}
+
+.lead {
+  font-size: 0.8125rem;
+  color: var(--dust);
   text-wrap: pretty;
 }
 
 .dials {
   display: grid;
-  grid-template-columns: repeat(4, minmax(8rem, 1fr)) auto;
+  grid-template-columns: minmax(9rem, 0.9fr) repeat(5, minmax(7rem, 1fr));
   gap: 0.6rem clamp(1rem, 2.2vw, 2rem);
   align-items: center;
   padding: 0 var(--gutter);
@@ -324,18 +356,17 @@ input[type="range"]:focus-visible {
   outline-offset: 3px;
 }
 
-@media (max-width: 62rem) {
+@media (max-width: 70rem) {
   .dials {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .dials button {
+  .lead {
     grid-column: 1 / -1;
-    justify-self: start;
   }
 }
 
-/* A phone stacks the galaxies and lets the page scroll. */
+/* A phone lets the page scroll. */
 @media (max-width: 40rem) {
   .page {
     display: block;
@@ -361,26 +392,14 @@ input[type="range"]:focus-visible {
   #marks {
     position: relative;
     display: block;
-    height: 190vw;
+    height: 130vw;
   }
 
   #marks {
-    margin-top: -190vw;
+    margin-top: -130vw;
   }
 
-  .galaxy {
-    width: 15rem;
-  }
-
-  .galaxy h2 {
-    font-size: 1.125rem;
-  }
-
-  .galaxy p {
-    font-size: 0.75rem;
-  }
-
-  .lead {
-    font-size: 0.8125rem;
+  .dials {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
