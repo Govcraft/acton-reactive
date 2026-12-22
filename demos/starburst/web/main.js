@@ -23,8 +23,9 @@ const FADE_MS = 260;
 // swallowed, and how many stars at a time make it half as bright as it gets.
 const FEAST_MS = 650;
 const FEAST = 7;
-// Supernovae that can be drawn at once, after the stars.
-const NOVAE = 320;
+// Supernovae that can be drawn at once, after the stars. A busy sky has
+// some 700 clouds of gas at a time.
+const NOVAE = 1024;
 const POINTS = MOST + NOVAE;
 // What a star has become, as the actors number it.
 const [DWARF, NEUTRON, HOLE] = [1, 2, 3];
@@ -815,6 +816,10 @@ async function open() {
       places[at * 2 + 1] = blast.y + blast.vy * height * gone;
       const age = since / GAS_MS;
       if (age >= 0.94) return;
+      // When there are more than can be drawn, the oldest quarter fades
+      // before a new one takes its place.
+      const newer = (((s.novae - 1 - index) % NOVAE) + NOVAE) % NOVAE;
+      const room = Math.min(1, (4 * (NOVAE - 1 - newer)) / NOVAE);
       // It bursts out, and from then on grows ever faster: an ease-in.
       const burst = (2.5 + 3.5 * force) * (1 - Math.exp(-since / 350));
       const radius = unit * (burst + (14 + 52 * force) * age ** 2);
@@ -824,7 +829,7 @@ async function open() {
       const [hydrogen, helium, metals] = [blast.hydrogen, blast.helium, 2.5 * heavier].map(Math.sqrt);
       const all = Math.max(0.01, hydrogen + helium + metals);
       const hot = Math.min(1, Math.max(0, (force - 0.45) / 0.8));
-      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, 0.7 + 0.35 * force, hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
+      const cloud = [places[at * 2], places[at * 2 + 1], radius, age, (index * 0.618) % 1, room * (0.7 + 0.35 * force), hydrogen / all, helium / all, blast.kind === 0 ? 0 : 1, hot];
       lay(clouds, puffs, CLOUD_WIDTH, cloud);
       puffs += 1;
     });
