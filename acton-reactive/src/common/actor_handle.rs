@@ -29,7 +29,7 @@ use crate::runtime::{
     mpsc,
     sync::{watch, SetOnce},
 };
-use tracing::{error, instrument, trace, warn}; // warn seems unused
+use tracing::{error, instrument, trace, warn, Instrument};
 
 use crate::actor::{
     status_channel, ActorConfig, ChildSpawner, Idle, ManagedActor, RestartGeneration,
@@ -821,27 +821,46 @@ impl Broadcaster for ActorHandle {
     }
 }
 
+impl ActorHandle {
+    /// Only a full mailbox needs to keep the envelope and tracing span
+    /// across a suspension. Direct sends have no cancellation token.
+    #[instrument(name = "send", skip(self, message), fields(message_type = std::any::type_name_of_val(&message)))]
+    fn admit(&self, message: impl ActonMessage) -> Option<impl Future<Output = ()> + '_> {
+        use crate::runtime::mpsc::error::TrySendError;
+
+        let channel = self.outbox();
+        let envelope = Envelope::direct(crate::message::Payload::local(message));
+        match channel.try_send(envelope) {
+            Ok(()) => None,
+            Err(TrySendError::Closed(_)) => {
+                self.report_closed();
+                None
+            }
+            Err(TrySendError::Full(pending)) => Some(
+                channel
+                    .send(pending)
+                    .map(|result| {
+                        if result.is_err() {
+                            self.report_closed();
+                        }
+                    })
+                    .in_current_span(),
+            ),
+        }
+    }
+
+    fn report_closed(&self) {
+        error!(sender = %self.0.address.id(), error = %crate::common::MessageError::ChannelClosed, "Message delivery failed");
+    }
+}
+
 /// Implements the core interface for interacting with an actor.
 impl ActorHandleInterface for ActorHandle {
     /// A direct send uses the same mailbox for delivery and replies.
-    #[instrument(skip(self, message), fields(message_type = std::any::type_name_of_val(&message)))]
     async fn send(&self, message: impl ActonMessage) {
-        use crate::runtime::mpsc::error::TrySendError;
-
-        let envelope = Envelope::direct(crate::message::Payload::local(message));
-        // A direct handle has no cancellation token to race against the
-        // mailbox. Keep the waiter out of the ordinary send future.
-        let channel = self.outbox();
-        match channel.try_send(envelope) {
-            Ok(()) => return,
-            Err(TrySendError::Closed(_)) => {}
-            Err(TrySendError::Full(pending)) => {
-                if Box::pin(channel.send(pending)).await.is_ok() {
-                    return;
-                }
-            }
+        if let Some(wait) = self.admit(message) {
+            wait.await;
         }
-        error!(sender = %self.0.address.id(), error = %crate::common::MessageError::ChannelClosed, "Message delivery failed");
     }
 
     /// Returns the [`MessageAddress`] for this actor, used for sending replies.

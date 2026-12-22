@@ -21,13 +21,22 @@ use std::hash::{Hash, Hasher}; // Import Hash and Hasher
 use std::sync::Arc;
 
 use futures_util::{future::Either, FutureExt};
-use tracing::{error, instrument, trace};
+use tracing::{error, instrument, trace, trace_span, Instrument, Span};
 
 use crate::common::MessageError;
 use crate::message::message_address::{Delivery, MessageAddress};
 use crate::message::Payload;
 use crate::runtime::sync::CancellationToken;
 use crate::traits::ActonMessage;
+
+// Enter the span for the synchronous admission attempt and transfer it
+// into the future. The caller need only store the instrumented operation.
+fn trace_delivery<F: Future>(
+    span: Span,
+    start: impl FnOnce() -> F,
+) -> impl Future<Output = F::Output> {
+    span.in_scope(start).instrument(span)
+}
 
 /// Represents a message prepared for sending, including sender and optional recipient addresses.
 ///
@@ -168,9 +177,12 @@ impl OutboundEnvelope {
     /// # Arguments
     ///
     /// * `message`: The message payload to send. Must implement [`ActonMessage`] and be `'static`.
-    #[instrument(skip(self, message), level = "trace", fields(message_type = std::any::type_name_of_val(&message)))]
     pub async fn send(&self, message: impl ActonMessage + 'static) {
-        self.send_message_inner(Payload::local(message)).await;
+        trace_delivery(
+            trace_span!("send", message_type = std::any::type_name_of_val(&message)),
+            || self.send_message_inner(Payload::local(message)),
+        )
+        .await;
     }
 
     /// Sends a message asynchronously with explicit error handling.
@@ -199,9 +211,15 @@ impl OutboundEnvelope {
     /// # Performance
     ///
     /// Uses a fast-path with `try_send()` for the common case when the channel has capacity.
-    #[instrument(skip(self, message), level = "trace", fields(message_type = std::any::type_name_of_val(&message)))]
     pub async fn try_send(&self, message: impl ActonMessage + 'static) -> Result<(), MessageError> {
-        self.try_send_payload(Payload::local(message)).await
+        trace_delivery(
+            trace_span!(
+                "try_send",
+                message_type = std::any::type_name_of_val(&message)
+            ),
+            || self.try_send_payload(Payload::local(message)),
+        )
+        .await
     }
 
     /// Sends an already-erased message with explicit error handling.
@@ -281,9 +299,11 @@ impl OutboundEnvelope {
     ///
     /// * `message`: An Arc-wrapped message payload to send.
     #[cfg(feature = "ipc")]
-    #[instrument(skip(self, message), level = "trace")]
     pub async fn send_arc(&self, message: Arc<dyn ActonMessage + Send + Sync>) {
-        self.send_message_inner(Payload::Shared(message)).await;
+        trace_delivery(trace_span!("send_arc"), || {
+            self.send_message_inner(Payload::Shared(message))
+        })
+        .await;
     }
 
     /// Tries to send an Arc-wrapped message without blocking.

@@ -52,7 +52,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::runtime::sync::CancellationToken;
-use tracing::{instrument, trace};
+use tracing::{info_span, trace, Instrument};
 
 use crate::message::{MessageAddress, MessageError, OutboundEnvelope, Payload};
 use crate::traits::{ActonMessage, Request};
@@ -258,10 +258,6 @@ where
 /// The deadline covers the whole exchange, delivery included: a full inbox makes
 /// delivery itself wait, and a caller asked for a bound on the operation rather than on
 /// one phase of it.
-#[instrument(
-    skip(request, recipient, cancellation_token),
-    fields(request_type = type_name::<R>())
-)]
 pub async fn send_request<R>(
     recipient: MessageAddress,
     cancellation_token: CancellationToken,
@@ -271,12 +267,12 @@ pub async fn send_request<R>(
 where
     R: Request,
 {
-    crate::runtime::time::timeout(
-        timeout,
-        exchange::<R>(recipient, cancellation_token, request),
-    )
-    .await
-    .unwrap_or(Err(AskError::TimedOut { after: timeout }))
+    let span = info_span!("send_request", request_type = type_name::<R>(), ?timeout);
+    let exchange = exchange::<R>(recipient, cancellation_token, request);
+    crate::runtime::time::timeout(timeout, exchange)
+        .instrument(span)
+        .await
+        .unwrap_or(Err(AskError::TimedOut { after: timeout }))
 }
 
 /// Performs the request/reply exchange, with no deadline of its own.
