@@ -6,7 +6,8 @@ use core::task::{Context, Poll, Waker};
 use pin_project_lite::pin_project;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Wake;
 
 use super::pool::Ticket;
 pub use super::tracker::TaskTracker;
@@ -43,25 +44,41 @@ impl fmt::Display for JoinError {
 
 impl std::error::Error for JoinError {}
 
-// There is only one joiner. A detached task holds a weak reference so
-// dropping the handle immediately releases its waker and any stored output.
+// A task has one joiner. Once it is gone, stale task wakers must not
+// keep its waiter or the result alive.
 enum Outcome<T> {
     Pending(Option<Waker>),
     Finished(Result<T, JoinError>),
     Taken,
 }
 
-type Completion<T> = Mutex<Outcome<T>>;
+struct Completion<T> {
+    ticket: Ticket,
+    outcome: Mutex<Outcome<T>>,
+}
+
+impl<T> Completion<T> {
+    fn lock(&self) -> MutexGuard<'_, Outcome<T>> {
+        self.outcome.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<T: Send> Wake for Completion<T> {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ticket.notify(false);
+    }
+}
 
 /// Await the outcome, or drop the handle to detach the task.
 ///
 /// Calling [`Self::abort`] requests cancellation at the next scheduling
 /// opportunity. It cannot preempt an active poll. A task that finishes
 /// during that poll can still return its output.
-pub struct JoinHandle<T> {
-    ticket: Arc<Ticket>,
-    outcome: Arc<Completion<T>>,
-}
+pub struct JoinHandle<T>(Option<Arc<Completion<T>>>);
 
 impl<T> fmt::Debug for JoinHandle<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,25 +91,38 @@ impl<T> fmt::Debug for JoinHandle<T> {
 impl<T> JoinHandle<T> {
     /// Requests cancellation. Await the handle to wait for destruction.
     pub fn abort(&self) {
-        self.ticket.abort();
+        if let Some(task) = &self.0 {
+            task.ticket.notify(true);
+        }
     }
 
     /// Whether the future has been dropped after completion or cancellation.
     pub fn is_finished(&self) -> bool {
-        !matches!(
-            *self.outcome.lock().unwrap_or_else(PoisonError::into_inner),
-            Outcome::Pending(_)
-        )
+        self.0
+            .as_ref()
+            .is_none_or(|task| !matches!(*task.lock(), Outcome::Pending(_)))
+    }
+}
+
+impl<T> Drop for JoinHandle<T> {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            // A detached task can still run. Release foreign wakers and
+            // any unclaimed result outside the mutex.
+            let old = core::mem::replace(&mut *task.lock(), Outcome::Taken);
+            drop(old);
+        }
     }
 }
 
 impl<T> Future for JoinHandle<T> {
     type Output = Result<T, JoinError>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Cloning, dropping or invoking a foreign waker can reenter the runtime.
         let wake = cx.waker().clone();
-        let mut state = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        let task = self.0.as_ref().expect("polled a completed join handle");
+        let mut state = task.lock();
         if let Outcome::Pending(waiter) = &mut *state {
             let previous = waiter.replace(wake);
             drop(state);
@@ -100,6 +130,8 @@ impl<T> Future for JoinHandle<T> {
             super::hint_handoff();
             Poll::Pending
         } else if let Outcome::Finished(result) = core::mem::replace(&mut *state, Outcome::Taken) {
+            drop(state);
+            self.0 = None;
             Poll::Ready(result)
         } else {
             drop(state);
@@ -108,7 +140,7 @@ impl<T> Future for JoinHandle<T> {
     }
 }
 
-pub(super) trait Runnable: Send {
+trait Runnable: Send {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()>;
     fn finish(self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker>;
 }
@@ -120,7 +152,7 @@ pin_project! {
         #[pin]
         future: F,
         output: Option<F::Output>,
-        reply: Weak<Completion<F::Output>>,
+        reply: Option<Arc<Completion<F::Output>>>,
     }
 }
 
@@ -138,37 +170,67 @@ where
     fn finish(mut self: Pin<Box<Self>>, outcome: Result<(), JoinError>) -> Option<Waker> {
         let this = self.as_mut().project();
         let output = this.output.take();
-        let reply = core::mem::take(this.reply);
+        let reply = this.reply.take()?;
         let result = if catch_unwind(AssertUnwindSafe(|| drop(self))).is_ok() {
             outcome.and_then(|()| output.ok_or(JoinError::Cancelled))
         } else {
             Err(JoinError::Panicked)
         };
-        let reply = reply.upgrade()?;
-        let mut state = reply.lock().unwrap_or_else(PoisonError::into_inner);
-        match core::mem::replace(&mut *state, Outcome::Finished(result)) {
-            Outcome::Pending(waiter) => waiter,
-            _ => None,
+        let mut state = reply.lock();
+        if let Outcome::Pending(waiter) = &mut *state {
+            let wake = waiter.take();
+            *state = Outcome::Finished(result);
+            wake
+        } else {
+            None
         }
     }
 }
 
-pub(super) fn prepare<F>(
-    ticket: Arc<Ticket>,
-    future: F,
-) -> (Pin<Box<dyn Runnable>>, JoinHandle<F::Output>)
+pub(super) struct Job {
+    future: Pin<Box<dyn Runnable>>,
+    waker: Waker,
+}
+
+impl Job {
+    pub(super) fn poll(&mut self) -> Poll<()> {
+        self.future
+            .as_mut()
+            .poll(&mut Context::from_waker(&self.waker))
+    }
+
+    pub(super) fn finish(self, result: Result<(), JoinError>) {
+        // Dropping an unclaimed output or waking a foreign joiner can panic.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            // Release the job's ticket and result references before waking
+            // a joiner that can immediately submit more work.
+            drop(self.waker);
+            if let Some(waiter) = self.future.finish(result) {
+                super::hint_handoff();
+                waiter.wake();
+            }
+        }));
+    }
+}
+
+pub(super) fn prepare<F>(ticket: Ticket, future: F) -> (Job, JoinHandle<F::Output>)
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let outcome = Arc::new(Mutex::new(Outcome::Pending(None)));
-    let task = Owned {
-        future,
-        output: None,
-        reply: Arc::downgrade(&outcome),
+    let task = Arc::new(Completion {
+        ticket,
+        outcome: Mutex::new(Outcome::Pending(None)),
+    });
+    let job = Job {
+        future: Box::pin(Owned {
+            future,
+            output: None,
+            reply: Some(task.clone()),
+        }),
+        waker: Waker::from(task.clone()),
     };
-    let handle = JoinHandle { ticket, outcome };
-    (Box::pin(task), handle)
+    (job, JoinHandle(Some(task)))
 }
 
 /// Yields the current turn. A runnable peer can take the next turn.

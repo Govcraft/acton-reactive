@@ -1,13 +1,12 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::Poll;
 use std::thread::{self, Thread};
 
-use super::task::{self, JoinError, JoinHandle, Runnable};
+use super::task::{self, Job, JoinError, JoinHandle};
 use super::{wait_for_handoff, Burst, Hook};
 
 // Reuse storage, never an identity. A handle or waker can outlive the job
@@ -24,43 +23,10 @@ pub(super) struct Ticket {
 }
 
 impl Ticket {
-    fn notify(&self, abort: bool) {
+    pub(super) fn notify(&self, abort: bool) {
         if let Some(pool) = self.pool.upgrade() {
             pool.signal(self.key, abort);
         }
-    }
-
-    pub(super) fn abort(&self) {
-        self.notify(true);
-    }
-}
-
-impl Wake for Ticket {
-    fn wake(self: Arc<Self>) {
-        self.notify(false);
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.notify(false);
-    }
-}
-
-struct Job {
-    future: Pin<Box<dyn Runnable>>,
-    waker: Waker,
-}
-
-impl Job {
-    fn finish(self, result: Result<(), JoinError>) {
-        // Dropping an unclaimed output or waking a foreign joiner can panic.
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            // Release the job's ticket and result references before waking
-            // a joiner that can immediately submit more work.
-            drop(self.waker);
-            if let Some(waiter) = self.future.finish(result) {
-                super::hint_handoff();
-                waiter.wake();
-            }
-        }));
     }
 }
 
@@ -235,15 +201,11 @@ impl Pool {
     {
         let mut queue = self.lock();
         let key = queue.reserve();
-        let ticket = Arc::new(Ticket {
+        let ticket = Ticket {
             key,
             pool: Arc::downgrade(self),
-        });
-        let (future, handle) = task::prepare(Arc::clone(&ticket), future);
-        let job = Job {
-            future,
-            waker: Waker::from(ticket),
         };
+        let (job, handle) = task::prepare(ticket, future);
         if queue.stopped {
             drop(queue);
             job.finish(Err(JoinError::Cancelled));
@@ -276,9 +238,7 @@ impl Pool {
         let result = if turn.cancelled {
             Err(JoinError::Cancelled)
         } else {
-            let mut cx = Context::from_waker(&turn.job.waker);
-            catch_unwind(AssertUnwindSafe(|| turn.job.future.as_mut().poll(&mut cx)))
-                .map_err(|_| JoinError::Panicked)
+            catch_unwind(AssertUnwindSafe(|| turn.job.poll())).map_err(|_| JoinError::Panicked)
         };
         let mut queue = self.lock();
         if result == Ok(Poll::Pending) {

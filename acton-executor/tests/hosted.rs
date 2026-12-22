@@ -536,6 +536,31 @@ fn detaching_releases_the_join_waker_and_discards_the_output_once() {
 }
 
 #[test]
+fn a_retained_task_waker_cannot_keep_a_detached_result_alive() {
+    let rt = local();
+    for before_poll in [true, false] {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let observed = drops.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut handle = Some(rt.spawn(poll_fn(move |cx| {
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::Ready(DropCount(observed.clone()))
+        })));
+        if before_poll {
+            drop(handle.take());
+        }
+        rt.turn();
+        let stale = rx.try_recv().unwrap();
+        assert_eq!(drops.load(Ordering::Relaxed), usize::from(before_poll));
+        drop(handle);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        stale.wake();
+        rt.turn();
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
 fn cancelling_a_timer_drops_its_waker_and_an_earlier_timer_fires_first() {
     let wake = Arc::new(Counter(AtomicUsize::new(0)));
     let waker = Waker::from(wake.clone());
