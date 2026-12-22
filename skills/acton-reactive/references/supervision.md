@@ -5,6 +5,27 @@ restart loops when adopting it. By default Acton catches handler panics
 and logs them without ending the actor. A returned handler error also leaves
 the actor running. Plan recovery around actual termination.
 
+## Making a supervisor
+
+After 11.1 a supervisor is a type of its own, and its strategy is required.
+
+```rust
+let pool = runtime
+    .new_supervisor::<Pool>(SupervisionStrategy::OneForOne)
+    .start()
+    .await;                                  // SupervisorHandle
+```
+
+`new_supervisor_with_name(name, strategy)` names it.
+`config.with_supervision_strategy(..)` turns an `ActorConfig` into a
+`SupervisorConfig` for `new_supervisor_with_config` or, for a nested
+supervisor, for `supervise_with`. An actor from `new_actor` has neither
+`supervise_with` nor `supervise_deferred`. Outside handlers a
+`SupervisorHandle` dereferences to an `ActorHandle`, and `.into()` converts it.
+
+In 11.1.0 and earlier any actor supervises. Set the strategy with
+`new_actor_with_config`, because leaving it out silently means `OneForOne`.
+
 ## Building a restartable child
 
 Give the supervisor a **blueprint** that sets up a new state and
@@ -17,7 +38,7 @@ let config = ActorConfig::for_supervised_child(
     Some(runtime.broker()),
 )?;
 let mut child = parent_handle
-    .supervise_with::<WorkerState>(&runtime, config, |worker| {
+    .supervise_with::<WorkerState, _>(&runtime, config, |worker| {
         worker.mutate_on::<Job>(|_, _| Reply::ready());
     })
     .await?;
@@ -29,12 +50,13 @@ supervision lifetime. Avoid capturing transient request payloads. Retired
 child slots persist in the supervisor in 11.1.0.
 
 ```rust
-pub async fn supervise_with<S: Default + Send + Debug + 'static>(
+// on SupervisorHandle
+pub async fn supervise_with<S: Default + Send + Debug + 'static, R: ActorRole>(
     &self,
     runtime: &ActorRuntime,
-    config: ActorConfig,
-    configure: impl Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static,
-) -> Result<SupervisedChild, SupervisionError>
+    config: ActorConfig<R>,
+    configure: impl Fn(&mut ManagedActor<Idle, S, R>) + Send + Sync + 'static,
+) -> Result<SupervisedChild<R>, SupervisionError>
 ```
 
 Use `supervise_deferred` when a supervisor registers a child from its own
@@ -42,12 +64,16 @@ mutable handler. Awaiting `supervise_with` on its own handle waits for an
 acknowledgment that requires the blocked mailbox.
 
 ```rust
-pub fn supervise_deferred<C>(
+// on ManagedActor<_, _, Supervising>
+pub fn supervise_deferred<C, R: ActorRole>(
     &mut self,
-    config: ActorConfig,
-    configure: impl Fn(&mut ManagedActor<Idle, C>) + Send + Sync + 'static,
-) -> Result<SupervisedChild, SupervisionError>
+    config: ActorConfig<R>,
+    configure: impl Fn(&mut ManagedActor<Idle, C, R>) + Send + Sync + 'static,
+) -> Result<SupervisedChild<R>, SupervisionError>
 ```
+
+`R` is `Plain` for most children and `Supervising` for a nested supervisor.
+Write `supervise_with::<Worker, _>` when naming the state.
 
 The next mailbox turn launches the child. Return from the handler before
 waiting for it. Never await `wait_running()` inside the registering handler.
@@ -61,9 +87,10 @@ handle returns `()`. Use `ask` or a fallible envelope when failure must
 be visible.
 
 ```rust
-pub fn current(&self) -> Option<ActorHandle>          // latest published handle, if present
+// R::Handle is ActorHandle, or SupervisorHandle for a nested supervisor
+pub fn current(&self) -> Option<R::Handle>            // latest published handle, if present
 pub fn status(&self) -> SupervisionStatus
-pub async fn wait_running(&mut self) -> Result<ActorHandle, SupervisionError>
+pub async fn wait_running(&mut self) -> Result<R::Handle, SupervisionError>
 pub async fn wait_generation(&mut self, generation: RestartGeneration) -> ...
 pub async fn wait_for(&mut self, ...) -> ...
 ```
@@ -86,11 +113,11 @@ Set per child via `config.with_restart_policy(..)`.
 
 ## Supervision strategy: which children are affected?
 
-Set on the supervisor via `config.with_supervision_strategy(..)`.
+Required when making the supervisor. There is no default.
 
 | `SupervisionStrategy` | On a child's termination |
 |---|---|
-| `OneForOne` (default) | restart just that child |
+| `OneForOne` | restart just that child |
 | `OneForAll` | stop and restart every child |
 | `RestForOne` | restart that child and everything started after it |
 
@@ -103,7 +130,7 @@ earlier ones.
 Group restarts (`OneForAll`, `RestForOne`) stop children in reverse start
 order, apply **one** backoff for the whole group rather than per child, and
 leave a sibling without a blueprint stopped. This includes children
-adopted through the legacy `supervise()` path.
+started with `start_child`.
 
 ## Restart limiter: stopping a crash loop
 
@@ -129,7 +156,9 @@ On exhaustion check the terminal status for `SupervisionError::RestartLimit`.
 
 `Escalation::NotifyParent` (tell the grandparent and keep going) or
 `Escalation::StopSupervisor` (this supervisor cannot do its job without the
-child, so take it down too). Supervision nests 10 levels deep. Set
+child, so take it down too). A supervisor that stops this way reports
+`TerminationReason::Escalated`, and its own supervisor starts it again unless
+its policy is `Temporary`. Supervision nests 10 levels deep. Set
 `max_supervision_depth` under `[limits]` in `config.toml` for more.
 
 ## Observing a child
@@ -166,8 +195,9 @@ supervisor to process an inbox message.
 In 8.x, `unsupervise` only detached. Code that used it to hand off a still-live
 actor now kills it, and nothing warns you.
 
-## The legacy path
+## Children that are never restarted
 
-The legacy `supervise(child)` accepts a `ManagedActor<Idle, S>`, starts
-the child and registers its handle. It cannot recreate that child. Use
+`start_child(child)` works on every handle. It accepts an idle actor, starts
+it and stops it with its parent. It cannot recreate that child. Through
+11.1 it was called `supervise`. Use
 `supervise_with` or `supervise_deferred` for restartable children.

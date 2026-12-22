@@ -2,7 +2,7 @@
 use crate::{Experiment, Sample};
 use acton_reactive::prelude::{
     ActorConfig, ActorHandle, ActorHandleInterface, ActorRuntime, Behavior, BrokerRequest,
-    FlushBroadcasts, Idle, ManagedActor, Reply, Request, Subscribable,
+    FlushBroadcasts, Idle, ManagedActor, Reply, Request, Subscribable, SupervisionStrategy,
 };
 use acton_reactive::runtime::{self, Runtime};
 use std::hint::black_box;
@@ -143,7 +143,11 @@ async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     let mut observers = Vec::with_capacity(run.count as usize);
     let supervised = matches!(run.name.as_str(), "supervised" | "watched");
     let parent = if supervised {
-        Some(counter(app).await)
+        Some(
+            app.new_supervisor::<Counter>(SupervisionStrategy::OneForOne)
+                .start()
+                .await,
+        )
     } else {
         None
     };
@@ -157,7 +161,7 @@ async fn population(run: &Experiment, app: &mut ActorRuntime) -> Sample {
                     .expect("configure supervised child");
             let handlers = behavior.clone().expect("shared child behavior");
             let mut child = supervisor
-                .supervise_with::<Counter>(app, config, move |actor| {
+                .supervise_with::<Counter, _>(app, config, move |actor| {
                     actor.follow(&handlers);
                 })
                 .await
@@ -200,7 +204,7 @@ async fn families(run: &Experiment, app: &mut ActorRuntime) -> Sample {
         let parent = counter(app).await;
         let mut child = app.new_actor::<Counter>();
         configure(&mut child);
-        let child = parent.supervise(child).await.expect("start child");
+        let child = parent.start_child(child).await.expect("start child");
         // The parent's request follows registration in the same inbox.
         verify(&parent, 0).await;
         verify(&child, 0).await;

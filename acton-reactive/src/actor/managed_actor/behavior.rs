@@ -27,6 +27,7 @@ use std::iter::successors;
 use std::sync::Arc;
 
 use super::{Idle, ManagedActor};
+use crate::actor::{ActorRole, Plain};
 use crate::common::{AsyncLifecycleHandler, ErrorHandler, LifecycleHandler, ReactorItem};
 
 mod reactors;
@@ -36,29 +37,40 @@ use reactors::Reactors;
 type ErrorKey = (TypeId, TypeId);
 
 /// Allocate hooks and recovery rules only for layers that register them.
-#[derive(Default)]
-pub(super) struct Extensions<Model: Default + Send + Debug + 'static> {
-    errors: HashMap<ErrorKey, Box<ErrorHandler<Model>>>,
-    pub(super) before_start: AsyncLifecycleHandler<Model>,
-    pub(super) after_start: AsyncLifecycleHandler<Model>,
-    pub(super) before_stop: AsyncLifecycleHandler<Model>,
-    pub(super) after_stop: AsyncLifecycleHandler<Model>,
+pub(super) struct Extensions<Model: Default + Send + Debug + 'static, R: ActorRole> {
+    errors: HashMap<ErrorKey, Box<ErrorHandler<Model, R>>>,
+    pub(super) before_start: AsyncLifecycleHandler<Model, R>,
+    pub(super) after_start: AsyncLifecycleHandler<Model, R>,
+    pub(super) before_stop: AsyncLifecycleHandler<Model, R>,
+    pub(super) after_stop: AsyncLifecycleHandler<Model, R>,
+}
+
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Default for Extensions<Model, R> {
+    fn default() -> Self {
+        Self {
+            errors: HashMap::new(),
+            before_start: None,
+            after_start: None,
+            before_stop: None,
+            after_stop: None,
+        }
+    }
 }
 
 /// The handlers and hooks an actor follows, in layers.
 ///
 /// An actor's own registrations form the top layer. A table that others may be
 /// following is never edited: the next registration starts a new layer over it.
-pub struct Handlers<Model: Default + Send + Debug + 'static> {
-    reactors: Reactors<ReactorItem<Model>>,
-    extensions: Option<Box<Extensions<Model>>>,
+pub struct Handlers<Model: Default + Send + Debug + 'static, R: ActorRole> {
+    reactors: Reactors<ReactorItem<Model, R>>,
+    extensions: Option<Box<Extensions<Model, R>>>,
     /// Where to look for what this layer does not say.
     base: Option<Arc<Self>>,
     /// Set once this table belongs to a [`Behavior`].
     sealed: bool,
 }
 
-impl<Model: Default + Send + Debug + 'static> Default for Handlers<Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Default for Handlers<Model, R> {
     fn default() -> Self {
         Self {
             reactors: Reactors::default(),
@@ -69,24 +81,24 @@ impl<Model: Default + Send + Debug + 'static> Default for Handlers<Model> {
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Handlers<Model, R> {
     /// This layer, then each one under it.
     fn layers(&self) -> impl Iterator<Item = &Self> {
         successors(Some(self), |layer| layer.base.as_deref())
     }
 
-    fn extensions(&self) -> impl Iterator<Item = &Extensions<Model>> {
+    fn extensions(&self) -> impl Iterator<Item = &Extensions<Model, R>> {
         self.layers()
             .filter_map(|layer| layer.extensions.as_deref())
     }
 
-    pub(super) fn extensions_mut(&mut self) -> &mut Extensions<Model> {
+    pub(super) fn extensions_mut(&mut self) -> &mut Extensions<Model, R> {
         self.extensions.get_or_insert_default()
     }
 
     /// Registers a message handler. A mutable handler wins over a read-only
     /// one for the same message, whichever was registered first.
-    pub(super) fn react(&mut self, message: TypeId, reactor: ReactorItem<Model>) {
+    pub(super) fn react(&mut self, message: TypeId, reactor: ReactorItem<Model, R>) {
         let writes = self
             .reactors
             .get(message)
@@ -96,11 +108,11 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
         }
     }
 
-    pub(super) fn recover(&mut self, key: ErrorKey, handler: Box<ErrorHandler<Model>>) {
+    pub(super) fn recover(&mut self, key: ErrorKey, handler: Box<ErrorHandler<Model, R>>) {
         self.extensions_mut().errors.insert(key, handler);
     }
 
-    pub(super) fn reactor(&self, message: TypeId) -> Option<&ReactorItem<Model>> {
+    pub(super) fn reactor(&self, message: TypeId) -> Option<&ReactorItem<Model, R>> {
         self.layers().find_map(|layer| layer.reactors.get(message))
     }
 
@@ -117,27 +129,27 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
         })
     }
 
-    pub(super) fn recovery(&self, key: ErrorKey) -> Option<&ErrorHandler<Model>> {
+    pub(super) fn recovery(&self, key: ErrorKey) -> Option<&ErrorHandler<Model, R>> {
         self.extensions()
             .find_map(|layer| layer.errors.get(&key).map(AsRef::as_ref))
     }
 
-    pub(super) fn before_start(&self) -> Option<&LifecycleHandler<Model>> {
+    pub(super) fn before_start(&self) -> Option<&LifecycleHandler<Model, R>> {
         self.extensions()
             .find_map(|layer| layer.before_start.as_deref())
     }
 
-    pub(super) fn after_start(&self) -> Option<&LifecycleHandler<Model>> {
+    pub(super) fn after_start(&self) -> Option<&LifecycleHandler<Model, R>> {
         self.extensions()
             .find_map(|layer| layer.after_start.as_deref())
     }
 
-    pub(super) fn before_stop(&self) -> Option<&LifecycleHandler<Model>> {
+    pub(super) fn before_stop(&self) -> Option<&LifecycleHandler<Model, R>> {
         self.extensions()
             .find_map(|layer| layer.before_stop.as_deref())
     }
 
-    pub(super) fn after_stop(&self) -> Option<&LifecycleHandler<Model>> {
+    pub(super) fn after_stop(&self) -> Option<&LifecycleHandler<Model, R>> {
         self.extensions()
             .find_map(|layer| layer.after_stop.as_deref())
     }
@@ -186,29 +198,31 @@ impl<Model: Default + Send + Debug + 'static> Handlers<Model> {
 /// A handler is shared by every actor that follows the behavior, so it must
 /// reach anything particular to one of them through `actor.model` or
 /// `actor.handle()`, never through a captured value.
-pub struct Behavior<Model: Default + Send + Debug + 'static>(Arc<Handlers<Model>>);
+pub struct Behavior<Model: Default + Send + Debug + 'static, R: ActorRole = Plain>(
+    Arc<Handlers<Model, R>>,
+);
 
-impl<Model: Default + Send + Debug + 'static> Behavior<Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Behavior<Model, R> {
     /// Declares a behavior with the methods that configure an actor.
     ///
     /// `declare` runs once, now, on a stand-in that never starts. Its handlers
     /// and lifecycle hooks are kept and everything else about it is discarded,
     /// so its model, its handle and its settings mean nothing outside the call.
-    pub fn new(declare: impl FnOnce(&mut ManagedActor<Idle, Model>)) -> Self {
-        let mut actor = ManagedActor::<Idle, Model>::default();
+    pub fn new(declare: impl FnOnce(&mut ManagedActor<Idle, Model, R>)) -> Self {
+        let mut actor = ManagedActor::<Idle, Model, R>::for_declaring_handlers();
         declare(&mut actor);
         actor.edit_handlers(|own| own.sealed = true);
         Self(actor.handlers)
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> Clone for Behavior<Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Clone for Behavior<Model, R> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> Debug for Behavior<Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Debug for Behavior<Model, R> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let messages: usize = self.0.layers().map(|layer| layer.reactors.len()).sum();
         f.debug_struct("Behavior")
@@ -218,13 +232,13 @@ impl<Model: Default + Send + Debug + 'static> Debug for Behavior<Model> {
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> ManagedActor<Idle, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Idle, Model, R> {
     /// Follows `behavior` for every message, error and hook that this actor
     /// has no registration of its own for.
     ///
     /// Handlers registered on the actor itself win, before or after this call.
     /// An actor follows one behavior, so a second call replaces the first.
-    pub fn follow(&mut self, behavior: &Behavior<Model>) -> &mut Self {
+    pub fn follow(&mut self, behavior: &Behavior<Model, R>) -> &mut Self {
         let shared = Arc::clone(&behavior.0);
         if self.handlers.sealed || self.handlers.is_empty() {
             self.handlers = shared;
@@ -235,7 +249,10 @@ impl<Model: Default + Send + Debug + 'static> ManagedActor<Idle, Model> {
     }
 
     /// Changes this actor's own layer, starting one if it has none yet.
-    pub(super) fn edit_handlers(&mut self, edit: impl FnOnce(&mut Handlers<Model>)) -> &mut Self {
+    pub(super) fn edit_handlers(
+        &mut self,
+        edit: impl FnOnce(&mut Handlers<Model, R>),
+    ) -> &mut Self {
         if let Some(own) = Arc::get_mut(&mut self.handlers).filter(|own| !own.sealed) {
             edit(own);
             return self;

@@ -32,8 +32,9 @@ use crate::runtime::{
 use tracing::{error, instrument, trace, warn, Instrument};
 
 use crate::actor::{
-    status_channel, ActorConfig, ChildSpawner, Idle, ManagedActor, RestartGeneration,
-    SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus, TypedSpawner,
+    status_channel, ActorConfig, ActorRole, ChildSpawner, Idle, ManagedActor, RestartGeneration,
+    SupervisedChild, SupervisionError, SupervisionState, SupervisionStatus, SupervisorHandle,
+    TypedSpawner,
 };
 use crate::common::clock::{Clock, SystemClock};
 use crate::common::scheduled_send::{
@@ -53,7 +54,7 @@ use crate::traits::{ActorHandleInterface, Broadcaster, Subscriber};
 /// an actor from outside its own execution context. It encapsulates the necessary
 /// information to send messages to the actor's inbox (`outbox`), identify the actor (`id`),
 /// manage its lifecycle (`stop`), track its tasks (`tracker`), and navigate the
-/// supervision hierarchy (`children`, `supervise`).
+/// supervision hierarchy (`children`, `start_child`).
 ///
 /// Handles can be cloned freely, allowing multiple parts of the system to hold references
 /// to the same actor. Sending messages through the handle is asynchronous.
@@ -435,37 +436,27 @@ impl Hash for ActorHandle {
 }
 
 impl ActorHandle {
-    /// Starts a child actor and registers it under this actor's supervision.
+    /// Starts an actor you built yourself as a child of this one.
     ///
-    /// This method takes a `ManagedActor` configured in the [`Idle`] state,
-    /// starts its execution by calling its `start` method, and then stores
-    /// the resulting child `ActorHandle` in this parent handle's `children` map.
+    /// The child stops when its parent does, and the parent receives
+    /// [`ChildTerminated`](crate::message::ChildTerminated) when the child ends.
+    /// **It is never restarted**, because nobody but you knows how to build it
+    /// again. To have children restarted, make their parent a supervisor and use
+    /// [`SupervisorHandle::supervise_with`].
     ///
-    /// # Type Parameters
+    /// # Errors
     ///
-    /// *   `State`: The user-defined state type of the child actor. Must implement
-    ///     `Default`, `Send`, `Debug`, and be `'static`.
-    ///
-    /// # Arguments
-    ///
-    /// *   `child`: The [`ManagedActor<Idle, State>`] instance representing the child actor
-    ///     to be started and supervised.
-    ///
-    /// # Returns
-    ///
-    /// A `Result` containing:
-    /// *   `Ok(ActorHandle)`: The handle of the successfully started and registered child actor.
-    /// *   `Err(anyhow::Error)`: If starting the child actor fails.
+    /// None at present. The result leaves room for a parent that refuses.
     #[instrument(skip(self, child))] // Skip child in instrument
-    pub async fn supervise<State: Default + Send + Debug + 'static>(
-        // Add 'static bound
+    pub async fn start_child<State: Default + Send + Debug + 'static, R: ActorRole>(
         &self,
-        child: ManagedActor<Idle, State>,
-    ) -> anyhow::Result<Self> {
+        child: ManagedActor<Idle, State, R>,
+    ) -> anyhow::Result<R::Handle> {
         let child_id = child.id().clone(); // Get ID before consuming child
         let restart_policy = child.restart_policy; // Read before `start` consumes the child
-        trace!("Supervising child actor with id: {}", child_id);
-        let handle = child.start().await; // Start the child actor
+        trace!("Starting child actor with id: {}", child_id);
+        let started = child.start().await;
+        let handle: Self = started.clone().into();
         trace!(
             "Child actor {} started, adding to parent {} children map",
             child_id,
@@ -480,7 +471,7 @@ impl ActorHandle {
         // the restart policy, reports termination, and survives this handle
         // being dropped.
         //
-        // The receiving end is dropped: `supervise` returns a bare handle, so
+        // The receiving end is dropped: `start_child` returns a bare handle, so
         // there is no caller to hand it to. Publishing into a channel with no
         // watchers is harmless, and the alternative would change this method's
         // long-standing signature.
@@ -509,7 +500,7 @@ impl ActorHandle {
         })
         .await;
 
-        Ok(handle)
+        Ok(started)
     }
 
     /// Sends `signal` to the actor and waits for its task to finish.
@@ -565,12 +556,12 @@ impl ActorHandle {
     }
 }
 
-impl ActorHandle {
+impl SupervisorHandle {
     /// Starts a child under this actor's supervision and records how to rebuild
     /// it.
     ///
-    /// Unlike [`supervise`](Self::supervise), which adopts an actor you built
-    /// yourself, this stores a blueprint: the configuration plus your `configure`
+    /// Unlike [`start_child`](ActorHandle::start_child), which takes an actor you
+    /// built yourself, this stores a blueprint: the configuration plus your `configure`
     /// closure, re-applied to a fresh actor on every start. That is what lets the
     /// supervisor recreate the child later.
     ///
@@ -595,6 +586,12 @@ impl ActorHandle {
     ///
     /// [`ManagedActor::supervise_deferred`]: crate::actor::ManagedActor::supervise_deferred
     ///
+    /// # The child's role
+    ///
+    /// A child whose configuration names a supervision strategy is a supervisor
+    /// itself. The compiler reads that off `config`, so where the model has to
+    /// be spelled out the second place stays open: `supervise_with::<Model, _>`.
+    ///
     /// # Why the `runtime` argument
     ///
     /// Creating an actor requires the runtime that owns the broker and the
@@ -609,21 +606,22 @@ impl ActorHandle {
     ///   before recording the registration.
     /// - [`SupervisionError::RegistrationLost`] if the supervisor's task ends
     ///   with the registration still unprocessed.
-    pub async fn supervise_with<S: Default + Send + Debug + 'static>(
+    pub async fn supervise_with<S: Default + Send + Debug + 'static, R: ActorRole>(
         &self,
         runtime: &ActorRuntime,
-        config: ActorConfig,
-        configure: impl Fn(&mut ManagedActor<Idle, S>) + Send + Sync + 'static,
-    ) -> Result<SupervisedChild, SupervisionError> {
+        config: ActorConfig<R>,
+        configure: impl Fn(&mut ManagedActor<Idle, S, R>) + Send + Sync + 'static,
+    ) -> Result<SupervisedChild<R>, SupervisionError> {
         // Read before the configuration is consumed. The supervisor resolves the
         // fallback on its own task, because it is the only side that knows what
         // a child which set nothing should inherit.
         let limiter = config.restart_limiter_config().cloned();
-        let spawner: Arc<dyn ChildSpawner> = Arc::new(TypedSpawner::<S, _>::new(config, configure));
+        let spawner: Arc<dyn ChildSpawner> =
+            Arc::new(TypedSpawner::<S, _, _>::new(config, configure));
 
         let child_id = spawner.child_id().clone();
         let restart_policy = spawner.restart_policy();
-        let handle = spawner.spawn(runtime.clone(), self.clone()).await?;
+        let handle = spawner.spawn(runtime.clone(), self.clone().into()).await?;
 
         let (status, mut receiver) = status_channel(&child_id, Some(handle.clone()));
         let outcome: RegistrationOutcome = Arc::new(SetOnce::new());
@@ -664,13 +662,11 @@ impl ActorHandle {
             return Err(error);
         }
 
-        Ok(SupervisedChild::new(
-            child_id,
-            self.0.address.id().clone(),
-            receiver,
-        ))
+        Ok(SupervisedChild::new(child_id, self.id(), receiver))
     }
+}
 
+impl ActorHandle {
     /// Stops a supervised child and removes it from supervision.
     ///
     /// **The child is stopped.** If you want it to carry on running without a
@@ -690,7 +686,7 @@ impl ActorHandle {
     /// them.
     ///
     /// Carries the same deadlock caveat as
-    /// [`supervise_with`](Self::supervise_with): do not call it on your own
+    /// [`supervise_with`](SupervisorHandle::supervise_with): do not call it on your own
     /// handle from inside your own handler. Unlike registration, releasing has
     /// no synchronous counterpart yet — the restart engine lands one.
     ///

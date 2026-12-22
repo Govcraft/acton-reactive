@@ -18,13 +18,13 @@ A supervised child is registered with `supervise_with`, which takes a config nam
 let mut runtime = ActonApp::launch_async().await;
 
 // Create and start the parent
-let parent = runtime.new_actor::<Supervisor>();
+let parent = runtime.new_supervisor::<Supervisor>(SupervisionStrategy::OneForOne);
 let parent_handle = parent.start().await;
 
 let config = ActorConfig::for_supervised_child("worker", parent_handle.clone(), None)?;
 
 let child = parent_handle
-    .supervise_with::<Worker>(&runtime, config, |actor| {
+    .supervise_with::<Worker, _>(&runtime, config, |actor| {
         // The blueprint. Replayed on every start, including every restart.
         actor.mutate_on::<Task>(|actor, ctx| {
             actor.model.task_count += 1;
@@ -35,6 +35,7 @@ let child = parent_handle
 ```
 
 Key points:
+- `new_supervisor` takes the strategy: which children to restart when one fails. Only a supervisor's handle has `supervise_with`
 - `for_supervised_child` gives the child a hierarchical identifier (`parent/worker`) and lets it notify its parent when it terminates
 - The blueprint is what the framework replays to **restart** the child
 - `supervise_with` returns a `SupervisedChild`, which always names the incarnation currently running
@@ -44,7 +45,7 @@ Key points:
 `supervise_with` awaits the child's start, so calling it from a `mutate_on` handler would stall the supervisor's message loop. `supervise_deferred` records the child and queues its start for the loop's next turn, returning the `SupervisedChild` synchronously.
 {% /callout %}
 
-The older `supervise(child)` still exists and still works. It adopts an already-built actor for cascading shutdown, but the supervisor holds no blueprint for it, so **a child registered that way is never restarted.**
+Any actor can start a child with `start_child(child)`. The child stops with its parent, but the parent holds no blueprint for it, so **a child started that way is never restarted.**
 
 ---
 
@@ -81,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
 
     // Create supervisor
-    let supervisor = runtime.new_actor::<Supervisor>();
+    let supervisor = runtime.new_supervisor::<Supervisor>(SupervisionStrategy::OneForOne);
     let supervisor_handle = supervisor.start().await;
 
     // Create worker pool
@@ -96,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
 
         workers.push(
             supervisor_handle
-                .supervise_with::<Worker>(&runtime, config, |actor| {
+                .supervise_with::<Worker, _>(&runtime, config, |actor| {
                     actor
                         .mutate_on::<Task>(|actor, ctx| {
                             let task = ctx.message();
@@ -155,7 +156,7 @@ for i in 0..3 {
     )?;
     workers.push(
         supervisor_handle
-            .supervise_with::<Worker>(&runtime, config, blueprint.clone())
+            .supervise_with::<Worker, _>(&runtime, config, blueprint.clone())
             .await?,
     );
 }
@@ -254,7 +255,7 @@ Children have their own lifecycle hooks that work exactly like root actors:
 
 ```rust
 let child = parent_handle
-    .supervise_with::<ChildState>(&runtime, config, |actor| {
+    .supervise_with::<ChildState, _>(&runtime, config, |actor| {
         actor
             .after_start(|actor| {
                 println!("Child {} started", actor.id());

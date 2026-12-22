@@ -11,7 +11,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[cfg(feature = "catch-handler-panics")]
 use super::log_handler_panic;
-use super::{ManagedActor, Started};
+use super::{ActorRole, ManagedActor, Started};
 use crate::common::{Envelope, FutureBox, FutureBoxResult, ReactorItem};
 use crate::message::MessageAddress;
 
@@ -74,9 +74,9 @@ impl Completion {
 impl Pending {
     /// Catch a panic during invocation separately from a panic during a poll.
     /// This also covers synchronous handlers, which never enter the read set.
-    pub(super) fn start<Model: Default + Send + Debug + 'static>(
-        actor: &mut ManagedActor<Started, Model>,
-        reactor: &ReactorItem<Model>,
+    pub(super) fn start<Model: Default + Send + Debug + 'static, R: ActorRole>(
+        actor: &mut ManagedActor<Started, Model, R>,
+        reactor: &ReactorItem<Model, R>,
         message: TypeId,
         mut envelope: Envelope,
     ) -> Option<Self> {

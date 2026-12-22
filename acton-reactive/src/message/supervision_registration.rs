@@ -63,7 +63,7 @@ pub struct RegisterSupervisedChild {
 
     /// How to recreate the child, or `None` when the supervisor cannot.
     ///
-    /// `None` on the legacy `supervise()` path: the supervisor is told when the
+    /// `None` on `start_child`: the supervisor is told when the
     /// child terminates but has no recipe for building another one.
     pub spawner: Option<Arc<dyn ChildSpawner>>,
 
@@ -77,7 +77,7 @@ pub struct RegisterSupervisedChild {
     /// inherits its supervisor's. Only the supervisor knows the second half, so
     /// the message carries the first and the supervisor decides on its own task.
     ///
-    /// `None` on the legacy `supervise()` path, where it makes no difference:
+    /// `None` on `start_child`, where it makes no difference:
     /// such a child has no blueprint, and the decision layer forgets a
     /// blueprint-less child before the limiter is ever consulted.
     pub limiter: Option<Arc<RestartLimiterConfig>>,
@@ -93,7 +93,7 @@ pub struct RegisterSupervisedChild {
 
     /// Where to report whether the registration succeeded.
     ///
-    /// `None` when the caller has nothing to learn: the legacy `supervise()`
+    /// `None` when the caller has nothing to learn: `start_child`
     /// path cannot fail, because every child it registers carries a freshly
     /// minted identifier that cannot collide.
     pub outcome: Option<RegistrationOutcome>,

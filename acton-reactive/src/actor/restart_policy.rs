@@ -61,7 +61,7 @@ pub enum RestartPolicy {
     /// The actor should be restarted only on abnormal termination.
     ///
     /// A restart is warranted if the actor terminated due to a panic or error,
-    /// but not if it terminated normally (via shutdown signal) or due to
+    /// or is a supervisor that gave up on a child, but not if it terminated normally (via shutdown signal) or due to
     /// parent shutdown.
     Transient,
 }
@@ -100,6 +100,16 @@ pub enum TerminationReason {
     ///
     /// All senders were dropped without a formal shutdown signal.
     InboxClosed,
+
+    /// A supervisor stopped itself, because it could not keep a child running.
+    ///
+    /// Produced by [`Escalation::StopSupervisor`](crate::actor::Escalation::StopSupervisor)
+    /// once a child has used up its restarts. This is a failure, so the
+    /// supervisor above restarts it if its policy is
+    /// [`Permanent`](RestartPolicy::Permanent) or
+    /// [`Transient`](RestartPolicy::Transient). Erlang differs in the second
+    /// case: there, a transient supervisor that gives up stays down.
+    Escalated,
 
     /// Parent-initiated cascading shutdown.
     ///
@@ -154,6 +164,7 @@ impl std::fmt::Display for TerminationReason {
             Self::Normal => write!(f, "normal shutdown"),
             Self::Panic(msg) => write!(f, "panic: {msg}"),
             Self::InboxClosed => write!(f, "inbox closed"),
+            Self::Escalated => write!(f, "gave up on a child"),
             Self::ParentShutdown => write!(f, "parent shutdown"),
         }
     }
@@ -194,6 +205,14 @@ mod tests {
     fn transient_restarts_on_panic() {
         let policy = RestartPolicy::Transient;
         assert!(policy.should_restart(&TerminationReason::Panic("test".to_string())));
+    }
+
+    #[test]
+    fn a_supervisor_that_gave_up_failed() {
+        let gave_up = TerminationReason::Escalated;
+        assert!(RestartPolicy::Permanent.should_restart(&gave_up));
+        assert!(RestartPolicy::Transient.should_restart(&gave_up));
+        assert!(!RestartPolicy::Temporary.should_restart(&gave_up));
     }
 
     #[test]

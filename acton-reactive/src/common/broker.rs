@@ -133,8 +133,7 @@ impl Broker {
         );
 
         // Create the ManagedActor for the broker. The model state *is* the Broker itself.
-        let mut broker_actor: ManagedActor<Idle, Self> =
-            ManagedActor::new(Some(&runtime), Some(&actor_config));
+        let mut broker_actor: ManagedActor<Idle, Self> = ManagedActor::new(&runtime, &actor_config);
 
         // Set IPC-related fields on the broker model
         #[cfg(feature = "ipc")]

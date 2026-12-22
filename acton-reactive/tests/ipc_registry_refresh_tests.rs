@@ -200,11 +200,14 @@ async fn untouched(runtime: &ActorRuntime, name: &str, expected: &ActorHandle) {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_restarted_child_still_answers_to_its_ipc_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut child = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("alpha", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -257,11 +260,14 @@ async fn a_restarted_child_still_answers_to_its_ipc_name() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut restarting = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("alpha", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -269,7 +275,7 @@ async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
         .await
         .expect("alpha is accepted");
     let mut bystander = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("beta", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -321,11 +327,14 @@ async fn a_restart_does_not_repoint_an_unrelated_actors_name() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_restart_repoints_every_name_the_child_answers_to() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut child = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("alpha", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -377,11 +386,14 @@ async fn a_restart_repoints_every_name_the_child_answers_to() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut doomed = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             // Temporary is never restarted, so its termination is terminal.
             child_config("alpha", &parent, RestartPolicy::Temporary),
@@ -390,7 +402,7 @@ async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
         .await
         .expect("alpha is accepted");
     let mut bystander = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("beta", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -438,11 +450,14 @@ async fn a_child_recorded_down_stops_answering_to_its_ipc_name() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn an_escalated_child_stops_answering_to_its_ipc_name() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut doomed = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             ActorConfig::for_supervised_child("alpha", parent.clone(), None)
                 .expect("valid child configuration")
@@ -453,7 +468,7 @@ async fn an_escalated_child_stops_answering_to_its_ipc_name() {
         .await
         .expect("alpha is accepted");
     let mut bystander = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("beta", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -521,12 +536,15 @@ async fn an_escalated_child_stops_answering_to_its_ipc_name() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     // The control: engine-managed, so the sweep is entitled to it.
     let mut managed = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("managed", &parent, RestartPolicy::Temporary),
             worker_blueprint(&builds),
@@ -548,7 +566,7 @@ async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
     });
     let legacy_id = legacy_actor.id().clone();
     let legacy_handle = parent
-        .supervise(legacy_actor)
+        .start_child(legacy_actor)
         .await
         .expect("the legacy child is adopted");
 
@@ -599,11 +617,14 @@ async fn a_child_without_a_blueprint_keeps_its_ipc_names() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn unsupervising_a_child_removes_its_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut going = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("alpha", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -611,7 +632,7 @@ async fn unsupervising_a_child_removes_its_ipc_names() {
         .await
         .expect("alpha is accepted");
     let mut staying = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("beta", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -655,11 +676,14 @@ async fn unsupervising_a_child_removes_its_ipc_names() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_released_child_keeps_serving_under_its_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut released = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("alpha", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),
@@ -711,11 +735,14 @@ async fn a_released_child_keeps_serving_under_its_ipc_names() {
 #[acton_test::prelude::acton_test(flavor = "current_thread")]
 async fn a_stopping_supervisor_drops_its_childrens_ipc_names() {
     let mut runtime: ActorRuntime = ActonApp::launch_async().await;
-    let parent = runtime.new_actor::<Parent>().start().await;
+    let parent = runtime
+        .new_supervisor::<Parent>(SupervisionStrategy::OneForOne)
+        .start()
+        .await;
     let builds = Arc::new(AtomicUsize::new(0));
 
     let mut child = parent
-        .supervise_with::<Worker>(
+        .supervise_with::<Worker, _>(
             &runtime,
             child_config("alpha", &parent, RestartPolicy::Permanent),
             worker_blueprint(&builds),

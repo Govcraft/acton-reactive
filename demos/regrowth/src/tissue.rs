@@ -129,7 +129,7 @@ struct Wound;
 struct Tissue {
     cells: Vec<SupervisedChild>,
     /// The groups below it, each with how many cells come before it.
-    parts: Vec<(usize, SupervisedChild)>,
+    parts: Vec<(usize, SupervisedChild<Supervising>)>,
     handles: Vec<Option<ActorHandle>>,
     growth: Growth,
     /// How many cells the parts have been told about.
@@ -145,7 +145,9 @@ impl Tissue {
         let before = std::mem::replace(&mut self.reach, self.growth.reach());
         let new = |after| before < Some(after) && Some(after) <= self.reach;
         let parts = self.parts.iter().filter(|(after, _)| new(*after));
-        let parts: Vec<ActorHandle> = parts.filter_map(|(_, part)| part.current()).collect();
+        let parts: Vec<ActorHandle> = parts
+            .filter_map(|(_, part)| part.current().map(Into::into))
+            .collect();
         Box::pin(async move {
             for cell in handles {
                 tell(&cell, Grow).await;
@@ -241,7 +243,7 @@ impl Making {
         self,
         group: Arc<Group>,
         keeper: Option<ActorHandle>,
-    ) -> impl Fn(&mut ManagedActor<Idle, Tissue>) + Send + Sync + 'static {
+    ) -> impl Fn(&mut ManagedActor<Idle, Tissue, Supervising>) + Send + Sync + 'static {
         move |actor| {
             let cells = group.cells.len();
             actor.model.growth = Growth::new(group.rule, cells);
@@ -270,7 +272,7 @@ impl Making {
 
     /// Has a supervisor start its cells, and each part after the cells that
     /// come before it.
-    fn populate(&self, actor: &mut ManagedActor<Started, Tissue>, group: &Group) {
+    fn populate(&self, actor: &mut ManagedActor<Started, Tissue, Supervising>, group: &Group) {
         for nth in 0..=group.cells.len() {
             for part in group.parts.iter().filter(|part| part.after == nth) {
                 self.supervise_part(actor, part);
@@ -283,7 +285,7 @@ impl Making {
 
     fn supervise_cell(
         &self,
-        actor: &mut ManagedActor<Started, Tissue>,
+        actor: &mut ManagedActor<Started, Tissue, Supervising>,
         rule: Rule,
         cell: u32,
         nth: usize,
@@ -303,7 +305,7 @@ impl Making {
         actor.model.cells.extend(child);
     }
 
-    fn supervise_part(&self, actor: &mut ManagedActor<Started, Tissue>, part: &Group) {
+    fn supervise_part(&self, actor: &mut ManagedActor<Started, Tissue, Supervising>, part: &Group) {
         let me = actor.handle().clone();
         // Nobody gives up on a whole group.
         let tireless = RestartLimiterConfig {
@@ -315,6 +317,7 @@ impl Making {
             .map(|config| {
                 config
                     .with_supervision_strategy(part.strategy)
+                    .with_escalation(Escalation::StopSupervisor)
                     .with_restart_policy(RestartPolicy::Permanent)
                     .with_restart_limiter(Arc::new(tireless))
             })
@@ -327,7 +330,7 @@ impl Making {
     }
 
     /// Has a supervisor follow its cells and tell those to grow that can.
-    fn tend(tissue: &mut ManagedActor<Idle, Tissue>) {
+    fn tend(tissue: &mut ManagedActor<Idle, Tissue, Supervising>) {
         tissue.mutate_on::<Begin>(|actor, _| {
             let next = actor.model.growth.begin();
             Reply::pending(actor.model.urge(&next))
@@ -365,7 +368,7 @@ impl Making {
 
     /// Has a supervisor hand down what hurts a cell, and replace a part that
     /// has given up.
-    fn care(self, tissue: &mut ManagedActor<Idle, Tissue>, group: Arc<Group>) {
+    fn care(self, tissue: &mut ManagedActor<Idle, Tissue, Supervising>, group: Arc<Group>) {
         let of = Arc::clone(&group);
         tissue.mutate_on::<Poke>(move |actor, ctx| {
             let cell = ctx.message().cell;
@@ -382,27 +385,22 @@ impl Making {
                 }
             })
         });
-        // A part that has given up on a cell cannot live without it. It is
-        // stopped with all it has left, and the supervision here then starts
-        // it again.
-        tissue.mutate_on::<SupervisionEscalated>(move |actor, ctx| {
-            let tired = &ctx.message().supervisor;
+        // A part that gives up on a cell stops with all it has left. The
+        // supervision here then starts it again.
+        tissue.mutate_on::<ChildTerminated>(move |actor, ctx| {
+            let ChildTerminated {
+                child_id, reason, ..
+            } = ctx.message();
             let mut parts = actor.model.parts.iter().zip(&group.parts);
-            let found = parts.find_map(|((_, child), part)| {
-                let handle = child.current().filter(|it| it.id() == *tired)?;
-                Some((handle, part.span()))
-            });
-            if let Some((_, span)) = &found {
+            let found = parts.find(|((_, child), _)| child.ern() == child_id);
+            if let (Some((_, part)), TerminationReason::Escalated) = (found, reason) {
+                let span = part.span();
                 self.report(Event::GaveUp {
                     first: span.start,
                     cells: span.end - span.start,
                 });
             }
-            Reply::pending(async move {
-                if let Some((part, _)) = found {
-                    tell(&part, SystemSignal::Terminate).await;
-                }
-            })
+            Reply::ready()
         });
     }
 }
@@ -421,7 +419,7 @@ pub async fn prepare(
     slide.check()?;
     let making = Making { pace, watch };
     let config = ActorConfig::new(Ern::default(), None).with_supervision_strategy(slide.strategy);
-    let mut actor = app.new_actor_with_config::<Tissue>(config);
+    let mut actor = app.new_supervisor_with_config::<Tissue>(config);
     making.group(Arc::new(slide), None)(&mut actor);
-    Ok(actor.start().await)
+    Ok(actor.start().await.into())
 }

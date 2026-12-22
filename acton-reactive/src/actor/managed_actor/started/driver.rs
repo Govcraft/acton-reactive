@@ -21,7 +21,7 @@ use super::Pending;
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
-use crate::actor::{ManagedActor, TerminationReason};
+use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::Envelope;
 use crate::message::{
@@ -31,9 +31,15 @@ use crate::message::{
 
 type Reads = FuturesUnordered<Pending>;
 
-struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
-    actor: &'a mut ManagedActor<Started, Model>,
-    handlers: &'a Handlers<Model>,
+enum Interrupt {
+    Cancelled,
+    Flush,
+    Closed,
+}
+
+struct ManagedDriver<'a, Model: Default + Send + Debug + 'static, R: ActorRole> {
+    actor: &'a mut ManagedActor<Started, Model, R>,
+    handlers: &'a Handlers<Model, R>,
     /// Read-only work in flight. Most actors never have any, so the set is
     /// made by the first one that does.
     reads: Option<Reads>,
@@ -45,8 +51,8 @@ struct ManagedDriver<'a, Model: Default + Send + Debug + 'static> {
     cancelled: Pin<&'a mut WaitForCancellationFutureOwned>,
 }
 
-pub(super) async fn run<Model: Default + Send + Debug + 'static>(
-    actor: &mut ManagedActor<Started, Model>,
+pub(super) async fn run<Model: Default + Send + Debug + 'static, R: ActorRole>(
+    actor: &mut ManagedActor<Started, Model, R>,
 ) -> TerminationReason {
     let Some(token) = actor.cancellation_token.clone() else {
         panic!("ManagedActor in Started state must always have a cancellation_token");
@@ -65,7 +71,7 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static>(
     acton_executor::run(&mut driver, budget).await
 }
 
-impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDriver<'_, Model, R> {
     type Exit = TerminationReason;
 
     #[inline]
@@ -78,14 +84,15 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
 
         let mut envelope = match self.receive().await {
             Ok(message) => message,
-            Err(turn @ Turn::Stop(_)) => {
+            Err(Interrupt::Cancelled) => {
                 trace!(
                     "Forceful cancellation triggered for actor: {}",
                     self.actor.id()
                 );
-                return turn;
+                return Turn::Stop(self.actor.cancellation_reason());
             }
-            Err(turn) => return turn,
+            Err(Interrupt::Flush) => return Turn::Flush,
+            Err(Interrupt::Closed) => return Turn::Closed(TerminationReason::InboxClosed),
         };
 
         // Preserve the routing addresses when unwrapping a broker message.
@@ -172,11 +179,28 @@ impl<Model: Default + Send + Debug + 'static> Driver for ManagedDriver<'_, Model
     }
 }
 
-impl<Model: Default + Send + Debug + 'static> ManagedDriver<'_, Model> {
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started, Model, R> {
+    /// Why this actor's token was cancelled.
+    ///
+    /// A supervisor cancels its own token when it gives up on a child. Any
+    /// other cancellation comes from above, and one that ends the whole
+    /// runtime counts even if this actor gave up as well: nothing may be
+    /// started again then.
+    fn cancellation_reason(&self) -> TerminationReason {
+        let runtime_ended = self.runtime.0.cancellation_token.is_cancelled();
+        if self.supervision.has_given_up() && !runtime_ended {
+            TerminationReason::Escalated
+        } else {
+            TerminationReason::ParentShutdown
+        }
+    }
+}
+
+impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Model, R> {
     /// Preserve cancellation, flush and mail priority, in that order. The
     /// atomic flag suffices while mail is ready. Register a cancellation
     /// waker only when parking. Registration rechecks the flag under lock.
-    async fn receive(&mut self) -> Result<Envelope, Turn<TerminationReason>> {
+    async fn receive(&mut self) -> Result<Envelope, Interrupt> {
         if let Some(last) = self.last_flush {
             if self.flush_due.is_none() && self.is_reading() {
                 let wait = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
@@ -192,20 +216,22 @@ impl<Model: Default + Send + Debug + 'static> ManagedDriver<'_, Model> {
         let deadline = &mut self.flush_due;
         let mut receive = pin!(self.actor.inbox.recv());
         poll_fn(|cx| {
-            let stop = || Err(Turn::Stop(TerminationReason::ParentShutdown));
             if token.is_cancelled() {
-                return Poll::Ready(stop());
+                return Poll::Ready(Err(Interrupt::Cancelled));
             }
             if deadline
                 .as_mut()
                 .is_some_and(|due| due.as_mut().poll(cx).is_ready())
             {
-                return Poll::Ready(Err(Turn::Flush));
+                return Poll::Ready(Err(Interrupt::Flush));
             }
             match receive.as_mut().poll(cx) {
                 Poll::Ready(Some(envelope)) => Poll::Ready(Ok(envelope)),
-                Poll::Ready(None) => Poll::Ready(Err(Turn::Closed(TerminationReason::InboxClosed))),
-                Poll::Pending => cancelled.as_mut().poll(cx).map(|()| stop()),
+                Poll::Ready(None) => Poll::Ready(Err(Interrupt::Closed)),
+                Poll::Pending => cancelled
+                    .as_mut()
+                    .poll(cx)
+                    .map(|()| Err(Interrupt::Cancelled)),
             }
         })
         .await
@@ -267,7 +293,10 @@ mod tests {
     #[acton_test::prelude::acton_test(flavor = "current_thread")]
     async fn cancellation_wins_even_when_mail_is_already_ready() {
         let runtime = ActorRuntime::default();
-        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), None);
+        let mut idle = ManagedActor::<Idle, usize>::new(
+            &runtime,
+            &ActorConfig::new(acton_ern::Ern::default(), None),
+        );
         idle.mutate_on_sync::<u8>(|actor, _| actor.model += 1);
         let sender = idle.handle().clone();
         sender.send(1_u8).await;
@@ -290,7 +319,10 @@ mod tests {
         }
 
         let runtime = ActorRuntime::default();
-        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), None);
+        let mut idle = ManagedActor::<Idle, usize>::new(
+            &runtime,
+            &ActorConfig::new(acton_ern::Ern::default(), None),
+        );
         idle.mutate_on_sync::<u8>(|actor, _| actor.model += 1);
         idle.handle().send(1_u8).await;
         let mut actor: ManagedActor<Started, usize> = idle.into();
@@ -321,7 +353,7 @@ mod tests {
             .unwrap()
             .with_turn_budget(budget);
         let runtime = ActorRuntime::default();
-        let mut idle = ManagedActor::<Idle, ()>::new(Some(&runtime), Some(&config));
+        let mut idle = ManagedActor::<Idle, ()>::new(&runtime, &config);
         let count = Arc::new(AtomicUsize::new(0));
         let handled = count.clone();
         idle.mutate_on::<u32>(move |_, _| {
@@ -357,7 +389,7 @@ mod tests {
             .unwrap()
             .with_turn_budget(TurnBudget::new(1).unwrap());
         let runtime = ActorRuntime::default();
-        let mut idle = ManagedActor::<Idle, usize>::new(Some(&runtime), Some(&config));
+        let mut idle = ManagedActor::<Idle, usize>::new(&runtime, &config);
         let reads_done = Arc::new(AtomicUsize::new(0));
         let finished = reads_done.clone();
         idle.act_on::<u8>(move |_, _| {
@@ -380,5 +412,37 @@ mod tests {
         let mut actor: ManagedActor<Started, usize> = idle.into();
         assert_eq!(run(&mut actor).await, TerminationReason::Normal);
         assert_eq!(actor.model, 2);
+    }
+
+    #[acton_test::prelude::acton_test]
+    async fn a_supervisor_that_gave_up_says_so_unless_the_whole_runtime_ends() {
+        let runtime = ActorRuntime::default();
+        let started = |gave_up: bool| {
+            let mut actor: ManagedActor<Started, ()> = ManagedActor::<Idle, ()>::new(
+                &runtime,
+                &ActorConfig::new(acton_ern::Ern::default(), None),
+            )
+            .into();
+            if gave_up {
+                actor.supervision_mut().give_up();
+            }
+            actor
+        };
+        let cancel = |actor: &ManagedActor<Started, ()>| {
+            actor.cancellation_token.as_ref().unwrap().cancel();
+        };
+
+        let mut tired = started(true);
+        cancel(&tired);
+        assert_eq!(run(&mut tired).await, TerminationReason::Escalated);
+
+        let mut cancelled = started(false);
+        cancel(&cancelled);
+        let reason = run(&mut cancelled).await;
+        assert_eq!(reason, TerminationReason::ParentShutdown);
+
+        let mut both = started(true);
+        runtime.0.cancellation_token.cancel();
+        assert_eq!(run(&mut both).await, TerminationReason::ParentShutdown);
     }
 }

@@ -246,14 +246,14 @@ Name the child and its parent, then register it with a **blueprint** the framewo
 
 ```rust
 // Start the parent
-let parent = runtime.new_actor::<ParentState>();
+let parent = runtime.new_supervisor::<ParentState>(SupervisionStrategy::OneForOne);
 let parent_handle = parent.start().await;
 
 let config = ActorConfig::for_supervised_child("worker", parent_handle.clone(), None)?
     .with_restart_policy(RestartPolicy::Permanent);
 
 let mut child = parent_handle
-    .supervise_with::<WorkerState>(&runtime, config, |actor| {
+    .supervise_with::<WorkerState, _>(&runtime, config, |actor| {
         actor.mutate_on::<Task>(handle_task);
     })
     .await?;
@@ -529,7 +529,7 @@ use acton_reactive::ipc::protocol::{write_envelope, read_response};
 | `ActonApp::launch()` **from an async context** (panics) | `ActonApp::launch_async().await`. `launch()` is fine from `fn main()`. |
 | `ctx.message` | `ctx.message()` — it's an accessor, not a field |
 | `actor.children()` | `actor.handle().children()` |
-| `actor.create_child(..)` inside a handler | `create_child` is `Idle`-only; use `supervise_deferred(config, blueprint)` from a handler |
+| `actor.create_child(..)` inside a handler | `create_child` is `Idle`-only; on a supervisor use `supervise_deferred(config, blueprint)` from a handler |
 | `#[acton_actor]` + `#[derive(Default)]` + manual `impl Default` | `#[acton_actor(no_default)]` + manual `impl Default` |
 | `runtime.new_actor::<T>().mutate_on::<M>(h).start()` | Configure via `&mut` first, *then* `builder.start().await` |
 | Waiting for your own actor or a peer that needs your actor to reply | The mailbox cannot advance. Read local state or handle a reply in another turn. |

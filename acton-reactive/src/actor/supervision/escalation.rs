@@ -44,6 +44,13 @@ pub enum Escalation {
     /// intensity terminates and lets its own supervisor deal with it. Choose
     /// this when the supervisor's children are interdependent, so that one of
     /// them being permanently unavailable makes the rest meaningless.
+    ///
+    /// It terminates with [`TerminationReason::Escalated`], so a supervisor
+    /// above it starts it again, with all its children, unless its restart
+    /// policy is [`RestartPolicy::Temporary`].
+    ///
+    /// [`TerminationReason::Escalated`]: crate::actor::TerminationReason::Escalated
+    /// [`RestartPolicy::Temporary`]: crate::actor::RestartPolicy::Temporary
     StopSupervisor,
 }
 

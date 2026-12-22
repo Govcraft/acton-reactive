@@ -26,10 +26,9 @@ use acton_ern::Ern;
 use acton_executor::TurnBudget;
 use tracing::{error, instrument, trace};
 
+use crate::actor::role::Internal;
 use crate::actor::supervision::Supervision;
-use crate::actor::{
-    ActorConfig, Escalation, ManagedActor, RestartPolicy, Started, SupervisionStrategy,
-};
+use crate::actor::{ActorConfig, ActorRole, ManagedActor, Plain, RestartPolicy, Started};
 use crate::common::{ActorHandle, ActorRuntime, Envelope, FutureBox, ReactorItem};
 use crate::message::MessageContext;
 use crate::prelude::ActonMessage;
@@ -77,7 +76,7 @@ fn ipc_name_for(ern: &Ern) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] // Add common derives
 pub struct Idle;
 
-impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
+impl<State: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Idle, State, R> {
     /// Registers an asynchronous message handler for a specific message type `M`.
     ///
     /// This method is called during the actor's configuration phase (while in the `Idle` state).
@@ -97,7 +96,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// *   `message_processor`: An asynchronous closure that takes the actor (`&mut ManagedActor<Started, State>`)
+    /// *   `message_processor`: An asynchronous closure that takes the actor (`&mut ManagedActor<Started, State, R>`)
     ///     and the message context (`&mut MessageContext<M>`) and returns a pinned, boxed
     ///     `Future` that is `Send + 'static` and resolves to `()`. Produce one with
     ///     `Box::pin(async move { .. })`, or with [`Reply::ready`](crate::common::Reply::ready)
@@ -143,7 +142,10 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     #[instrument(skip(self, message_processor), level = "debug")]
     pub fn mutate_on<M>(
         &mut self,
-        message_processor: impl for<'a> Fn(&'a mut ManagedActor<Started, State>, &'a mut MessageContext<M>) -> FutureBox
+        message_processor: impl for<'a> Fn(
+                &'a mut ManagedActor<Started, State, R>,
+                &'a mut MessageContext<M>,
+            ) -> FutureBox
             + Send
             + Sync
             + 'static,
@@ -154,7 +156,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding mutable message handler");
         let handler_box = Box::new(
-            move |actor: &mut ManagedActor<Started, State>, envelope: Envelope| -> FutureBox {
+            move |actor: &mut ManagedActor<Started, State, R>, envelope: Envelope| -> FutureBox {
                 let Some(mut msg_context) =
                     MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
@@ -188,7 +190,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// *   `message_processor`: A closure that takes the actor (`&mut ManagedActor<Started, State>`)
+    /// *   `message_processor`: A closure that takes the actor (`&mut ManagedActor<Started, State, R>`)
     ///     and the message context (`&mut MessageContext<M>`) and returns `()`.
     ///
     /// # Returns
@@ -197,7 +199,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     #[instrument(skip(self, message_processor), level = "debug")]
     pub fn mutate_on_sync<M>(
         &mut self,
-        message_processor: impl for<'a> Fn(&'a mut ManagedActor<Started, State>, &'a mut MessageContext<M>)
+        message_processor: impl for<'a> Fn(&'a mut ManagedActor<Started, State, R>, &'a mut MessageContext<M>)
             + Send
             + Sync
             + 'static,
@@ -208,7 +210,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding sync mutable message handler");
         let handler_box = Box::new(
-            move |actor: &mut ManagedActor<Started, State>, envelope: Envelope| {
+            move |actor: &mut ManagedActor<Started, State, R>, envelope: Envelope| {
                 let Some(mut msg_context) =
                     MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
@@ -249,7 +251,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     pub fn on_error<M, E>(
         &mut self,
         error_handler: impl for<'a, 'b> Fn(
-                &'a mut ManagedActor<Started, State>,
+                &'a mut ManagedActor<Started, State, R>,
                 &'b mut MessageContext<M>,
                 &'b E,
             ) -> FutureBox
@@ -266,7 +268,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let error_type_id = TypeId::of::<E>();
 
         // Wrap handler for dynamic dispatch
-        let handler_box: Box<crate::common::ErrorHandler<State>> =
+        let handler_box: Box<crate::common::ErrorHandler<State, R>> =
             Box::new(move |actor, envelope, err| {
                 let Some(concrete_msg) = downcast_message::<M>(envelope.message.as_ref()) else {
                     // If type doesn't match, do nothing
@@ -305,7 +307,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// *   `message_processor`: An asynchronous closure that takes the actor (`&ManagedActor<Started, State>`)
+    /// *   `message_processor`: An asynchronous closure that takes the actor (`&ManagedActor<Started, State, R>`)
     ///     and the message context (`&mut MessageContext<M>`) and returns a pinned, boxed
     ///     `Future` that is `Send + 'static` and resolves to `()`. Produce one with
     ///     `Box::pin(async move { .. })`, or with [`Reply::ready`](crate::common::Reply::ready)
@@ -334,7 +336,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     #[instrument(skip(self, message_processor), level = "debug")]
     pub fn act_on<M>(
         &mut self,
-        message_processor: impl for<'a> Fn(&'a ManagedActor<Started, State>, &'a mut MessageContext<M>) -> FutureBox
+        message_processor: impl for<'a> Fn(&'a ManagedActor<Started, State, R>, &'a mut MessageContext<M>) -> FutureBox
             + Send
             + Sync
             + 'static,
@@ -345,7 +347,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding read-only message handler");
         let handler_box = Box::new(
-            move |actor: &ManagedActor<Started, State>, envelope: Envelope| -> FutureBox {
+            move |actor: &ManagedActor<Started, State, R>, envelope: Envelope| -> FutureBox {
                 let Some(mut msg_context) =
                     MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
@@ -378,7 +380,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// *   `message_processor`: A closure that takes the actor (`&ManagedActor<Started, State>`)
+    /// *   `message_processor`: A closure that takes the actor (`&ManagedActor<Started, State, R>`)
     ///     and the message context (`&mut MessageContext<M>`) and returns `()`.
     ///
     /// # Returns
@@ -387,7 +389,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     #[instrument(skip(self, message_processor), level = "debug")]
     pub fn act_on_sync<M>(
         &mut self,
-        message_processor: impl for<'a> Fn(&'a ManagedActor<Started, State>, &'a mut MessageContext<M>)
+        message_processor: impl for<'a> Fn(&'a ManagedActor<Started, State, R>, &'a mut MessageContext<M>)
             + Send
             + Sync
             + 'static,
@@ -398,7 +400,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding sync read-only message handler");
         let handler_box = Box::new(
-            move |actor: &ManagedActor<Started, State>, envelope: Envelope| {
+            move |actor: &ManagedActor<Started, State, R>, envelope: Envelope| {
                 let Some(mut msg_context) =
                     MessageContext::<M>::from_owned(envelope, actor.handle.reply_address())
                 else {
@@ -448,7 +450,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// *   `message_processor`: An asynchronous closure that takes the actor (`&ManagedActor<Started, State>`)
+    /// *   `message_processor`: An asynchronous closure that takes the actor (`&ManagedActor<Started, State, R>`)
     ///     and the message context (`&mut MessageContext<M>`) and returns a pinned, boxed
     ///     `Future` that is `Send + 'static` and resolves to `Result<T, E>`. Produce
     ///     one with `Box::pin(async move { .. })`. This closure contains the logic for
@@ -461,7 +463,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     pub fn try_act_on<M, T, E>(
         &mut self,
         message_processor: impl for<'a> Fn(
-                &'a ManagedActor<Started, State>,
+                &'a ManagedActor<Started, State, R>,
                 &'a mut MessageContext<M>,
             )
                 -> std::pin::Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'static>>
@@ -477,7 +479,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding read-only Result-returning message handler");
         let handler_box = Box::new(
-            move |actor: &ManagedActor<Started, State>,
+            move |actor: &ManagedActor<Started, State, R>,
                   envelope: &mut Envelope|
                   -> crate::common::FutureBoxResult {
                 let Some(concrete_msg) = downcast_message::<M>(envelope.message.as_ref()) else {
@@ -522,7 +524,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     pub fn try_mutate_on<M, T, E>(
         &mut self,
         message_processor: impl for<'a> Fn(
-                &'a mut ManagedActor<Started, State>,
+                &'a mut ManagedActor<Started, State, R>,
                 &'a mut MessageContext<M>,
             )
                 -> std::pin::Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'static>>
@@ -538,7 +540,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let type_id = TypeId::of::<M>();
         trace!(type_name=std::any::type_name::<M>(),type_id=?type_id, " Adding Result-returning message handler");
         let handler_box = Box::new(
-            move |actor: &mut ManagedActor<Started, State>,
+            move |actor: &mut ManagedActor<Started, State, R>,
                   envelope: &mut Envelope|
                   -> crate::common::FutureBoxResult {
                 let Some(concrete_msg) = downcast_message::<M>(envelope.message.as_ref()) else {
@@ -587,14 +589,14 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State>` and returns a `Future`.
+    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State, R>` and returns a `Future`.
     ///
     /// # Returns
     ///
     /// Returns a mutable reference to `self` for chaining.
     pub fn after_start<F, Fut>(&mut self, f: F) -> &mut Self
     where
-        F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
+        F: for<'b> Fn(&'b ManagedActor<Started, State, R>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.edit_handlers(|own| {
@@ -610,14 +612,14 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State>` and returns a `Future`.
+    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State, R>` and returns a `Future`.
     ///
     /// # Returns
     ///
     /// Returns a mutable reference to `self` for chaining.
     pub fn before_start<F, Fut>(&mut self, f: F) -> &mut Self
     where
-        F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
+        F: for<'b> Fn(&'b ManagedActor<Started, State, R>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.edit_handlers(|own| {
@@ -633,14 +635,14 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State>` and returns a `Future`.
+    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State, R>` and returns a `Future`.
     ///
     /// # Returns
     ///
     /// Returns a mutable reference to `self` for chaining.
     pub fn after_stop<F, Fut>(&mut self, f: F) -> &mut Self
     where
-        F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
+        F: for<'b> Fn(&'b ManagedActor<Started, State, R>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.edit_handlers(|own| {
@@ -656,14 +658,14 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// # Arguments
     ///
-    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State>` and returns a `Future`.
+    /// * `f`: An asynchronous closure that takes `&ManagedActor<Started, State, R>` and returns a `Future`.
     ///
     /// # Returns
     ///
     /// Returns a mutable reference to `self` for chaining.
     pub fn before_stop<F, Fut>(&mut self, f: F) -> &mut Self
     where
-        F: for<'b> Fn(&'b ManagedActor<Started, State>) -> Fut + Send + Sync + 'static,
+        F: for<'b> Fn(&'b ManagedActor<Started, State, R>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.edit_handlers(|own| {
@@ -731,15 +733,15 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
 
     /// Creates the configuration for a new child actor under this actor's supervision.
     ///
-    /// This method generates a `ManagedActor<Idle, State>` instance pre-configured
+    /// This method generates a `ManagedActor<Idle, State, R>` instance pre-configured
     /// to be a child of the current actor. The child's [`Ern`] is its parent's with
     /// `name` appended as a part, so it reads as `<parent-ern>/<name>`.
     /// The child inherits the parent's broker reference.
     ///
     /// The returned actor is in the `Idle` state and still needs to be configured
     /// (e.g., with `mutate_on`, lifecycle hooks) and then started using its `start` method.
-    /// The parent actor typically calls `handle.supervise(child_handle)` after the child
-    /// is started to register it formally.
+    /// To have the parent stop it when it stops itself, start it with
+    /// [`ActorHandle::start_child`](crate::common::ActorHandle::start_child) instead.
     ///
     /// # The name is part of the identifier
     ///
@@ -765,7 +767,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     /// [`MAX_SUPERVISION_DEPTH`](crate::actor::MAX_SUPERVISION_DEPTH) unless
     /// `config.toml` sets another.
     #[instrument(skip(self))]
-    pub fn create_child(&self, name: String) -> anyhow::Result<Self> {
+    pub fn create_child(&self, name: String) -> anyhow::Result<ManagedActor<Idle, State>> {
         // Derived through the supervised-child constructor so the child's
         // identifier keeps its name and is reproducible for a given parent.
         let config = ActorConfig::for_supervised_child(
@@ -774,21 +776,25 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             Some(self.runtime.broker()), // Inherited broker handle
         )?;
         // Create the Idle actor using the internal constructor.
-        Ok(Self::new(Some(self.runtime()), Some(&config)))
+        Ok(ManagedActor::new(self.runtime(), &config))
     }
 
     // Internal constructor - not part of public API documentation
     #[instrument]
-    pub(crate) fn new(runtime: Option<&ActorRuntime>, config: Option<&ActorConfig>) -> Self {
-        let runtime = runtime.expect("ActorRuntime must be provided to ManagedActor::new");
-        let actor = Self::assemble(Some(runtime), config);
+    pub(crate) fn new(runtime: &ActorRuntime, config: &ActorConfig<R>) -> Self {
+        let actor = Self::assemble(Some(runtime), Some(config), config.role().clone());
         trace!("NEW ACTOR: {}", &actor.id);
         actor
     }
 
+    /// An actor to collect handlers on. It is never started.
+    pub(super) fn for_declaring_handlers() -> Self {
+        Self::assemble(None, None, R::for_declaring(Internal::new()))
+    }
+
     // Select the final context, identifier and capacity before allocation.
     // A configured actor never needs a placeholder runtime or a second inbox.
-    fn assemble(runtime: Option<&ActorRuntime>, config: Option<&ActorConfig>) -> Self {
+    fn assemble(runtime: Option<&ActorRuntime>, config: Option<&ActorConfig<R>>, role: R) -> Self {
         use crate::common::config::CONFIG;
 
         let capacity = config
@@ -815,11 +821,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             handlers: Arc::default(),
             turn_budget: config.map_or_else(TurnBudget::default, ActorConfig::turn_budget),
             restart_policy: config.map_or_else(RestartPolicy::default, ActorConfig::restart_policy),
-            supervision_strategy: config.map_or_else(
-                SupervisionStrategy::default,
-                ActorConfig::supervision_strategy,
-            ),
-            escalation: config.map_or_else(Escalation::default, ActorConfig::escalation),
+            role,
             restart_limiter_config: config
                 .and_then(ActorConfig::restart_limiter_config)
                 .cloned(),
@@ -850,13 +852,13 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     ///
     /// An [`ActorHandle`] that can be used to interact with the now-running actor.
     #[instrument(skip(self))]
-    pub async fn start(self) -> ActorHandle {
+    pub async fn start(self) -> R::Handle {
         trace!("Starting actor: {}", self.id());
         trace!("Model state before start: {:?}", self.model);
 
         let tracker = self.handle.tracker();
         if tracker.is_closed() {
-            return self.handle;
+            return R::handle(self.handle, Internal::new());
         }
 
         let actor_ref = self.handle.clone(); // Clone handle before consuming self.
@@ -870,7 +872,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         let runtime_for_ipc = self.runtime.clone();
 
         // Convert the actor to the Started state.
-        let mut active_actor: ManagedActor<Started, State> = self.into();
+        let mut active_actor: ManagedActor<Started, State, R> = self.into();
 
         // Execute before_start hook if registered.
         if let Some(hook) = active_actor.handlers.before_start() {
@@ -891,7 +893,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         );
         if submitted.is_none() {
             // Shutdown won while a before_start hook was running.
-            return actor_ref;
+            return R::handle(actor_ref, Internal::new());
         }
         tracker.close();
 
@@ -916,7 +918,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
         }
 
         trace!("Actor {} started successfully.", actor_ref.id());
-        actor_ref // Return the handle.
+        R::handle(actor_ref, Internal::new())
     }
 }
 
@@ -951,14 +953,14 @@ pub fn downcast_message<T: ActonMessage + 'static>(msg: &dyn ActonMessage) -> Op
 // --- Internal Implementations ---
 // (Default, From remain internal and undocumented)
 
-impl<State: Default + Send + Debug + 'static> From<ManagedActor<Idle, State>>
-    for ManagedActor<Started, State>
+impl<State: Default + Send + Debug + 'static, R: ActorRole> From<ManagedActor<Idle, State, R>>
+    for ManagedActor<Started, State, R>
 {
-    fn from(value: ManagedActor<Idle, State>) -> Self {
+    fn from(value: ManagedActor<Idle, State, R>) -> Self {
         // Ensure cancellation_token is always present when transitioning to Started state
         assert!(
             value.cancellation_token.is_some(),
-            "Cannot transition to ManagedActor<Started, State> without a cancellation_token"
+            "Cannot transition to ManagedActor<Started, State, R> without a cancellation_token"
         );
         // Move all fields from Idle state to Started state.
         Self {
@@ -976,8 +978,7 @@ impl<State: Default + Send + Debug + 'static> From<ManagedActor<Idle, State>>
             cancellation_token: value.cancellation_token,
             turn_budget: value.turn_budget,
             restart_policy: value.restart_policy,
-            supervision_strategy: value.supervision_strategy,
-            escalation: value.escalation,
+            role: value.role,
             restart_limiter_config: value.restart_limiter_config,
             expose_for_ipc: value.expose_for_ipc,
             // Carried rather than reset: an actor may register children before
@@ -990,6 +991,6 @@ impl<State: Default + Send + Debug + 'static> From<ManagedActor<Idle, State>>
 
 impl<State: Default + Send + Debug + 'static> Default for ManagedActor<Idle, State> {
     fn default() -> Self {
-        Self::assemble(None, None)
+        Self::assemble(None, None, Plain)
     }
 }

@@ -27,7 +27,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
 use tracing::{error, instrument, trace, Instrument};
 
-use crate::actor::{ManagedActor, TerminationReason};
+use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::OutboundEnvelope;
 use crate::message::{CascadeTerminate, ChildTerminated, RemoveAllSubscriptions, SystemSignal};
@@ -155,7 +155,7 @@ mod driver;
 mod pending;
 
 /// Implements methods specific to a `ManagedActor` in the `Started` state.
-impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
+impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started, Actor, R> {
     /// Uses this actor's mailbox as the return address.
     ///
     /// With no explicit recipient, a send goes to this actor. Returns
@@ -245,7 +245,7 @@ impl<Actor: Default + Send + Debug + 'static> ManagedActor<Started, Actor> {
 
     // wake() and terminate() are internal implementation details (`pub(crate)` or private)
     // and do not require public documentation.
-    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + Send + use<'_, Actor> {
+    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + Send + use<'_, Actor, R> {
         // The attribute macro keeps room for a second copy of the span.
         self.live().instrument(tracing::info_span!("wake"))
     }

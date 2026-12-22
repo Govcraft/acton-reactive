@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn measure() -> Result<(), Box<dyn Error>> {
     let mut app = ActonApp::launch_async().await;
     let station = app
-        .new_actor_with_name::<()>("station".into())
+        .new_supervisor_with_name::<()>("station".into(), SupervisionStrategy::OneForOne)
         .start()
         .await;
     let config = ActorConfig::for_supervised_child("sensor", station.clone(), None)?;

@@ -22,12 +22,15 @@
 //! round trip and never blocks the supervisor's own task.
 
 use std::fmt;
+use std::marker::PhantomData;
 
 use acton_ern::Ern;
 
 use crate::runtime::sync::watch;
 
 use super::{RestartGeneration, SupervisionError};
+use crate::actor::role::Internal;
+use crate::actor::{ActorRole, Plain};
 use crate::common::ActorHandle;
 
 /// Lifecycle state of a supervised child, as published by its supervisor.
@@ -208,14 +211,18 @@ impl fmt::Display for SupervisionStatus {
 /// Reads are local. The supervisor publishes into a channel this holds the
 /// receiving end of, so asking what a child is doing costs nothing and never
 /// interrupts the supervisor.
+///
+/// `R` is the child's role. A child that supervises others in turn hands out a
+/// [`SupervisorHandle`](crate::actor::SupervisorHandle).
 #[derive(Debug, Clone)]
-pub struct SupervisedChild {
+pub struct SupervisedChild<R: ActorRole = Plain> {
     ern: Ern,
     supervisor: Ern,
     status: watch::Receiver<SupervisionStatus>,
+    role: PhantomData<R>,
 }
 
-impl SupervisedChild {
+impl<R: ActorRole> SupervisedChild<R> {
     /// Creates a reference to a child from the receiving end of its status
     /// channel.
     ///
@@ -228,6 +235,7 @@ impl SupervisedChild {
             ern,
             supervisor,
             status,
+            role: PhantomData,
         }
     }
 
@@ -249,8 +257,9 @@ impl SupervisedChild {
     /// consume a change that a concurrent [`wait_for`](Self::wait_for) is
     /// waiting on.
     #[must_use]
-    pub fn current(&self) -> Option<ActorHandle> {
-        self.status.borrow().handle().cloned()
+    pub fn current(&self) -> Option<R::Handle> {
+        let handle = self.status.borrow().handle().cloned()?;
+        Some(R::handle(handle, Internal::new()))
     }
 
     /// What the supervisor last published about this child.
@@ -296,7 +305,7 @@ impl SupervisedChild {
     ///   with no reason recorded.
     /// - [`SupervisionError::SupervisorStopped`] if the supervising actor's task
     ///   ends first.
-    pub async fn wait_running(&mut self) -> Result<ActorHandle, SupervisionError> {
+    pub async fn wait_running(&mut self) -> Result<R::Handle, SupervisionError> {
         let status = self
             .wait_for(|status| {
                 (status.state() == SupervisionState::Running && status.handle().is_some())
@@ -320,7 +329,7 @@ impl SupervisedChild {
     pub async fn wait_generation(
         &mut self,
         generation: RestartGeneration,
-    ) -> Result<ActorHandle, SupervisionError> {
+    ) -> Result<R::Handle, SupervisionError> {
         let status = self
             .wait_for(|status| {
                 (status.generation() >= generation
@@ -334,10 +343,10 @@ impl SupervisedChild {
     }
 
     /// The handle from a status that reports a running child, or why not.
-    fn running_handle(&self, status: &SupervisionStatus) -> Result<ActorHandle, SupervisionError> {
+    fn running_handle(&self, status: &SupervisionStatus) -> Result<R::Handle, SupervisionError> {
         if status.state() == SupervisionState::Running {
             if let Some(handle) = status.handle() {
-                return Ok(handle.clone());
+                return Ok(R::handle(handle.clone(), Internal::new()));
             }
         }
 
