@@ -23,7 +23,7 @@ use crate::marks::{crossings, meets, reach, swerves, Crossing, Mark, Masses, Mee
 use crate::matter::Matter;
 use crate::patch::{off, Patch};
 use crate::space::{
-    force, gathered, huddle, length, plus, scaled, shove, span, Body, Bulk, Care, Currents, Extent,
+    force, gathered, huddle, length, plus, scaled, shove, span, Body, Bulk, Currents, Extent,
     Gathering, Numbered, Point, Well, BLAST, CLEARANCE, COMMON, HUDDLE, QUORUM,
 };
 use crate::stellar::{steps, sweep, Kind, Laws, EJECTED, NURSERY, RAIN, SEED};
@@ -127,14 +127,6 @@ const SHOWER: usize = 8;
 
 /// How many first stars start before the onlooker hears of it again.
 const HERALD: u32 = 250;
-
-const fn strategy(care: Care) -> SupervisionStrategy {
-    match care {
-        Care::OneForOne => SupervisionStrategy::OneForOne,
-        Care::OneForAll => SupervisionStrategy::OneForAll,
-        Care::RestForOne => SupervisionStrategy::RestForOne,
-    }
-}
 
 /// The last mark a star left.
 #[derive(Clone, Copy, Debug)]
@@ -820,7 +812,6 @@ impl Region {
 /// What every region is built with, and what its handlers share.
 #[derive(Clone, Debug)]
 pub struct Making {
-    pub care: Care,
     pub broker: BrokerRef,
     pub watch: Watch,
     pub habits: Behavior<Star>,
@@ -1056,10 +1047,10 @@ impl Making {
         let supervised = ActorConfig::for_supervised_child(name, me, Some(self.broker.clone()))
             .ok()
             .map(|config| {
-                // The cluster restarts its stars the way the sky was told.
-                // It is not started again itself once it has dissolved.
+                // The stars of a cluster burn and end each by itself. The
+                // cluster is not started again itself once it has dissolved.
                 regional(config)
-                    .with_supervision_strategy(strategy(self.care))
+                    .with_supervision_strategy(SupervisionStrategy::OneForOne)
                     .with_restart_policy(RestartPolicy::Transient)
                     .with_restart_limiter(Arc::clone(&PATIENCE))
             })
@@ -1412,7 +1403,7 @@ impl Making {
             self.watch.report(Sighting::Faded(star));
             return model.strike(star).or_else(|| model.free(star));
         };
-        let place = Place::new(home, model.taken, enrol);
+        let place = Place::new(home, enrol);
         // A star that comes back is another actor, and needs a name that no
         // actor here ever had. The end of the one it was before may still
         // be on its way, and would be taken for its own.
@@ -1439,7 +1430,6 @@ impl Making {
             self.watch.report(Sighting::Enrolled {
                 star,
                 cluster: model.id,
-                turn: model.taken,
             });
         }
         model.taken = model.taken.saturating_add(1);

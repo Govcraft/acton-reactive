@@ -35,30 +35,19 @@
         <p id="label-matter"></p>
         <p id="label-light"></p>
         <p id="label-heat"></p>
-        <p id="label-care"></p>
+        <p id="label-pace"></p>
         <p class="label-ern" id="label-ern"></p>
       </aside>
     </section>
 
     <section class="laws" aria-label="Settings">
-      <div class="care">
-        <fieldset id="care">
-          <legend>When a star in a cluster explodes, its cluster restarts</legend>
-          <label><input type="radio" name="care" value="0" checked><span>One for one</span></label>
-          <label><input type="radio" name="care" value="1"><span>One for all</span></label>
-          <label><input type="radio" name="care" value="2"><span>Rest for one</span></label>
-        </fieldset>
-        <p class="care-says"><span id="care-says"></span> Choosing another starts the same sky over.</p>
-        <button type="button" id="again">Start a new sky</button>
-      </div>
-      <div class="dials">
-        <label class="dial">
-          <span class="dial-name">Stars</span>
-          <output for="stars" id="stars-out"></output>
-          <input type="range" id="stars" min="500" max="500000" step="100">
-        </label>
-        <p class="lead">Let go of the slider to start a new sky with that many.</p>
-      </div>
+      <label class="dial">
+        <span class="dial-name">Stars</span>
+        <output for="stars" id="stars-out"></output>
+        <input type="range" id="stars" min="500" max="500000" step="100">
+      </label>
+      <p class="lead">Let go of the slider to start a new sky with that many.</p>
+      <button type="button" id="again">Start a new sky</button>
     </section>
   </main>
   <script type="module" src="main.js"></script>

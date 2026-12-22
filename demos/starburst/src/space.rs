@@ -12,19 +12,6 @@ use core::hash::{BuildHasherDefault, Hasher};
 use core::ops::Add;
 use std::collections::HashMap;
 
-/// How a cluster looks after its stars. Each matches an Acton supervision
-/// strategy of the same name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Care {
-    /// A star that ends is replaced. Its siblings burn on.
-    #[default]
-    OneForOne,
-    /// When one star ends, the whole cluster collapses and forms again.
-    OneForAll,
-    /// A star that ends takes every star that joined after it along.
-    RestForOne,
-}
-
 /// A place in the sky, or a speed or a pull across it.
 pub type Point = (f64, f64);
 

@@ -9,7 +9,7 @@ use runtime::task::JoinHandle;
 use runtime::time::timeout;
 use starburst::dice::Dice;
 use starburst::engine::{tend, Books, Dawn, Order, Portrait, Report, Sighting, Trouble, Watch};
-use starburst::space::{scatter, Care, Extent, Point, GRAIN};
+use starburst::space::{scatter, Extent, Point, GRAIN};
 use starburst::stellar::Laws;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ struct Night {
 }
 
 impl Night {
-    fn begin(stars: Vec<Point>, care: Care, laws: Laws) -> Self {
+    fn begin(stars: Vec<Point>, laws: Laws) -> Self {
         let (watch, seen) = Watch::new();
         let (orders, desk) = unbounded_channel();
         let (reporter, reports) = unbounded_channel();
@@ -65,7 +65,6 @@ impl Night {
         let dawn = Dawn {
             extent: Extent::default(),
             stars,
-            care,
             seed: 7,
             ..Dawn::default()
         };
@@ -226,20 +225,10 @@ fn again(seen: &[Sighting]) -> BTreeSet<u32> {
         .collect()
 }
 
-/// The stars that became part of another.
-fn merged(seen: &[Sighting]) -> BTreeSet<u32> {
-    seen.iter()
-        .filter_map(|sighting| match sighting {
-            Sighting::Merged { star, .. } => Some(*star),
-            _ => None,
-        })
-        .collect()
-}
-
 #[acton_test]
 async fn two_stars_near_each_other_pull_each_other_closer() {
     let places = [(0.48, 0.5), (0.52, 0.5)];
-    let mut night = Night::begin(places.to_vec(), Care::OneForOne, quiet());
+    let mut night = Night::begin(places.to_vec(), quiet());
     // Each has heard of the other by its fifth report.
     let seen = night
         .until(|seen| {
@@ -268,7 +257,7 @@ async fn two_stars_near_each_other_pull_each_other_closer() {
 #[acton_test]
 async fn no_star_shines_before_every_star_has_started() {
     let places = scatter(600, Extent::default(), &mut Dice::new(5));
-    let mut night = Night::begin(places, Care::OneForOne, quiet());
+    let mut night = Night::begin(places, quiet());
     let shining = |it: &Sighting| matches!(it, Sighting::Formed { .. });
     let seen = night.until(|seen| count(seen, shining) == 600).await;
     let started = seen
@@ -282,7 +271,7 @@ async fn no_star_shines_before_every_star_has_started() {
 #[acton_test]
 async fn stars_that_meet_become_one_with_the_matter_of_both() {
     let places = vec![(0.5, 0.5), (0.500_001, 0.5), (0.1, 0.1)];
-    let mut night = Night::begin(places, Care::OneForOne, quiet());
+    let mut night = Night::begin(places, quiet());
     let seen = night
         .until(|seen| count(seen, |it| matches!(it, Sighting::Merged { .. })) == 1)
         .await;
@@ -304,7 +293,7 @@ async fn stars_that_meet_become_one_with_the_matter_of_both() {
 
 #[acton_test]
 async fn stars_that_gather_found_a_cluster_that_supervises_them() {
-    let mut night = Night::begin(swarm(), Care::OneForOne, quiet());
+    let mut night = Night::begin(swarm(), quiet());
     night
         .until(|seen| count(seen, |it| matches!(it, Sighting::Enrolled { .. })) >= 8)
         .await;
@@ -312,7 +301,7 @@ async fn stars_that_gather_found_a_cluster_that_supervises_them() {
     assert_eq!(books.clusters, 1, "{books:?}");
     assert!(books.bound >= 8, "{books:?}");
     let homes: Vec<Portrait> = night.portraits().await;
-    let bound = homes.iter().filter(|star| star.bound.is_some());
+    let bound = homes.iter().filter(|star| star.cluster.is_some());
     assert!(bound.clone().count() >= 8, "{homes:?}");
     for star in bound {
         assert!(star.name.contains("cluster-"), "{star:?}");
@@ -320,58 +309,24 @@ async fn stars_that_gather_found_a_cluster_that_supervises_them() {
     night.end().await;
 }
 
-/// Heats a star of a cluster until it explodes. Returns its turn, those of
-/// all the stars that burned with it, and which ones started again.
-async fn explode(care: Care) -> (u32, BTreeMap<u32, u32>, Vec<Sighting>) {
-    let mut night = Night::begin(swarm(), care, quiet());
+#[acton_test]
+async fn a_cluster_starts_only_the_star_that_exploded() {
+    let mut night = Night::begin(swarm(), quiet());
     night
         .until(|seen| count(seen, |it| matches!(it, Sighting::Enrolled { .. })) >= 12)
         .await;
-    let turns: BTreeMap<u32, u32> = night
-        .portraits()
-        .await
+    let portraits = night.portraits().await;
+    let star = portraits
         .iter()
-        .filter_map(|star| Some((star.star, star.bound?.1)))
-        .collect();
-    let mut order: Vec<(u32, u32)> = turns.iter().map(|(star, turn)| (*turn, *star)).collect();
-    order.sort_unstable();
-    let (turn, star) = order[order.len() / 2];
+        .find(|star| star.cluster.is_some())
+        .expect("a cluster has stars")
+        .star;
     night.order(Order::Heat(vec![star], 1.5));
-    // Whoever is to start again along with it has stopped by then, unless
-    // it became part of another star first. Starting takes gas, and the
-    // last ones may have to wait for that, so most of them are enough.
-    let due: BTreeSet<u32> = turns
-        .iter()
-        .filter(|(one, joined)| match care {
-            Care::OneForOne => **one == star,
-            Care::OneForAll => true,
-            Care::RestForOne => **joined >= turn,
-        })
-        .map(|(one, _)| *one)
-        .collect();
-    let formed = |seen: &[Sighting]| {
-        let mut done = merged(seen);
-        done.extend(seen.iter().filter_map(|it| match it {
-            Sighting::Faded(star) => Some(*star),
-            _ => None,
-        }));
-        due.is_subset(&done) && 2 * again(seen).intersection(&due).count() > due.len()
-    };
-    let seen = night.until(formed).await;
-    assert!(
-        seen.iter()
-            .any(|it| matches!(it, Sighting::Burst { star: one, .. } if *one == star)),
-        "it exploded first"
-    );
+    let seen = night.until(|seen| again(seen).contains(&star)).await;
+    let end = |it: &Sighting| matches!(it, Sighting::Burst { star: one, .. } if *one == star);
+    assert!(seen.iter().any(end), "it exploded first");
     night.end().await;
-    (turn, turns, seen)
-}
-
-#[acton_test]
-async fn one_for_one_starts_only_the_star_that_exploded() {
-    let (turn, turns, seen) = explode(Care::OneForOne).await;
     let again = again(&seen);
-    assert!(again.iter().any(|star| turns.get(star) == Some(&turn)));
     // A star that grew heavy may have come to its own end meanwhile, and
     // one that formed of the gas takes the number of one that merged.
     let gone: BTreeSet<u32> = seen
@@ -385,36 +340,9 @@ async fn one_for_one_starts_only_the_star_that_exploded() {
 }
 
 #[acton_test]
-async fn one_for_all_starts_every_star_of_the_cluster() {
-    let (_, turns, seen) = explode(Care::OneForAll).await;
-    let again = again(&seen);
-    // Some of them may have become one in the meantime.
-    assert!(2 * again.len() > turns.len(), "{again:?} of {turns:?}");
-}
-
-#[acton_test]
-async fn rest_for_one_starts_the_star_and_those_that_joined_after_it() {
-    let (turn, turns, seen) = explode(Care::RestForOne).await;
-    let again = again(&seen);
-    assert!(!again.is_empty(), "{again:?} of {turns:?}");
-    // A star that grew heavy may have come to its own end meanwhile.
-    let ended = seen.iter().filter_map(|it| match it {
-        Sighting::Burst { star, .. } => turns.get(star).copied(),
-        _ => None,
-    });
-    let turn = ended.min().map_or(turn, |first| first.min(turn));
-    // The number of a star that is part of another now is free for a new one.
-    for star in again.difference(&merged(&seen)) {
-        // A star that is not in the list joined later still.
-        let joined = turns.get(star).copied().unwrap_or(u32::MAX);
-        assert!(joined >= turn, "star {star}: {again:?} of {turns:?}");
-    }
-}
-
-#[acton_test]
 async fn a_sky_that_is_given_up_starts_no_more_stars() {
     let places = scatter(5000, Extent::default(), &mut Dice::new(5));
-    let night = Night::begin(places, Care::OneForOne, quiet());
+    let night = Night::begin(places, quiet());
     let Night {
         orders,
         mut seen,
@@ -456,7 +384,7 @@ async fn a_busy_sky_neither_loses_nor_makes_matter() {
     let mut skies = 3..9;
     let mut night = loop {
         let seed = skies.next().expect("one of the skies is busy");
-        let mut night = Night::begin(places(seed), Care::OneForOne, laws);
+        let mut night = Night::begin(places(seed), laws);
         if night.within(BUSY, busy).await.is_ok() {
             break night;
         }

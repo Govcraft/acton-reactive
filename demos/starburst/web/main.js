@@ -6,12 +6,6 @@
 
 import init, { Field } from "./pkg/starburst.js";
 
-// How a cluster restarts its stars, in the order the actors number them.
-const CARE = [
-  { how: "one for one", says: "The cluster starts that star again. The others burn on." },
-  { how: "one for all", says: "The whole cluster collapses, and every star in it forms again." },
-  { how: "rest for one", says: "Every star that joined the cluster after it forms again with it." },
-];
 const MOST = 500000;
 // How many stars one worker looks after, and how the sky can be divided.
 const STARS_A_WORKER = 8500;
@@ -520,7 +514,6 @@ function blank() {
     cluster: new Int32Array(MOST).fill(-1),
     // The worker that told of it last.
     host: new Uint8Array(MOST),
-    turn: new Uint32Array(MOST),
     seenAt: new Float64Array(MOST),
     // The way it said it would take, from where it is told to be: how the
     // pull on it bends that, where it ends, and how fast it is by then.
@@ -787,17 +780,14 @@ async function open() {
   /** Where in the window a place is that arrived as two shares of the sky. */
   const settle = (packed) => [packed & 0xffff, packed >>> 16].map((share, way) => (share / 65535 - (1 - shown) / 2) * ((way === 0 ? wide : tall) / shown));
   let shape = 1;
-  let care = 0;
-  let seed = crypto.getRandomValues(new Uint32Array(1))[0];
+  let seed = 0;
 
-  /** Starts a sky. The same seed scatters the same stars. */
-  function dawn(fresh) {
+  /** Starts a new sky. The same seed scatters the same stars in every worker. */
+  function dawn() {
     for (const host of hosts) host.worker.terminate();
-    if (fresh || stars === 0) {
-      seed = fresh ? crypto.getRandomValues(new Uint32Array(1))[0] : seed;
-      stars = Number(crowd.value);
-      shape = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
-    }
+    [seed] = crypto.getRandomValues(new Uint32Array(1));
+    stars = Number(crowd.value);
+    shape = Math.min(widest, Math.max(1 / widest, canvas.clientWidth / Math.max(1, canvas.clientHeight)));
     s = blank();
     wipe();
     looks.fill(-1);
@@ -831,7 +821,7 @@ async function open() {
       worker.addEventListener("error", (event) => {
         host.trouble ??= event.message || "a worker did not start";
       });
-      worker.postMessage({ module, open: [stars, shape, care, seed, nth, across, down] });
+      worker.postMessage({ module, open: [stars, shape, seed, nth, across, down] });
       return host;
     });
     return all;
@@ -1055,7 +1045,6 @@ async function open() {
         s.met += 1;
       } else if (kind === 6) {
         s.cluster[who] = b;
-        s.turn[who] = c;
       } else if (kind === 11) {
         if (s.cluster[who] === b) s.cluster[who] = -1;
       } else if (kind === 7) {
@@ -1092,18 +1081,6 @@ async function open() {
     pointerX = event.clientX - box.left;
     pointerY = event.clientY - box.top;
     return near(18)[0] ?? -1;
-  }
-
-  /** The stars that would form again if this one exploded, itself included. */
-  function kinOf(star) {
-    const cluster = s.cluster[star];
-    if (cluster < 0 || care === 0) return [star];
-    // A cluster restarts with a star every star it took in after it.
-    const kin = [];
-    for (let other = 0; other < MOST; other += 1) {
-      if (s.alive[other] && s.cluster[other] === cluster && (care === 1 || s.turn[other] >= s.turn[star])) kin.push(other);
-    }
-    return kin;
   }
 
   function hover(star) {
@@ -1169,10 +1146,7 @@ async function open() {
       : "No light gets out of it.";
     $("label-light").textContent = surface;
     $("label-heat").textContent = `At ${percent(portrait.heat)} of the heat it can take. ${fate}`;
-    const others = kinOf(portrait.star).length - 1;
-    const along = others === 0 ? "only this star starts again" : `${whole.format(others)} more start again with it`;
-    const pace = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the screen's height a second and reckons with the ${portrait.neighbours} bodies closest to it one by one.`;
-    $("label-care").textContent = bound ? `${pace} Its cluster restarts ${CARE[care].how}: if it explodes, ${along}.` : pace;
+    $("label-pace").textContent = `Moves ${((portrait.speed / tall) * 100).toFixed(1)}% of the screen's height a second and reckons with the ${portrait.neighbours} bodies closest to it one by one.`;
     $("label-ern").textContent = `This entry is its reply to a message. It answers as ${portrait.name}`;
     const label = $("label");
     label.hidden = false;
@@ -1182,7 +1156,7 @@ async function open() {
     label.style.top = `${Math.max(8, y)}px`;
   }
 
-  /** Draws what is not a star: the brush, and the hovered star's course and kin. */
+  /** Draws what is not a star: the brush, and the course of the star under the pointer. */
   let marked = false;
   function mark() {
     const busy = hovered >= 0 || pressed;
@@ -1203,8 +1177,7 @@ async function open() {
     if (hovered < 0 || !s.alive[hovered]) return;
 
     // A line along its velocity, as far as that takes it in two seconds,
-    // and rings on the stars that would start again together with it.
-    const kin = kinOf(hovered);
+    // and a ring around it.
     const [x, y] = [places[hovered * 2], places[hovered * 2 + 1]];
     pen.globalAlpha = 0.8;
     pen.lineWidth = 1.5;
@@ -1215,13 +1188,10 @@ async function open() {
     pen.stroke();
     pen.lineWidth = 1;
     pen.strokeStyle = "#ece6d6";
-    const ring = Math.max(3, grain * zoom() * 0.55);
-    for (const star of kin) {
-      pen.globalAlpha = star === hovered ? 0.95 : 0.5;
-      pen.beginPath();
-      pen.arc(places[star * 2], places[star * 2 + 1], star === hovered ? ring + 4 : ring, 0, Math.PI * 2);
-      pen.stroke();
-    }
+    pen.globalAlpha = 0.95;
+    pen.beginPath();
+    pen.arc(x, y, Math.max(3, grain * zoom() * 0.55) + 4, 0, Math.PI * 2);
+    pen.stroke();
   }
 
   // The discs of the singularities as they were just drawn.
@@ -1522,18 +1492,11 @@ async function open() {
 
   const show = () => {
     $("stars-out").textContent = whole.format(crowd.value);
-    $("care-says").textContent = CARE[care].says;
   };
   // Another number of stars means a new sky, once the slider is let go.
   crowd.addEventListener("input", show);
-  crowd.addEventListener("change", () => dawn(true));
-  // Another way to restart stars means another sky: the same one, again.
-  $("care").addEventListener("change", (event) => {
-    care = Number(event.target.value);
-    show();
-    dawn(false);
-  });
-  $("again").addEventListener("click", () => dawn(true));
+  crowd.addEventListener("change", dawn);
+  $("again").addEventListener("click", dawn);
 
   // The running count, in words.
   let handledBefore = 0;
@@ -1586,7 +1549,7 @@ async function open() {
   // As many as this computer has cores for, until someone chooses.
   crowd.value = fitting();
   show();
-  dawn(false);
+  dawn();
   new ResizeObserver(fit).observe(canvas);
   // A browser may keep a page that someone has left, to go back to it at once.
   // It would keep all the stars too, so their workers end here. Whoever comes
