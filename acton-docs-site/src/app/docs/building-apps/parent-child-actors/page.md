@@ -336,7 +336,7 @@ let processor = runtime.new_actor_with_config::<Processor>(config);
 
 A child of that actor is named beneath it, giving clear ERN paths like `order-processor/validator`. That path is also the name the child is reachable under over IPC.
 
-A supervision chain is limited to `MAX_SUPERVISION_DEPTH` (10) levels, which is another reason to keep hierarchies shallow.
+A supervision chain is limited to 10 levels unless you raise `max_supervision_depth` in [`config.toml`](/docs/configuration). Each level makes the identifiers below it longer, which is another reason to keep hierarchies shallow.
 
 ### Store Handles When Needed
 

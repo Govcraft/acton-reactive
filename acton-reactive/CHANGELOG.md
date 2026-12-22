@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   One that follows a behavior spends a pointer.
 - `runtime::sync::CancellationToken::never` gives an operation a token
   that nothing can cancel. It allocates nothing.
+- `max_supervision_depth` in the `[limits]` table of `config.toml` sets how
+  many levels of supervised children may nest. It is `MAX_SUPERVISION_DEPTH`
+  (10) by default, and existing `[limits]` tables may leave it out. Code that
+  builds a `LimitsConfig` field by field has to name it.
 
 ### Changed
 

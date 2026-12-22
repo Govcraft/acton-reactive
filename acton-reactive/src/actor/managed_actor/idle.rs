@@ -744,8 +744,9 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
     /// # Errors
     ///
     /// Returns an error if `name` is not a valid identifier segment, or if this
-    /// actor already sits at
-    /// [`MAX_SUPERVISION_DEPTH`](crate::actor::MAX_SUPERVISION_DEPTH).
+    /// actor already sits at the maximum supervision depth, which is
+    /// [`MAX_SUPERVISION_DEPTH`](crate::actor::MAX_SUPERVISION_DEPTH) unless
+    /// `config.toml` sets another.
     #[instrument(skip(self))]
     pub fn create_child(&self, name: String) -> anyhow::Result<Self> {
         // Derived through the supervised-child constructor so the child's

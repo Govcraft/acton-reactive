@@ -72,6 +72,9 @@ actor_inbox_capacity = 512
 
 # Size for dummy/placeholder channels
 dummy_channel_size = 1
+
+# How many levels of supervised children may nest below a root actor
+max_supervision_depth = 10
 ```
 
 | Option | Type | Default | Description |
@@ -79,6 +82,7 @@ dummy_channel_size = 1
 | `concurrent_handlers_high_water_mark` | `usize` | `100` | Maximum number of concurrent `act_on` handlers before they're flushed |
 | `actor_inbox_capacity` | `usize` | `512` | Buffer size for actor message queues (backpressure threshold) |
 | `dummy_channel_size` | `usize` | `1` | Size for internal placeholder channels |
+| `max_supervision_depth` | `usize` | `10` | How many levels of supervised children may nest below a root actor. May be left out of a `[limits]` table |
 
 #### Set the scheduling budget for an actor
 
@@ -305,6 +309,7 @@ read_only_handler_flush = 10     # ms - Read-only handler flush timeout
 concurrent_handlers_high_water_mark = 100  # Max concurrent act_on handlers
 actor_inbox_capacity = 512                  # Actor message queue size
 dummy_channel_size = 1                      # Placeholder channel size
+max_supervision_depth = 10                  # Levels of supervised children
 
 [defaults]
 actor_name = "actor"             # Default actor name

@@ -62,10 +62,13 @@ read_only_handler_flush = 10
 concurrent_handlers_high_water_mark = 100   # concurrent act_on futures
 actor_inbox_capacity = 512                  # default mailbox depth
 dummy_channel_size = 1
+max_supervision_depth = 10                  # may be left out
 ```
 
 - `actor_inbox_capacity` bounds a mailbox. Sends can wait for space.
   `ActorConfig::with_inbox_capacity` overrides it per actor.
+- `max_supervision_depth` is how many levels of supervised children may
+  nest below a root actor. A child beyond it is refused with an error.
 - `read_only_handler_flush` and `concurrent_handlers_high_water_mark`
   trigger a batch drain. The actor waits for the batch before receiving
   later messages. These settings do not limit tracked or detached tasks.
