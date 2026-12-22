@@ -17,10 +17,10 @@ use futures_util::stream::FuturesUnordered;
 use tracing::trace;
 
 use super::super::behavior::Handlers;
-use super::Pending;
 use super::{dispatch_message_payload, dispatch_message_type, graceful_stop_reason, Started};
 #[cfg(feature = "catch-handler-panics")]
 use super::{log_lifecycle_panic, AssertUnwindSafe};
+use super::{LoopExit, Pending};
 use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
 use crate::common::Envelope;
@@ -29,7 +29,13 @@ use crate::message::{
     SupervisedChildStarted, UnregisterSupervisedChild,
 };
 
-type Reads = FuturesUnordered<Pending>;
+/// Only actors that have dispatched asynchronous reads need a work set
+/// and a flush alarm. Reuse both across batches.
+#[derive(Default)]
+struct Reads {
+    pending: FuturesUnordered<Pending>,
+    deadline: Option<Sleep>,
+}
 
 enum Interrupt {
     Cancelled,
@@ -42,13 +48,10 @@ struct ManagedDriver<'a, Model: Default + Send + Debug + 'static, R: ActorRole> 
     handlers: &'a Handlers<Model, R>,
     /// Read-only work in flight. Most actors never have any, so the set is
     /// made by the first one that does.
-    reads: Option<Reads>,
+    reads: Option<Box<Reads>>,
     /// Only actors with asynchronous read handlers track the flush clock.
     last_flush: Option<Instant>,
-    /// When that work is flushed at the latest, set while there is any. On
-    /// the heap, as most actors never need it.
-    flush_due: Option<Pin<Box<Sleep>>>,
-    cancelled: Pin<&'a mut WaitForCancellationFutureOwned>,
+    cancelled: WaitForCancellationFutureOwned,
 }
 
 pub(super) async fn run<Model: Default + Send + Debug + 'static, R: ActorRole>(
@@ -65,14 +68,13 @@ pub(super) async fn run<Model: Default + Send + Debug + 'static, R: ActorRole>(
         handlers: &handlers,
         reads: None,
         last_flush: handlers.may_queue_reads().then(Instant::now),
-        flush_due: None,
-        cancelled: pin!(token.cancelled_owned()),
+        cancelled: token.cancelled_owned(),
     };
-    acton_executor::run(&mut driver, budget).await
+    acton_executor::run(&mut driver, budget).await.into()
 }
 
 impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDriver<'_, Model, R> {
-    type Exit = TerminationReason;
+    type Exit = LoopExit;
 
     #[inline]
     async fn turn(&mut self) -> Turn<Self::Exit> {
@@ -92,7 +94,7 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
                 return Turn::Stop(self.actor.cancellation_reason());
             }
             Err(Interrupt::Flush) => return Turn::Flush,
-            Err(Interrupt::Closed) => return Turn::Closed(TerminationReason::InboxClosed),
+            Err(Interrupt::Closed) => return Turn::Closed(LoopExit::InboxClosed),
         };
 
         // Preserve the routing addresses when unwrapping a broker message.
@@ -130,10 +132,15 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
                         Box::pin(self.actor.handle_fallible_error(failure)).await;
                     }
                 } else {
-                    let reads = self.reads.get_or_insert_with(Reads::new);
-                    reads.push(pending);
-                    if reads.len() >= CONFIG.limits.concurrent_handlers_high_water_mark {
+                    let reads = self.reads.get_or_insert_default();
+                    reads.pending.push(pending);
+                    if reads.pending.len() >= CONFIG.limits.concurrent_handlers_high_water_mark {
                         return Turn::Flush;
+                    }
+                    if reads.deadline.is_none() {
+                        let last = self.last_flush.expect("an asynchronous read handler");
+                        let wait = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
+                        reads.deadline = Some(sleep_until(last + wait));
                     }
                 }
             }
@@ -157,14 +164,17 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
     }
 
     async fn flush(&mut self) {
-        if let Some(reads) = self.reads.as_mut().filter(|reads| !reads.is_empty()) {
-            // On the heap, so that waiting for mail does not reserve room for it.
-            Box::pin(self.actor.flush_read_only_handlers(reads)).await;
+        if let Some(reads) = &mut self.reads {
+            if !reads.pending.is_empty() {
+                self.actor
+                    .flush_read_only_handlers(&mut reads.pending)
+                    .await;
+            }
+            reads.deadline = None;
         }
         if let Some(last_flush) = &mut self.last_flush {
             *last_flush = Instant::now();
         }
-        self.flush_due = None;
     }
 
     async fn close(&mut self, reason: &Self::Exit) {
@@ -186,12 +196,12 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
     /// other cancellation comes from above, and one that ends the whole
     /// runtime counts even if this actor gave up as well: nothing may be
     /// started again then.
-    fn cancellation_reason(&self) -> TerminationReason {
+    fn cancellation_reason(&self) -> LoopExit {
         let runtime_ended = self.runtime.0.cancellation_token.is_cancelled();
         if self.supervision.has_given_up() && !runtime_ended {
-            TerminationReason::Escalated
+            LoopExit::Escalated
         } else {
-            TerminationReason::ParentShutdown
+            LoopExit::ParentShutdown
         }
     }
 }
@@ -201,27 +211,21 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Mo
     /// atomic flag suffices while mail is ready. Register a cancellation
     /// waker only when parking. Registration rechecks the flag under lock.
     async fn receive(&mut self) -> Result<Envelope, Interrupt> {
-        if let Some(last) = self.last_flush {
-            if self.flush_due.is_none() && self.is_reading() {
-                let wait = Duration::from_millis(CONFIG.timeouts.read_only_handler_flush);
-                self.flush_due = Some(Box::pin(sleep_until(last + wait)));
-            }
-        }
         let token = self
             .actor
             .cancellation_token
             .as_ref()
             .expect("started actor");
-        let cancelled = &mut self.cancelled;
-        let deadline = &mut self.flush_due;
+        let mut cancelled = Pin::new(&mut self.cancelled);
+        let mut deadline = self.reads.as_mut().and_then(|r| r.deadline.as_mut());
         let mut receive = pin!(self.actor.inbox.recv());
         poll_fn(|cx| {
             if token.is_cancelled() {
                 return Poll::Ready(Err(Interrupt::Cancelled));
             }
             if deadline
-                .as_mut()
-                .is_some_and(|due| due.as_mut().poll(cx).is_ready())
+                .as_deref_mut()
+                .is_some_and(|due| Pin::new(due).poll(cx).is_ready())
             {
                 return Poll::Ready(Err(Interrupt::Flush));
             }
@@ -235,11 +239,6 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedDriver<'_, Mo
             }
         })
         .await
-    }
-
-    /// Whether read-only work is still in flight.
-    fn is_reading(&self) -> bool {
-        self.reads.as_ref().is_some_and(|reads| !reads.is_empty())
     }
 
     /// Returns true for private notices. Public termination notices also go

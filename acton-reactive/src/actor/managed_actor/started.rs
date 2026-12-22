@@ -239,7 +239,8 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
             }
         }
         for failure in deferred_errors {
-            self.handle_fallible_error(failure).await;
+            // Only a failed read needs storage for asynchronous recovery.
+            Box::pin(self.handle_fallible_error(failure)).await;
         }
     }
 
@@ -491,6 +492,28 @@ async fn await_start_tasks(start_tasks: &TaskTracker, actor: &acton_ern::Ern) {
     }
 }
 
+/// The loop itself only produces these four reasons. A panic is caught at
+/// the task boundary, so a draining actor need not reserve space for a panic
+/// message across each turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoopExit {
+    Normal,
+    ParentShutdown,
+    Escalated,
+    InboxClosed,
+}
+
+impl From<LoopExit> for TerminationReason {
+    fn from(exit: LoopExit) -> Self {
+        match exit {
+            LoopExit::Normal => Self::Normal,
+            LoopExit::ParentShutdown => Self::ParentShutdown,
+            LoopExit::Escalated => Self::Escalated,
+            LoopExit::InboxClosed => Self::InboxClosed,
+        }
+    }
+}
+
 /// The termination reason a graceful stop signal calls for, or `None` if this
 /// message is not a stop signal at all.
 ///
@@ -504,13 +527,13 @@ async fn await_start_tasks(start_tasks: &TaskTracker, actor: &acton_ern::Ern) {
 ///
 /// Pure, and takes `&dyn Any` rather than an envelope, so the mapping can be
 /// tested without a running actor.
-fn graceful_stop_reason(type_id: TypeId, message: &dyn Any) -> Option<TerminationReason> {
+fn graceful_stop_reason(type_id: TypeId, message: &dyn Any) -> Option<LoopExit> {
     if type_id == TypeId::of::<CascadeTerminate>() {
-        return Some(TerminationReason::ParentShutdown);
+        return Some(LoopExit::ParentShutdown);
     }
 
     match message.downcast_ref::<SystemSignal>() {
-        Some(SystemSignal::Terminate) => Some(TerminationReason::Normal),
+        Some(SystemSignal::Terminate) => Some(LoopExit::Normal),
         _ => None,
     }
 }
@@ -667,7 +690,7 @@ mod tests {
     fn a_cascade_terminate_maps_to_parent_shutdown() {
         let signal: &dyn Any = &CascadeTerminate;
         assert_eq!(
-            graceful_stop_reason(TypeId::of::<CascadeTerminate>(), signal),
+            graceful_stop_reason(TypeId::of::<CascadeTerminate>(), signal).map(Into::into),
             Some(TerminationReason::ParentShutdown)
         );
     }
@@ -677,7 +700,7 @@ mod tests {
     fn a_terminate_signal_maps_to_normal() {
         let signal: &dyn Any = &SystemSignal::Terminate;
         assert_eq!(
-            graceful_stop_reason(TypeId::of::<SystemSignal>(), signal),
+            graceful_stop_reason(TypeId::of::<SystemSignal>(), signal).map(Into::into),
             Some(TerminationReason::Normal)
         );
     }
