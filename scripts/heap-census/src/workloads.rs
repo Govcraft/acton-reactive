@@ -18,10 +18,13 @@ pub const CASES: &[&str] = &[
     "supervised",
     "watched",
     "families",
+    "find_small",
+    "find_wide",
     "lifecycle",
     "clone",
     "send",
     "send_warm",
+    "send_only",
     "send_16",
     "send_128",
     "read_sync",
@@ -215,6 +218,53 @@ async fn families(run: &Experiment, app: &mut ActorRuntime) -> Sample {
     run.sample(profile, u64::from(run.count))
 }
 
+async fn find_child(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let parent = counter(app).await;
+    let width = if run.name == "find_small" { 1 } else { 64 };
+    let mut children = Vec::with_capacity(width);
+    for _ in 0..width {
+        let child = parent
+            .start_child(app.new_actor::<Counter>())
+            .await
+            .expect("adopt");
+        children.push((child.id(), child));
+    }
+    verify(&parent, 0).await;
+    let profile = run.begin();
+    for (id, expected) in children.iter().cycle().take(run.count as usize) {
+        assert_eq!(parent.find_child(black_box(id)).as_ref(), Some(expected));
+    }
+    run.sample(profile, u64::from(run.count))
+}
+
+// Check the completed batch without allocating a request or its reply.
+async fn send_only(run: &Experiment, app: &mut ActorRuntime) -> Sample {
+    let delivered = Arc::new(AtomicU64::new(0));
+    let observed = delivered.clone();
+    let mut actor = app.new_actor::<Counter>();
+    actor.mutate_on_sync::<Increment>(move |state, ctx| {
+        state.model.0 += ctx.message().0;
+        observed.store(state.model.0, Ordering::Relaxed);
+    });
+    register_take(&mut actor);
+    let handle = actor.start().await;
+    send_batch(&handle, Increment(1), run.count).await;
+    delivered.store(0, Ordering::Relaxed);
+    let profile = run.begin();
+    for _ in 0..run.count {
+        handle.send(black_box(Increment(1))).await;
+    }
+    // One turn per message suffices even with a turn budget of one.
+    for _ in 0..=run.count {
+        if delivered.load(Ordering::Relaxed) == u64::from(run.count) {
+            break;
+        }
+        runtime::task::yield_now().await;
+    }
+    assert_eq!(delivered.load(Ordering::Relaxed), u64::from(run.count));
+    run.sample(profile, u64::from(run.count))
+}
+
 async fn send_batch<M: acton_reactive::prelude::ActonMessage + Copy>(
     handle: &ActorHandle,
     message: M,
@@ -359,6 +409,8 @@ pub async fn measure(run: &Experiment, app: &mut ActorRuntime, runtime: &Runtime
         }
         "broadcast" | "broadcast_warm" => broadcast(run, app).await,
         "families" => families(run, app).await,
+        "find_small" | "find_wide" => find_child(run, app).await,
+        "send_only" => send_only(run, app).await,
         "send_16" => fixed_batch::<16>(run, app).await,
         "send_128" => fixed_batch::<128>(run, app).await,
         "ask_bytes" => ask_bytes(run, app).await,

@@ -41,10 +41,12 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 | `supervised` | One live child following the shared behavior, with its observer dropped |
 | `watched` | The same child with a retained `SupervisedChild` observer |
 | `families` | One live parent and its single adopted child, including the parent's registry |
+| `find_small`, `find_wide` | One verified lookup among one or 64 adopted children |
 | `lifecycle` | One actor created, started and stopped in a shared system |
 | `clone` | One handle cloned and dropped |
 | `send` | One increment processed by a synchronous mutable handler |
 | `send_warm` | The same eight-byte increment after one full batch drained |
+| `send_only` | A warmed increment checked with an atomic count, with no reply in the measurement |
 | `send_16`, `send_128` | A fixed 16- or 128-byte array in a warmed inbox |
 | `read_sync`, `read_async` | One read-only handler invocation updating a shared atomic sum |
 | `ask`, `relay` | One verified reply, direct or through a second actor |
@@ -57,7 +59,8 @@ JSON file in a DHAT viewer to trace the allocations to their call sites.
 Population cases check every actor with a request and measure before dropping
 the handles. The caller's vectors and the supervisor itself are created before
 tracing. The supervisor's growing child registry is included. Traffic cases
-reuse the actors. The send and read batches include one verification request.
+reuse the actors. The send and read batches include one verification request
+except for `send_only`. Compare it with `send_warm` to isolate that request.
 Broadcasts include a flush and a check of each subscriber's total.
 The warmed cases prime the queue with the same number of messages before
 profiling. Their live-byte counts exclude any capacity already allocated
