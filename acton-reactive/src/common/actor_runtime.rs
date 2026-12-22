@@ -302,8 +302,7 @@ impl ActorRuntime {
                 // A builder can complete between spawning and automatically
                 // publishing its IPC alias. Never republish a departed root.
                 if handle
-                    .root
-                    .as_ref()
+                    .root()
                     .is_none_or(|root| root.track(&self.0.ipc_actor_registry, name))
                 {
                     slot.insert(handle);
@@ -410,7 +409,7 @@ impl ActorRuntime {
         self.0
             .ipc_actor_registry
             .remove_if(name, |_, handle| {
-                if let Some(root) = &handle.root {
+                if let Some(root) = handle.root() {
                     root.untrack(&self.0.ipc_actor_registry, name);
                 }
                 true

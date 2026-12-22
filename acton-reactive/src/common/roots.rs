@@ -47,7 +47,7 @@ impl ActorRuntime {
             owns_names: actor.parent.is_none(),
             links: Mutex::new(Some(Links::default())),
         });
-        actor.handle.root = Some(slot.clone());
+        actor.handle.set_root(slot.clone());
         self.0.roots.insert(slot.key(), actor.handle.clone());
         actor.registration = Some(RootRegistration(slot));
         actor
@@ -105,8 +105,7 @@ impl Slot {
 
     fn owns(&self, handle: &ActorHandle) -> bool {
         handle
-            .root
-            .as_ref()
+            .root()
             .is_some_and(|entry| std::ptr::eq(self, entry.as_ref()))
     }
 

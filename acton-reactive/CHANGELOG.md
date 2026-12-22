@@ -24,12 +24,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** an `ActorHandle` is one pointer to a record that its clones
+  share. Cloning one allocates nothing and storing one takes a word, down
+  from 80 bytes plus a copy of the broker's handle. The public `broker`
+  field is now the method `broker()`, which returns `Option<&BrokerRef>`.
 - On a target without threads, `runtime::Builder::build` starts no
   workers and `spawn_blocking` runs on the driving thread. Both used to
   fail. Native targets behave as before.
 - Managed actors read `Instant` through `acton_reactive::runtime::time`.
   It is still `std::time::Instant` unless `web` is enabled on
   `wasm32-unknown-unknown`.
+
+### Removed
+
+- **Breaking:** the public `parent` field of `ActorHandle`. The runtime
+  never set it, so it was always `None`. Ask the actor itself with
+  `ManagedActor::parent`.
 
 ## [11.1.0] - 2026-12-21
 

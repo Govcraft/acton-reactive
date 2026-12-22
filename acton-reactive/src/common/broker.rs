@@ -223,7 +223,7 @@ impl Broker {
         trace!("Starting the Broker actor...");
         let mut broker_handle = broker_actor.start().await;
         // The broker needs a reference to itself to function correctly via its handle.
-        broker_handle.broker = Box::from(Some(broker_handle.clone()));
+        broker_handle.set_broker(broker_handle.clone());
         trace!("Broker started with handle ID: {}", broker_handle.id());
         broker_handle
     }
@@ -284,8 +284,7 @@ impl Broker {
         let mut entry = subscribers.entry(type_id).or_default();
         if subscriber
             .1
-            .root
-            .as_ref()
+            .root()
             .is_none_or(|slot| slot.subscribe(subscribers))
         {
             entry.replace(subscriber);

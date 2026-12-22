@@ -184,10 +184,9 @@ mod tests {
     use acton_reactive::prelude::{ActonApp, ActorHandle, ActorHandleInterface};
     use acton_reactive::runtime::mpsc::unbounded_channel;
     use acton_test::prelude::*;
-    use std::sync::Arc;
 
     /// The actor that is this star now, for the region that supervises it.
-    async fn who(region: &ActorHandle, star: u32) -> Option<Arc<ActorHandle>> {
+    async fn who(region: &ActorHandle, star: u32) -> Option<ActorHandle> {
         match region.ask(Find(star)).await {
             Ok(Found::Star(handle)) => Some(handle),
             _ => None,

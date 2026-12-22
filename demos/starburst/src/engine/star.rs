@@ -20,7 +20,6 @@ use acton_reactive::prelude::*;
 use acton_reactive::runtime::time::Instant;
 use core::ops::AddAssign;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// How far along its life a star is.
@@ -92,8 +91,8 @@ pub struct Star {
     view: Option<View>,
     // The region that supervises it, and the sky, which is the last to
     // take what nobody else is there to take.
-    region: Option<Arc<ActorHandle>>,
-    sky: Option<Arc<ActorHandle>>,
+    region: Option<ActorHandle>,
+    sky: Option<ActorHandle>,
     // The number of its cluster and how many stars that had taken in
     // before it, unless it is out in the sky.
     bound: Option<(u32, u32)>,
@@ -428,7 +427,7 @@ fn turn(actor: &mut ManagedActor<Started, Star>, watch: &Watch, now: Instant, mo
             Some(region) => carry(region, mark, gas, &mut lost).await,
             None => lost = gas,
         }
-        recover(sky.as_deref(), lost).await;
+        recover(sky.as_ref(), lost).await;
     })
 }
 
@@ -531,7 +530,7 @@ fn receive(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let keeper = model.region.clone().or_else(|| model.sky.clone());
         let turned = turn(actor, &count, now, FURTHEST);
         Box::pin(async move {
-            recover(keeper.as_deref(), gas).await;
+            recover(keeper.as_ref(), gas).await;
             turned.await;
         })
     });
@@ -580,7 +579,7 @@ fn explode(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             if let Some(region) = &region {
                 carry(region, burst, matter, &mut lost).await;
             }
-            recover(sky.as_deref(), lost).await;
+            recover(sky.as_ref(), lost).await;
             // Its region starts another in its place once this one has
             // stopped.
             tell(&me, SystemSignal::Terminate).await;
@@ -663,7 +662,7 @@ fn farewell(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
                 // A cluster that dissolved is gone before its last stars.
                 carry(&region, stopped, matter, &mut lost).await;
             }
-            recover(sky.as_deref(), lost).await;
+            recover(sky.as_ref(), lost).await;
         }
     });
 }
@@ -737,7 +736,7 @@ fn roam(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
             }
             if lost.mass() > 0.0 {
                 watch.report(Sighting::Faded(star));
-                recover(sky.as_deref(), lost).await;
+                recover(sky.as_ref(), lost).await;
             }
             tell(&me, SystemSignal::Terminate).await;
         })
@@ -776,7 +775,7 @@ fn fuse(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
                 &mut lost,
             )
             .await;
-            recover(sky.as_deref(), lost).await;
+            recover(sky.as_ref(), lost).await;
             if let Some(region) = region {
                 // Nobody is to start another star in its place.
                 if region.release(&me.id()).await.is_ok() {
@@ -800,8 +799,8 @@ pub struct Place {
     pub extent: Extent,
     // The star as it joined, or as the region formed it.
     pub first: Enrol,
-    pub region: Arc<ActorHandle>,
-    pub sky: Arc<ActorHandle>,
+    pub region: ActorHandle,
+    pub sky: ActorHandle,
     pub view: View,
     pub watch: Watch,
 }
@@ -851,7 +850,7 @@ impl Place {
             async move {
                 let arrived = Arrived {
                     star: place,
-                    handle: Arc::new(me.clone()),
+                    handle: me.clone(),
                 };
                 tell(&region, arrived).await;
             }
@@ -893,7 +892,7 @@ fn settle(star: &mut ManagedActor<Idle, Star>, watch: &Watch) {
         let gather = Gather {
             star: model.id,
             mass: model.laws.appetite(rank),
-            handle: Arc::new(me),
+            handle: me,
         };
         let region = model.region.clone();
         Reply::pending(async move {

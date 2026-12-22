@@ -10,6 +10,21 @@ Two kinds of migration live here: [upgrading between Acton versions](#upgrading-
 
 ## Upgrading Acton Reactive
 
+### 11.1.x → next major
+
+An `ActorHandle` is now one pointer that all of its clones share, so its
+two public fields are gone.
+
+| Previously | Now |
+|---|---|
+| `handle.broker.as_ref()` | `handle.broker()` |
+| `(*handle.broker).clone()` | `handle.get_broker()` |
+| `handle.parent` | `actor.parent()` on the `ManagedActor` |
+
+The runtime never set `parent` on a handle, so code that read it always
+saw `None`. An `Arc<ActorHandle>` still works and no longer saves
+anything over a plain `ActorHandle`.
+
 ### 11.0.x → 11.1.0
 
 Existing mailboxes, hosted actors and host-initiated `DeviceLink` streams

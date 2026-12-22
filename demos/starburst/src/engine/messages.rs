@@ -10,7 +10,6 @@ use crate::space::{Bulk, Gathering, Point, Well};
 use crate::stellar::{Kind, Laws};
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::time::Instant;
-use std::sync::Arc;
 
 /// A star is at the end of its feeler. Its region rings for it then. Says
 /// how often the star had laid one out by then, because one that has turned
@@ -54,7 +53,7 @@ pub struct Heed;
 /// inside it, or out of one that has no hold on it any more.
 #[acton_message]
 pub struct Move {
-    pub to: Arc<ActorHandle>,
+    pub to: ActorHandle,
     // The number of the cluster it moves into.
     pub cluster: Option<u32>,
 }
@@ -133,7 +132,7 @@ pub struct Aftershock(pub Blast);
 #[acton_message]
 pub struct Fuse {
     pub star: u32,
-    pub into: Arc<ActorHandle>,
+    pub into: ActorHandle,
 }
 
 /// A star gives everything it is to the star it met.
@@ -198,7 +197,7 @@ impl Request for Describe {
 #[acton_message]
 pub struct Arrived {
     pub star: u32,
-    pub handle: Arc<ActorHandle>,
+    pub handle: ActorHandle,
 }
 
 /// A region tells a star it started the laws, and one that it started
@@ -239,9 +238,9 @@ pub struct Find(pub u32);
 #[acton_message]
 pub enum Found {
     /// Here it is.
-    Star(Arc<ActorHandle>),
+    Star(ActorHandle),
     /// This cluster knows.
-    Within(Arc<ActorHandle>),
+    Within(ActorHandle),
     /// No star has that number.
     Nobody,
 }
@@ -255,7 +254,7 @@ impl Request for Find {
 pub struct Gather {
     pub star: u32,
     pub mass: f64,
-    pub handle: Arc<ActorHandle>,
+    pub handle: ActorHandle,
 }
 
 #[acton_message]
@@ -271,7 +270,7 @@ pub struct Fallback(pub Matter);
 #[acton_message]
 pub struct Opened {
     pub cluster: u32,
-    pub handle: Arc<ActorHandle>,
+    pub handle: ActorHandle,
 }
 
 /// A cluster tells the region around it what its stars add up to.
@@ -281,7 +280,7 @@ pub struct Roamed {
     pub hub: Gathering,
     pub closing: bool,
     // Its singularities, since those meet the ones of other clusters.
-    pub dark: Vec<(Mark, Arc<ActorHandle>)>,
+    pub dark: Vec<(Mark, ActorHandle)>,
 }
 
 /// A singularity in a cluster has laid out a new feeler, which may cross
@@ -290,7 +289,7 @@ pub struct Roamed {
 pub struct Looms {
     pub cluster: u32,
     pub mark: Mark,
-    pub handle: Arc<ActorHandle>,
+    pub handle: ActorHandle,
 }
 
 /// A cluster has gas enough for a new star and asks for a number no
@@ -351,7 +350,7 @@ pub struct Ledger {
     pub stars: f64,
     pub members: u32,
     pub bound: u32,
-    pub clusters: Vec<Arc<ActorHandle>>,
+    pub clusters: Vec<ActorHandle>,
 }
 
 impl Request for Audit {

@@ -5,6 +5,13 @@ and the `acton_test` dev dependency to 11. Align direct `acton-ern` and
 `mti` dependencies with 4 and 2 when exchanging those types. Use
 `distributed::AgentUri` or `agent-uri` 0.7 for public addresses.
 
+## Unreleased changes after 11.1
+
+An `ActorHandle` is one shared pointer. Replace `handle.broker.as_ref()`
+with `handle.broker()`. The `parent` field is gone because the runtime
+never set it. Ask the `ManagedActor` with `actor.parent()`. Store plain
+handles, since an `Arc<ActorHandle>` saves nothing.
+
 ## From 11.0.x
 
 Existing host-initiated device streams keep their APIs. Pin a minimum of

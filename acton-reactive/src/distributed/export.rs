@@ -29,7 +29,7 @@ pub(super) enum Operation {
 }
 
 enum Destination {
-    Fixed(Box<ActorHandle>),
+    Fixed(ActorHandle),
     Supervised(SupervisedChild),
     Gateway,
 }
@@ -37,13 +37,13 @@ enum Destination {
 impl Destination {
     fn current(&self) -> Result<Option<ActorHandle>, DeliveryError> {
         let handle = match self {
-            Self::Fixed(actor) => actor.as_ref().clone(),
+            Self::Fixed(actor) => actor.clone(),
             Self::Supervised(child) => child.current().ok_or(DeliveryError::Unavailable)?,
             Self::Gateway => return Ok(None),
         };
         if !handle.tracker().is_closed()
             || handle.outbox().is_closed()
-            || handle.cancellation_token.is_cancelled()
+            || handle.cancellation_token().is_cancelled()
         {
             return Err(DeliveryError::Unavailable);
         }
@@ -73,7 +73,7 @@ pub struct Export {
 impl Export {
     /// Only this incarnation can receive messages through this export.
     pub fn actor(address: &AgentUri, handle: ActorHandle) -> Self {
-        Self::new(address, Destination::Fixed(Box::new(handle)))
+        Self::new(address, Destination::Fixed(handle))
     }
 
     /// Follow a supervisor's current child, refusing calls while it is down.

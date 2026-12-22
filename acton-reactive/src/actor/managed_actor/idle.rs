@@ -165,7 +165,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     let mut msg_context = MessageContext::from_delivery(
                         concrete_msg.clone(),
                         envelope,
-                        &actor.handle.cancellation_token,
+                        actor.handle.cancellation_token(),
                     );
                     message_processor(actor, &mut msg_context)
                 } else {
@@ -225,7 +225,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     let mut msg_context = MessageContext::from_delivery(
                         concrete_msg.clone(),
                         envelope,
-                        &actor.handle.cancellation_token,
+                        actor.handle.cancellation_token(),
                     );
                     message_processor(actor, &mut msg_context);
                 } else {
@@ -287,7 +287,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                         let mut msg_context = MessageContext::from_delivery(
                             concrete_msg.clone(),
                             envelope,
-                            &actor.handle.cancellation_token,
+                            actor.handle.cancellation_token(),
                         );
                         error_handler(actor, &mut msg_context, specific_err)
                     } else {
@@ -376,7 +376,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 let mut msg_context = MessageContext::from_delivery(
                     concrete_msg.clone(),
                     envelope,
-                    &actor.handle.cancellation_token,
+                    actor.handle.cancellation_token(),
                 );
                 message_processor(actor, &mut msg_context)
             },
@@ -428,7 +428,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     let mut msg_context = MessageContext::from_delivery(
                         concrete_msg.clone(),
                         envelope,
-                        &actor.handle.cancellation_token,
+                        actor.handle.cancellation_token(),
                     );
                     message_processor(actor, &mut msg_context);
                 } else {
@@ -523,7 +523,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                 let mut msg_context = MessageContext::from_delivery(
                     concrete_msg.clone(),
                     envelope,
-                    &actor.handle.cancellation_token,
+                    actor.handle.cancellation_token(),
                 );
                 let fut = message_processor(actor, &mut msg_context);
                 Box::pin(async move {
@@ -577,7 +577,7 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
                     let mut msg_context = MessageContext::from_delivery(
                         concrete_msg.clone(),
                         envelope,
-                        &actor.handle.cancellation_token,
+                        actor.handle.cancellation_token(),
                     );
                     let fut = message_processor(actor, &mut msg_context);
                     Box::pin(async move {
@@ -823,11 +823,10 @@ impl<State: Default + Send + Debug + 'static> ManagedActor<Idle, State> {
             .unwrap_or_else(|| CONFIG.limits.actor_inbox_capacity);
         let (outbox, inbox) = channel(capacity);
         let id = config.map_or_else(Ern::default, ActorConfig::id);
-        let mut handle = ActorHandle::new(id.clone(), outbox);
         let system_broker = runtime.map(|app| &app.0.broker);
         let broker = config.map_or(system_broker, ActorConfig::get_broker);
-        *handle.broker = broker.cloned();
-        handle.executor = runtime.and_then(|app| app.0.executor.clone());
+        let executor = runtime.and_then(|app| app.0.executor.clone());
+        let handle = ActorHandle::connected(id.clone(), outbox, broker.cloned(), executor);
         Self {
             handle,
             registration: None,
