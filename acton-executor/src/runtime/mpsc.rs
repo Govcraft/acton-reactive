@@ -46,6 +46,7 @@ impl<T> Mailbox<T> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[inline]
     fn push(&self, value: T) -> Result<(), TrySendError<T>> {
         let mut queue = self.lock();
         if queue.closed {
@@ -70,8 +71,12 @@ impl<T> Mailbox<T> {
         Ok(())
     }
 
+    #[inline]
     fn pop(mut queue: MutexGuard<'_, State<T>>) -> Result<T, TryRecvError> {
         if let Some(message) = queue.messages.pop_front() {
+            if queue.writers.is_empty() {
+                return Ok(message);
+            }
             let writer = queue.writers.pop_first();
             drop(queue);
             if let Some((_, wake)) = writer {
@@ -297,17 +302,10 @@ pub struct Receiver<T>(Arc<Mailbox<T>>);
 
 impl<T> Receiver<T> {
     /// Waits for one accepted message or a drained, closed channel.
-    pub async fn recv(&mut self) -> Option<T> {
-        match self.try_recv() {
-            Ok(message) => Some(message),
-            Err(TryRecvError::Closed) => None,
-            Err(TryRecvError::Empty) => {
-                Receive {
-                    mailbox: &self.0,
-                    registered: false,
-                }
-                .await
-            }
+    pub fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
+        Receive {
+            mailbox: &self.0,
+            registered: false,
         }
     }
 
@@ -356,9 +354,26 @@ struct Receive<'a, T> {
 impl<T> Future for Receive<'_, T> {
     type Output = Option<T>;
 
+    #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let wake = cx.waker().clone();
         let mailbox = self.mailbox;
+        let queue = mailbox.lock();
+        if !queue.messages.is_empty() || queue.closed {
+            self.registered = false;
+            return Poll::Ready(Mailbox::pop(queue).ok());
+        }
+        if self.registered
+            && queue
+                .reader
+                .as_ref()
+                .is_some_and(|w| w.will_wake(cx.waker()))
+        {
+            return Poll::Pending;
+        }
+        // Cloning a foreign waker can reenter this mailbox. Recheck the
+        // queue after cloning so that a concurrent delivery is never lost.
+        drop(queue);
+        let wake = cx.waker().clone();
         let mut queue = mailbox.lock();
         if queue.messages.is_empty() && !queue.closed {
             self.registered = true;
