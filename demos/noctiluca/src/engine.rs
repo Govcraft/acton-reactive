@@ -16,6 +16,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
+/// The longest step the water takes at once.
+const STEP: Duration = Duration::from_micros(62_500);
+
 /// Tells a grid, and then each speck, how the water flows from now on.
 #[derive(Clone, Debug)]
 struct Flowing(Arc<Flow>);
@@ -184,9 +187,11 @@ impl Basin {
             for stir in stirs {
                 water.stir(stir);
             }
-            // Two short steps follow the eddies better than a long one.
-            for _ in 0..2 {
-                water.flow(*time / 2);
+            // Short steps follow the eddies better than a long one.
+            let steps = time.as_micros().div_ceil(STEP.as_micros()).max(1);
+            let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+            for _ in 0..steps {
+                water.flow(*time / steps);
             }
             says.send(water.speeds().flatten().collect()).ok();
         });

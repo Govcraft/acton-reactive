@@ -6,10 +6,12 @@
 // exactly as the actor itself does.
 
 const MOST = 1000000;
+/** How often a speck hears how the water flows, in times a second. */
+const BEATS = Math.min(16, Math.max(1, Number(new URLSearchParams(location.search).get("beats")) || 4));
 /** How long a beat lasts, in milliseconds. */
-const BEAT = 125;
-/** How many beats to have ready before they are drawn. */
-const AHEAD = 2;
+const BEAT = Math.round(1000 / BEATS);
+/** How many beats to have ready before they are drawn: a quarter of a second's worth. */
+const AHEAD = Math.max(1, Math.round(250 / BEAT));
 /** The same as LAG in flow.rs, in seconds. */
 const LAG = 0.05;
 /** How many specks one worker looks after at most. */

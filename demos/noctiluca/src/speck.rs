@@ -15,9 +15,10 @@ const FINE: f32 = 16_383.0;
 const STARTLED: f32 = 9.0;
 /// How much of its light a speck keeps over a second.
 const AFTERGLOW: f32 = 0.3;
-/// How fast eddies too small for the grid push a speck about, in heights of
-/// the sea a second.
-const JOSTLE: f32 = 0.012;
+/// How far eddies too small for the grid push a speck about in a second, in
+/// heights of the sea. As with every random walk, four times as long a time
+/// takes it twice as far.
+const JOSTLE: f32 = 0.0042;
 
 /// A speck: where it is, how fast it drifts, and how brightly it glows, from
 /// zero to one.
@@ -51,9 +52,10 @@ impl Speck {
             self.pace[1].mul_add(half, self.at[1]),
         ]);
         let mut chance = self.chance();
+        let jostle = 2.0 * JOSTLE / flow.lasts.sqrt();
         let water = [
-            (chance.roll() - 0.5).mul_add(2.0 * JOSTLE / flow.ratio, felt.speed[0]),
-            (chance.roll() - 0.5).mul_add(2.0 * JOSTLE, felt.speed[1]),
+            (chance.roll() - 0.5).mul_add(jostle / flow.ratio, felt.speed[0]),
+            (chance.roll() - 0.5).mul_add(jostle, felt.speed[1]),
         ];
         for ((at, pace), water) in self.at.iter_mut().zip(&mut self.pace).zip(water) {
             // Drag closes the gap to the water's speed. This is the exact
@@ -112,7 +114,7 @@ fn word([low, high]: [usize; 2]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{flash, Leg, Speck, AFTERGLOW, FINE, JOSTLE, STARTLED};
+    use super::{flash, Leg, Speck, AFTERGLOW, FINE, STARTLED};
     use crate::flow::{real, Flow, LAG};
     use core::time::Duration;
 
@@ -130,14 +132,14 @@ mod tests {
         // After one lag, all but 1/e of the gap is closed.
         let part = 1.0 - (-1.0_f32).exp();
         assert!(
-            0.5_f32.mul_add(-part, speck.pace[0]).abs() < JOSTLE,
+            0.5_f32.mul_add(-part, speck.pace[0]).abs() < 0.02,
             "{speck:?}"
         );
-        assert!((speck.pace[1] + part).abs() < JOSTLE, "{speck:?}");
+        assert!((speck.pace[1] + part).abs() < 0.02, "{speck:?}");
         for _ in 0..40 {
             speck.ride(&steady([0.5, -1.0], LAG));
         }
-        assert!((speck.pace[0] - 0.5).abs() < JOSTLE, "{speck:?}");
+        assert!((speck.pace[0] - 0.5).abs() < 0.02, "{speck:?}");
         assert!(speck.at.iter().all(|part| (0.0..1.0).contains(part)));
     }
 
