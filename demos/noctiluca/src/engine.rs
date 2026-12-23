@@ -9,16 +9,22 @@
 
 use crate::dice::Dice;
 use crate::flow::Flow;
-use crate::speck::{Course, Current};
+use crate::speck::{Course, Current, Span};
 use crate::water::{Stir, Water};
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::UnboundedSender;
+use acton_reactive::runtime::task::yield_now;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
 /// The longest step the water takes at once.
 const STEP: Duration = Duration::from_micros(62_500);
+
+/// How many specks hear something before they get to act on it. All specks
+/// together are far too large for the memory that a processor keeps close by,
+/// so a grid that told everybody first would have each of them fetched twice.
+const AT_ONCE: usize = 64;
 
 /// Tells a grid how the water flows from now on.
 #[derive(Clone, Debug)]
@@ -28,8 +34,8 @@ struct Flowing(Arc<Flow>);
 #[derive(Clone, Copy, Debug)]
 struct Swept {
     current: Current,
-    /// How many seconds ago the speck set out on that course.
-    after: f32,
+    /// How long the speck has kept to that course.
+    span: Span,
     /// The beat that begins now.
     beat: u16,
 }
@@ -127,10 +133,10 @@ fn habits() -> Behavior<Drifter> {
             let model = &mut drifter.model;
             let Swept {
                 current,
-                after,
+                span,
                 beat,
             } = ctx.message();
-            model.course = model.course.turn(current, *after, *beat);
+            model.course = model.course.turn(current, *span, *beat);
             if let Some(board) = &model.board {
                 board.chart(model.number, &model.course);
                 board.settle();
@@ -161,12 +167,12 @@ impl Grid {
         let beat = self.beat;
         self.beat = beat.wrapping_add(1);
         let swept = |(number, course): (usize, Course)| {
-            let after = f32::from(beat.wrapping_sub(course.since)) * now.lasts;
-            let felt = now.surprise(&course, after)?;
-            let current = now.current(before, course.place(after), &felt);
+            let span = now.lasts.times(beat.wrapping_sub(course.since));
+            let felt = now.surprise(&course, span)?;
+            let current = now.current(before, course.place(span), &felt);
             let swept = Swept {
                 current,
-                after,
+                span,
                 beat,
             };
             Some((number, swept))
@@ -214,10 +220,13 @@ impl Reach {
             }
             let specks = Arc::clone(&grid.model.specks);
             Reply::pending(async move {
-                for (number, swept) in swept {
-                    if let Some(speck) = specks.get(number) {
-                        speck.send(swept).await;
+                for some in swept.chunks(AT_ONCE) {
+                    for (number, swept) in some {
+                        if let Some(speck) = specks.get(*number) {
+                            speck.send(*swept).await;
+                        }
                     }
+                    yield_now().await;
                 }
             })
         });
@@ -342,7 +351,7 @@ mod tests {
         }
         for (now, then) in reach.board().courses().zip(begun) {
             assert_eq!(now.since, 0, "it needed to hear it once");
-            assert!((now.pace[1] - 0.4).abs() < 1e-3, "{now:?}");
+            assert!((now.pace[1] - 0.4).abs() < 0.013, "{now:?}");
             assert!((now.at[1] - then.at[1]).abs() < 1e-3, "{now:?}");
         }
         app.shutdown_all().await.expect("it stops");

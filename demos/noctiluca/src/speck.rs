@@ -26,6 +26,35 @@ const FASTEST: f32 = 2.0;
 /// second.
 const QUICKEST: f32 = 16.0;
 
+/// How long a speck has kept to its course.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    /// The time in seconds.
+    pub lasted: f32,
+    /// How much of its glow a speck has left after that.
+    pub left: f32,
+}
+
+impl Span {
+    /// So many seconds.
+    pub fn new(lasted: f32) -> Self {
+        Self {
+            lasted,
+            left: AFTERGLOW.powf(lasted),
+        }
+    }
+
+    /// So many times as long.
+    #[must_use]
+    pub fn times(self, times: u16) -> Self {
+        Self {
+            lasted: self.lasted * f32::from(times),
+            // Much cheaper than another power of a fraction.
+            left: self.left.powi(times.into()),
+        }
+    }
+}
+
 /// What the water does to a speck from now on.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Current {
@@ -53,8 +82,9 @@ pub struct Course {
 }
 
 impl Course {
-    /// Where the speck is after so many seconds.
-    pub fn place(&self, after: f32) -> [f32; 2] {
+    /// Where the speck is by now.
+    pub fn place(&self, span: Span) -> [f32; 2] {
+        let after = span.lasted;
         let along = |axis: usize| {
             let (at, pace) = (self.at[axis], self.pace[axis]);
             let mean = self.change[axis].mul_add(after / 2.0, pace);
@@ -63,30 +93,30 @@ impl Course {
         [along(0), along(1)]
     }
 
-    /// How brightly it glows after so many seconds.
-    pub fn glow(&self, after: f32) -> f32 {
-        self.glow * AFTERGLOW.powf(after)
+    /// How brightly it glows by now.
+    pub fn glow(&self, span: Span) -> f32 {
+        self.glow * span.left
     }
 
-    /// How fast the water has to flow after so many seconds for this to be
-    /// the right course still.
-    pub fn water(&self, after: f32) -> [f32; 2] {
-        let speed = |axis: usize| self.change[axis].mul_add(after + LAG, self.pace[axis]);
+    /// How fast the water has to flow now for this to be the right course
+    /// still.
+    pub fn water(&self, span: Span) -> [f32; 2] {
+        let speed = |axis: usize| self.change[axis].mul_add(span.lasted + LAG, self.pace[axis]);
         [speed(0), speed(1)]
     }
 
-    /// The course the speck takes when it hears of a current so many seconds
-    /// after it set out on this one.
+    /// The course the speck takes when it hears of a current after it has
+    /// kept to this one for so long.
     #[must_use]
-    pub fn turn(&self, current: &Current, after: f32, beat: u16) -> Self {
+    pub fn turn(&self, current: &Current, span: Span, beat: u16) -> Self {
         // It is always a little behind the water. That is the drag equation
         // of Maxey and Riley for a speck that is hardly heavier than water.
         let pace = |axis: usize| current.change[axis].mul_add(-LAG, current.speed[axis]);
         Self {
-            at: self.place(after),
+            at: self.place(span),
             pace: [pace(0), pace(1)],
             change: current.change,
-            glow: self.glow(after).max(current.flash),
+            glow: self.glow(span).max(current.flash),
             since: beat,
         }
     }
@@ -122,10 +152,11 @@ impl Course {
     }
 }
 
-/// How brightly a speck flashes when the water shears it.
-pub fn flash(shear: f32) -> f32 {
+/// How brightly a speck flashes when the water shears it, given the square of
+/// the shear.
+pub fn flash(strain: f32) -> f32 {
     // Weak shear leaves it dark.
-    let startled = (shear / STARTLED).powi(4);
+    let startled = (strain / (STARTLED * STARTLED)).powi(2);
     startled / (1.0 + startled)
 }
 
@@ -144,7 +175,7 @@ fn word([low, high]: [usize; 2]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{flash, Course, Current, AFTERGLOW, LAG, STARTLED};
+    use super::{flash, Course, Current, Span, AFTERGLOW, LAG, STARTLED};
 
     fn close(one: [f32; 2], other: [f32; 2], by: f32) -> bool {
         (one[0] - other[0]).abs() < by && (one[1] - other[1]).abs() < by
@@ -160,10 +191,10 @@ mod tests {
 
     #[test]
     fn a_speck_goes_on_by_itself_and_comes_round() {
-        assert_eq!(BEGUN.place(0.0), BEGUN.at);
-        assert!(close(BEGUN.place(0.4), [0.13, 0.998], 1e-5));
-        assert!(close(BEGUN.place(-1.0), [0.25, 0.55], 1e-5));
-        assert!((0.8_f32.mul_add(-AFTERGLOW, BEGUN.glow(1.0))).abs() < 1e-6);
+        assert_eq!(BEGUN.place(Span::new(0.0)), BEGUN.at);
+        assert!(close(BEGUN.place(Span::new(0.4)), [0.13, 0.998], 1e-5));
+        assert!(close(BEGUN.place(Span::new(-1.0)), [0.25, 0.55], 1e-5));
+        assert!((0.8_f32.mul_add(-AFTERGLOW, BEGUN.glow(Span::new(1.0)))).abs() < 1e-6);
     }
 
     #[test]
@@ -173,18 +204,18 @@ mod tests {
             change: [0.0, 2.0],
             flash: 0.1,
         };
-        let turned = BEGUN.turn(&current, 0.2, 3);
-        assert_eq!(turned.at, BEGUN.place(0.2));
+        let turned = BEGUN.turn(&current, Span::new(0.2), 3);
+        assert_eq!(turned.at, BEGUN.place(Span::new(0.2)));
         assert_eq!(turned.since, 3);
         assert!(
-            (turned.glow - BEGUN.glow(0.2)).abs() < 1e-6,
+            (turned.glow - BEGUN.glow(Span::new(0.2))).abs() < 1e-6,
             "it was brighter"
         );
         // It is slower than the water where that speeds up.
         assert!(close(turned.pace, [0.3, 2.0_f32.mul_add(-LAG, 0.1)], 1e-6));
         // Yet it knows how fast the water is.
-        assert!(close(turned.water(0.0), [0.3, 0.1], 1e-6));
-        assert!(close(turned.water(0.1), [0.3, 0.3], 1e-6));
+        assert!(close(turned.water(Span::new(0.0)), [0.3, 0.1], 1e-6));
+        assert!(close(turned.water(Span::new(0.1)), [0.3, 0.3], 1e-6));
     }
 
     #[test]
@@ -195,23 +226,31 @@ mod tests {
             ..Course::default()
         };
         for beat in 0..60 {
-            let [x, y] = course.place(0.05).map(|part| part - 0.5);
+            let [x, y] = course.place(Span::new(0.05)).map(|part| part - 0.5);
             let current = Current {
                 speed: [-5.0 * y, 5.0 * x],
                 change: [-25.0 * x, -25.0 * y],
                 flash: 0.0,
             };
-            course = course.turn(&current, 0.05, beat);
+            course = course.turn(&current, Span::new(0.05), beat);
         }
         let out = (course.at[0] - 0.5).hypot(course.at[1] - 0.5);
         assert!(out > 0.2, "it is {out} away");
     }
 
     #[test]
+    fn a_span_of_some_beats_is_as_long_as_they_are() {
+        let (three, whole) = (Span::new(0.125).times(3), Span::new(0.375));
+        assert!((three.lasted - whole.lasted).abs() < 1e-6);
+        assert!((three.left - whole.left).abs() < 1e-6);
+        assert_eq!(Span::new(0.125).times(0), Span::new(0.0));
+    }
+
+    #[test]
     fn weak_shear_leaves_a_speck_dark() {
-        assert!(flash(STARTLED / 4.0) < 0.01);
-        assert!((flash(STARTLED) - 0.5).abs() < 1e-6);
-        assert!(flash(STARTLED * 3.0) > 0.98);
+        assert!(flash((STARTLED / 4.0).powi(2)) < 0.01);
+        assert!((flash(STARTLED * STARTLED) - 0.5).abs() < 1e-6);
+        assert!(flash((STARTLED * 3.0).powi(2)) > 0.98);
     }
 
     #[test]

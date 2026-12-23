@@ -13,6 +13,9 @@ const BEATS = Math.min(16, Math.max(1, Number(new URLSearchParams(location.searc
 const BEAT = Math.round(1000 / BEATS);
 /** How many beats to have ready before they are drawn: a quarter of a second's worth. */
 const AHEAD = Math.max(1, Math.round(250 / BEAT));
+// If a beat comes late the sea has to wait for it. From then on it keeps one
+// more in hand, up to so many, and answers the pointer a little later.
+const MOST_AHEAD = AHEAD + 2;
 /** How many specks one worker looks after at most. */
 const SPECKS_A_WORKER = 84000;
 const SPECKS_A_GIGABYTE = 125000;
@@ -129,7 +132,7 @@ function resize() {
 
 /** What the graphics card keeps of one worker's specks: one buffer for each beat that may be drawn. */
 function shelf(specks) {
-  return Array.from({ length: AHEAD + 2 }, () => {
+  return Array.from({ length: MOST_AHEAD + 2 }, () => {
     const [array, buffer] = [gl.createVertexArray(), gl.createBuffer()];
     gl.bindVertexArray(array);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -172,7 +175,7 @@ function fill() {
   const seed = crypto.getRandomValues(new Uint32Array(1))[0];
   const count = Math.min(spareCores(), Math.ceil(specks / SPECKS_A_WORKER) || 1);
   const start = () => new Worker(new URL("worker.js", import.meta.url), { type: "module" });
-  const now = { specks, ratio, shoals: [], asked: 0, time: 0, last: null, pushes: [], sum: 0, begun: null };
+  const now = { specks, ratio, shoals: [], asked: 0, ahead: AHEAD, late: false, time: 0, last: null, pushes: [], sum: 0, begun: null };
   const trouble = ({ data, message }) => (data?.trouble || message) && explain(`The sea has stopped: ${data?.trouble ?? message}`);
   const ports = [];
   for (let nth = 0; nth < count; nth += 1) {
@@ -208,7 +211,7 @@ function fill() {
 
 /** Asks the water for as many beats as should be ready. */
 function ask() {
-  const wanted = Math.floor((sea.time * 1000) / BEAT) + AHEAD;
+  const wanted = Math.floor((sea.time * 1000) / BEAT) + sea.ahead;
   while (sea.asked <= wanted) {
     sea.spring.postMessage({ pushes: new Float32Array(sea.pushes.splice(0).flat()) });
     sea.asked += 1;
@@ -233,6 +236,10 @@ function draw(now) {
       stats.gaps.push(now - sea.last);
       if (next > until) stats.held += 1;
     }
+    const late = next > until;
+    // The first seconds are rough, and say little about the rest.
+    if (late && !sea.late && sea.time > 3) sea.ahead = Math.min(MOST_AHEAD, sea.ahead + 1);
+    sea.late = late;
     sea.time = Math.min(until, next);
   }
   sea.last = now;
@@ -291,7 +298,7 @@ function timed(now, { beat, times }) {
 
 function sayStats() {
   const share = (list, part) => Math.round(list.sort((a, b) => a - b)[Math.floor(list.length * part)] ?? 0);
-  const line = { at: Math.round(sea?.time ?? 0), frames: Math.round(stats.gaps.length / 10), held: stats.held };
+  const line = { at: Math.round(sea?.time ?? 0), frames: Math.round(stats.gaps.length / 10), held: stats.held, hand: sea?.ahead };
   for (const part of Object.keys(stats.done[0] ?? {})) {
     const list = stats.done.map((one) => one[part]);
     line[part] = [0.5, 0.9, 0.99].map((much) => share(list, much)).join(" / ");
@@ -306,7 +313,7 @@ function sayStats() {
   const heads = Object.keys(line);
   const rows = [heads, ...stats.log.slice(-18).map((one) => heads.map((head) => String(one[head] ?? "")))];
   const wide = heads.map((_, nth) => Math.max(...rows.map((row) => row[nth].length)));
-  board.textContent = `Milliseconds: middle / slowest tenth / slowest hundredth. A beat may take ${AHEAD * BEAT}.\n${rows.map((row) => row.map((cell, nth) => cell.padStart(wide[nth])).join("  ")).join("\n")}`;
+  board.textContent = `Milliseconds: middle / slowest tenth / slowest hundredth. A beat takes ${BEAT}, and 'hand' says how many are kept in hand.\n${rows.map((row) => row.map((cell, nth) => cell.padStart(wide[nth])).join("  ")).join("\n")}`;
 }
 if (STATS) setInterval(sayStats, 10000);
 
