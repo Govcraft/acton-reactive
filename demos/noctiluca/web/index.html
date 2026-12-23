@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Noctiluca: a sea of a million actors in a browser tab</title>
+  <meta name="description" content="A sea of Acton actors in one browser tab. Every speck is an actor that knows where it is and how fast it drifts. The water follows the Navier-Stokes equations, and glows where you stir it.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <canvas id="sea" role="img" aria-label="A dark sea seen from above. A million specks drift in it, gather in threads between slow eddies, and glow blue where the water is stirred."></canvas>
+    <header class="intro">
+      <h1>Noctiluca</h1>
+      <p class="lede">Every speck in this sea is an actor. It knows where it is and how fast it drifts, and nothing else. Another actor is the water, and tells each of them how it flows. Stir it with your pointer.</p>
+      <p class="notice" id="notice" role="status">Starting the actors.</p>
+      <dl class="note" id="note" hidden>
+        <div><dt>actors adrift</dt><dd id="adrift">0</dd></div>
+        <div><dt>messages a second</dt><dd id="rate">0</dd></div>
+        <div><dt>messages in <span id="while">0:00</span></dt><dd id="sum">0</dd></div>
+      </dl>
+    </header>
+    <label class="dial">
+      <span>Specks</span>
+      <output for="specks" id="specks-out"></output>
+      <input type="range" id="specks" min="20000" max="1000000" step="10000">
+    </label>
+    <a class="docs" hidden href="../../docs/demos/noctiluca">How this works</a>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
