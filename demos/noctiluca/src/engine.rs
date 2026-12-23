@@ -18,9 +18,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
-/// The longest step the water takes at once. At twice this it would lose a
-/// third of its liveliness.
-const STEP: Duration = Duration::from_millis(125);
+/// The longest step the water takes at once.
+const STEP: Duration = Duration::from_micros(62_500);
 
 /// How many specks hear something before they get to act on it. All specks
 /// together are far too large for the memory that a processor keeps close by,

@@ -36,7 +36,7 @@ impl Default for Climate {
         Self {
             viscosity: 5.0e-6,
             bed: 0.2,
-            wind: 0.128,
+            wind: 0.11,
             gusts: (2.5, 5.5),
             shifts: 2.5,
         }
