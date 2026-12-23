@@ -7,6 +7,7 @@
 use crate::dice::Dice;
 use crate::speck::{flash, Course, Current, Span};
 use core::time::Duration;
+use rustfft::num_complex::Complex32;
 
 /// How far the water may be from what a speck expects before it has to hear
 /// of it, in heights of the sea a second.
@@ -125,36 +126,41 @@ impl Flow {
     /// it.
     pub fn at(&self, place: [f32; 2]) -> Felt {
         let (across, down) = (real(self.across), real(self.down));
-        let x = place[0].rem_euclid(1.0) * across;
-        let y = place[1].rem_euclid(1.0) * down;
+        let (x, y) = (lap(place[0]) * across, lap(place[1]) * down);
         let (left, top) = (whole(x), whole(y));
         let (along, below) = (x.fract(), y.fract());
         let point = |column: usize, row: usize| {
             let nth = (row & (self.down - 1)) * self.across + (column & (self.across - 1));
-            self.speeds.get(nth).copied().unwrap_or_default()
+            let [wide, high] = self.speeds.get(nth).copied().unwrap_or_default();
+            Complex32::new(wide, high)
         };
         let near = [point(left, top), point(left, top + 1)];
         let far = [point(left + 1, top), point(left + 1, top + 1)];
         let upper = blend(near[0], far[0], along);
         let lower = blend(near[1], far[1], along);
-        let (west, east) = (blend(near[0], near[1], below), blend(far[0], far[1], below));
         // How the speed changes from side to side, and from top to bottom.
-        let stretch = (east[0] - west[0]) * across;
-        let slide = ((east[1] - west[1]) * across)
-            .mul_add(1.0 / self.ratio, (lower[0] - upper[0]) * down * self.ratio);
+        let aside = (blend(far[0], far[1], below) - blend(near[0], near[1], below)) * across;
+        let under = (lower - upper) * down;
+        // How fast that stretches the water one way, and how fast it slants.
+        let slant = aside.unscale(self.ratio).im + under.scale(self.ratio).re;
+        let speed = blend(upper, lower, below);
         Felt {
-            speed: blend(upper, lower, below),
-            strain: slide.mul_add(slide, 4.0 * stretch * stretch),
+            speed: [speed.re, speed.im],
+            strain: Complex32::new(2.0 * aside.re, slant).norm_sqr(),
         }
     }
 }
 
-/// The value `part` of the way from one to the other.
-fn blend(from: [f32; 2], to: [f32; 2], part: f32) -> [f32; 2] {
-    [
-        (to[0] - from[0]).mul_add(part, from[0]),
-        (to[1] - from[1]).mul_add(part, from[1]),
-    ]
+/// Where a place is when the sea is as wide and high as one. Much cheaper
+/// than a remainder.
+pub fn lap(part: f32) -> f32 {
+    part - part.floor()
+}
+
+/// The value `part` of the way from one to the other. A browser has no fast
+/// way to multiply and add in one step, so this does it in two.
+fn blend(from: Complex32, to: Complex32, part: f32) -> Complex32 {
+    from + (to - from) * part
 }
 
 #[cfg(test)]

@@ -278,10 +278,18 @@ impl Water {
     /// Takes from every wave what squeezes the water, and what friction does.
     fn calm(&mut self, time: f32) {
         let ratio = self.ratio;
+        let Climate { viscosity, bed, .. } = self.climate;
+        // What is left of a wave is the product of these for its two ways.
+        let worn = |wave: f32| (-viscosity * wave * wave * time).exp();
+        let rows: Vec<f32> = (0..self.down)
+            .map(|row| worn(tide(row, self.down)))
+            .collect();
+        let slowed = (-bed * time).exp();
         for (column, waves) in self.spare.chunks_exact_mut(self.down).enumerate() {
             let mirror = ((self.across - column) & (self.across - 1)) * self.down;
             let across = tide(column, self.across) / ratio;
-            for (row, new) in waves.iter_mut().enumerate() {
+            let left = worn(across) * slowed;
+            for ((row, new), worn) in waves.iter_mut().enumerate().zip(&rows) {
                 let wave = Complex32::new(across, tide(row, self.down));
                 let square = wave.norm_sqr();
                 let nth = column * self.down + row;
@@ -290,7 +298,7 @@ impl Water {
                 else {
                     continue;
                 };
-                let worn = (-self.climate.viscosity.mul_add(square, self.climate.bed) * time).exp();
+                let worn = left * worn;
                 // The shortest waves have no mirror of their own.
                 *new = if column * 2 == self.across || row * 2 == self.down {
                     Complex32::ZERO

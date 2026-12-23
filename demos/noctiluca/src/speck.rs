@@ -7,7 +7,7 @@
 //! anybody to go on. It keeps to its [`Course`] until it hears of a
 //! [`Current`] that takes it another way.
 
-use crate::flow::{real, whole};
+use crate::flow::{lap, real, whole};
 use core::ops::Range;
 
 /// How many seconds the water takes to win a speck over to its own speed. A
@@ -88,7 +88,7 @@ impl Course {
         let along = |axis: usize| {
             let (at, pace) = (self.at[axis], self.pace[axis]);
             let mean = self.change[axis].mul_add(after / 2.0, pace);
-            mean.mul_add(after, at).rem_euclid(1.0)
+            lap(mean.mul_add(after, at))
         };
         [along(0), along(1)]
     }
