@@ -7,7 +7,7 @@
 
 const MOST = 1000000;
 /** How often a speck hears how the water flows, in times a second. */
-const BEATS = Math.min(16, Math.max(1, Number(new URLSearchParams(location.search).get("beats")) || 4));
+const BEATS = Math.min(16, Math.max(1, Number(new URLSearchParams(location.search).get("beats")) || 8));
 /** How long a beat lasts, in milliseconds. */
 const BEAT = Math.round(1000 / BEATS);
 /** How many beats to have ready before they are drawn: a quarter of a second's worth. */
@@ -191,6 +191,7 @@ function fill() {
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.legs);
       place.beat = data.beat;
       shoal.newest = data.beat;
+      timed(now, data);
       now.sum += (data.handled - shoal.handled) >>> 0;
       shoal.handled = data.handled;
     };
@@ -225,7 +226,12 @@ function draw(now) {
   } else {
     // If the actors fall behind, the sea slows down with them.
     const until = ((newest + 1) * BEAT) / 1000 - 1e-4;
-    sea.time = Math.min(until, sea.time + Math.min(0.1, (now - sea.last) / 1000));
+    const next = sea.time + Math.min(0.1, (now - sea.last) / 1000);
+    if (STATS) {
+      stats.gaps.push(now - sea.last);
+      if (next > until) stats.held += 1;
+    }
+    sea.time = Math.min(until, next);
   }
   sea.last = now;
   const beat = Math.floor((sea.time * 1000) / BEAT);
@@ -258,6 +264,52 @@ function draw(now) {
   gl.useProgram(drawSheet.made);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
+
+// ---- How long each part takes, for ?stats ----
+
+const STATS = new URLSearchParams(location.search).has("stats");
+const stats = { beats: new Map(), done: [], gaps: [], held: 0, log: [] };
+
+/** Notes when each part of a beat was over, once the last worker is done with it. */
+function timed(now, { beat, times }) {
+  if (!STATS) return;
+  const all = stats.beats.get(beat) ?? [];
+  all.push([...times, performance.timeOrigin + performance.now()]);
+  stats.beats.set(beat, all);
+  if (all.length < now.shoals.length) return;
+  stats.beats.delete(beat);
+  const last = (nth) => Math.max(...all.map((one) => one[nth]));
+  const works = all.map((one) => one[3] - one[2]);
+  stats.done.push({
+    water: all[0][1] - all[0][0],
+    "wait for a worker": Math.max(...all.map((one) => one[2] - one[1])),
+    "specks, slowest worker": Math.max(...works),
+    "specks, middle worker": works.sort((a, b) => a - b)[works.length >> 1],
+    "way to the page": Math.max(...all.map((one) => one[4] - one[3])),
+    "whole beat": last(4) - all[0][0],
+  });
+}
+
+function sayStats() {
+  const share = (list, part) => Math.round(list.sort((a, b) => a - b)[Math.floor(list.length * part)] ?? 0);
+  const line = { at: Math.round(sea?.time ?? 0), frames: Math.round(stats.gaps.length / 10), held: stats.held };
+  for (const part of Object.keys(stats.done[0] ?? {})) {
+    const list = stats.done.map((one) => one[part]);
+    line[part] = [0.5, 0.9, 0.99].map((much) => share(list, much)).join(" / ");
+  }
+  stats.log.push(line);
+  Object.assign(stats, { done: [], gaps: [], held: 0 });
+  let board = $("stats");
+  if (!board) {
+    board = document.body.appendChild(document.createElement("pre"));
+    board.id = "stats";
+  }
+  const heads = Object.keys(line);
+  const rows = [heads, ...stats.log.slice(-18).map((one) => heads.map((head) => String(one[head] ?? "")))];
+  const wide = heads.map((_, nth) => Math.max(...rows.map((row) => row[nth].length)));
+  board.textContent = `Milliseconds: middle / slowest tenth / slowest hundredth. A beat may take ${AHEAD * BEAT}.\n${rows.map((row) => row.map((cell, nth) => cell.padStart(wide[nth])).join("  ")).join("\n")}`;
+}
+if (STATS) setInterval(sayStats, 10000);
 
 let told = null;
 function tell() {
@@ -310,6 +362,7 @@ try {
   resize();
   fill();
   window.sea = () => sea;
+  window.stats = stats;
   setInterval(tell, 1000);
   requestAnimationFrame(draw);
 } catch (error) {

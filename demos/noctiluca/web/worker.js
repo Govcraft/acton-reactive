@@ -16,32 +16,46 @@ let ports = [];
 const heard = [];
 let working = null;
 let beats = 0;
+// When the water was asked for each beat that it still owes.
+const asked = [];
+
+/** The time on a clock that all workers and the page share. */
+const clock = () => performance.timeOrigin + performance.now();
 
 function lookAtWater() {
   for (let flow = spring.flow(); flow; flow = spring.flow()) {
-    for (const port of ports) port.postMessage({ beat: beats, flow });
+    for (const port of ports) port.postMessage({ beat: beats, flow, times: [asked[0], clock()] });
     beats += 1;
+    asked.shift();
   }
+}
+
+/** Tells the grid of the next flow, if there is one. */
+function begin() {
+  working = heard.shift() ?? null;
+  if (!working) return;
+  working.times.push(clock());
+  shoal.carry(working.flow);
 }
 
 function lookAtShoal() {
   if (!shoal.ready()) return;
   if (working === null) {
-    working = heard.shift() ?? null;
-    if (working) shoal.carry(working.flow);
+    begin();
     return;
   }
   const legs = shoal.legs();
   if (!legs) return;
-  const { beat } = working;
-  working = heard.shift() ?? null;
-  if (working) shoal.carry(working.flow);
-  postMessage({ beat, legs, handled: shoal.handled(), memory: memory.buffer.byteLength }, [legs.buffer]);
+  const { beat, times } = working;
+  times.push(clock());
+  begin();
+  postMessage({ beat, times, legs, handled: shoal.handled(), memory: memory.buffer.byteLength }, [legs.buffer]);
 }
 
 addEventListener("message", async ({ data }) => {
   try {
     if (data.pushes) {
+      asked.push(clock());
       spring.onward(data.pushes);
       return;
     }

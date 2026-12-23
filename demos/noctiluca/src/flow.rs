@@ -11,6 +11,9 @@ use core::time::Duration;
 /// gather between the eddies than inside.
 pub const LAG: Duration = Duration::from_millis(50);
 
+/// How much of its glow a speck keeps over a second.
+pub const AFTERGLOW: f32 = 0.3;
+
 /// The largest whole number that is not above `value`, which has to be from
 /// zero to eight million.
 #[inline]
@@ -49,6 +52,8 @@ pub struct Flow {
     pub kept: f32,
     /// How many seconds' worth of that speed it covers by then.
     pub glide: f32,
+    /// How much of its glow a speck has left by then, if nothing shakes it.
+    pub fading: f32,
 }
 
 impl Flow {
@@ -75,6 +80,7 @@ impl Flow {
             lasts: lasts.as_secs_f32(),
             kept,
             glide: LAG.as_secs_f32() * (1.0 - kept),
+            fading: AFTERGLOW.powf(lasts.as_secs_f32()),
         })
     }
 

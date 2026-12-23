@@ -29,5 +29,6 @@ h1 { font-size: clamp(2.4rem, 5vw, 4.2rem); font-weight: 500; line-height: 1; le
 .dial { position: absolute; left: var(--gutter); bottom: var(--gutter); display: grid; grid-template-columns: auto 1fr; gap: .1rem 1rem; width: 17rem; text-shadow: 0 0 .5rem #000; }
 .dial output { text-align: right; font-variant-numeric: tabular-nums; }
 .dial input { grid-column: 1 / -1; width: 100%; accent-color: var(--glow); }
+#stats { position: absolute; z-index: 2; right: var(--gutter); top: var(--gutter); margin: 0; padding: .8rem 1rem; background: rgb(0 0 0 / .8); font: .75rem/1.5 ui-monospace, monospace; }
 .docs { position: absolute; right: var(--gutter); bottom: var(--gutter); color: var(--foam); }
 :focus-visible { outline: 2px solid var(--glow); outline-offset: 3px; }

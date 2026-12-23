@@ -13,8 +13,6 @@ const FINE: f32 = 16_383.0;
 /// How strong the shear has to be for a speck to give half its light, in
 /// changes of speed a second.
 const STARTLED: f32 = 9.0;
-/// How much of its light a speck keeps over a second.
-const AFTERGLOW: f32 = 0.3;
 /// How far eddies too small for the grid push a speck about in a second, in
 /// heights of the sea. As with every random walk, four times as long a time
 /// takes it twice as far.
@@ -66,7 +64,7 @@ impl Speck {
                 .rem_euclid(1.0);
             *pace = gap.mul_add(flow.kept, water);
         }
-        self.glow = flash(felt.shear).max(self.glow * AFTERGLOW.powf(flow.lasts));
+        self.glow = flash(felt.shear).max(self.glow * flow.fading);
         Leg {
             from,
             water,
@@ -114,8 +112,8 @@ fn word([low, high]: [usize; 2]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{flash, Leg, Speck, AFTERGLOW, FINE, STARTLED};
-    use crate::flow::{real, Flow, LAG};
+    use super::{flash, Leg, Speck, FINE, STARTLED};
+    use crate::flow::{real, Flow, AFTERGLOW, LAG};
     use core::time::Duration;
 
     fn steady(speed: [f32; 2], lasts: Duration) -> Flow {
