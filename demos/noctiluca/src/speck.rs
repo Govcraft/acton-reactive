@@ -129,7 +129,10 @@ mod tests {
         speck.ride(&steady([0.5, -1.0], LAG));
         // After one lag, all but 1/e of the gap is closed.
         let part = 1.0 - (-1.0_f32).exp();
-        assert!((speck.pace[0] - 0.5 * part).abs() < JOSTLE, "{speck:?}");
+        assert!(
+            0.5_f32.mul_add(-part, speck.pace[0]).abs() < JOSTLE,
+            "{speck:?}"
+        );
         assert!((speck.pace[1] + part).abs() < JOSTLE, "{speck:?}");
         for _ in 0..40 {
             speck.ride(&steady([0.5, -1.0], LAG));
@@ -152,7 +155,7 @@ mod tests {
             let (tau, water) = (LAG.as_secs_f32(), leg.water[axis]);
             let kept = (-lasts.as_secs_f32() / tau).exp();
             let glide = (leg.from.pace[axis] - water) * tau * (1.0 - kept);
-            let there = leg.from.at[axis] + water * lasts.as_secs_f32() + glide;
+            let there = water.mul_add(lasts.as_secs_f32(), leg.from.at[axis]) + glide;
             assert!((speck.at[axis] - there).abs() < 1e-6, "{speck:?}");
         }
     }
@@ -210,7 +213,10 @@ mod tests {
             ..Speck::default()
         };
         let leg = speck.ride(&steady([0.0; 2], Duration::from_secs(1)));
-        assert!((leg.glow - 0.8 * AFTERGLOW).abs() < 1e-6, "{leg:?}");
+        assert!(
+            0.8_f32.mul_add(-AFTERGLOW, leg.glow).abs() < 1e-6,
+            "{leg:?}"
+        );
         assert!((leg.from.glow - 0.8).abs() < 1e-6, "{leg:?}");
     }
 

@@ -42,13 +42,11 @@ impl Spring {
     /// Lets the water flow on for one beat. A push is five numbers: where,
     /// how much speed it gives both ways, and how far it reaches.
     pub fn onward(&self, pushes: &[f32]) {
-        let stirs = pushes.chunks_exact(5).filter_map(|push| match *push {
-            [x, y, across, down, reach] => Some(Stir {
-                at: [x, y],
-                push: [across, down],
-                reach,
-            }),
-            _ => None,
+        let stirs = pushes.as_chunks().0.iter();
+        let stirs = stirs.map(|&[x, y, across, down, reach]| Stir {
+            at: [x, y],
+            push: [across, down],
+            reach,
         });
         self.orders.send(stirs.collect()).ok();
     }
@@ -103,11 +101,8 @@ impl Shoal {
 
     /// Tells it how the water flows for the next beat.
     pub fn carry(&self, speeds: &[f32]) {
-        let speeds = speeds.chunks_exact(2).map(|speed| match *speed {
-            [across, down] => [across, down],
-            _ => [0.0; 2],
-        });
-        if let Some(flow) = Flow::new(self.points, self.ratio, speeds.collect(), self.beat) {
+        let speeds = speeds.as_chunks().0.to_vec();
+        if let Some(flow) = Flow::new(self.points, self.ratio, speeds, self.beat) {
             self.flows.send(flow).ok();
         }
     }
