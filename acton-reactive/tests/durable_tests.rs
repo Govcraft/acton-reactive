@@ -9,7 +9,8 @@ use std::{io, time::Duration};
 use acton_reactive::{
     distributed::{AgentUri, DeliveryError, Identity, Node, NodeConfig, PeerId, RemoteActor},
     durable::{
-        DurableActor, DurableRequest, RecordedInput, ReplicaConfig, ReplicaHandle, ReplicaRole,
+        DurableActor, DurableClient, DurableRequest, RecordedInput, ReplicaConfig, ReplicaHandle,
+        ReplicaRole,
     },
     prelude::*,
 };
@@ -126,12 +127,35 @@ impl Cluster {
             settings,
             replicas,
         };
-        cluster.remote().wait_available(WAIT).await?;
+        cluster.primary().await?;
         Ok(cluster)
     }
 
     fn remote(&self) -> RemoteActor {
         self.client.actor(&address())
+    }
+
+    /// A caller for commands that have to commit. A slow machine can hold an
+    /// extra election at any time, which makes a direct call fail.
+    fn caller(&self) -> io::Result<DurableClient<Meter>> {
+        self.client
+            .durable_actor(&address(), self.nodes.iter().map(Node::id))
+    }
+
+    /// The replica that alone offers the address. Two of them can offer it
+    /// for a moment while an election hands it over.
+    async fn primary(&self) -> anyhow::Result<PeerId> {
+        let found = runtime::time::timeout(WAIT, async {
+            loop {
+                match self.remote().wait_available(WAIT).await {
+                    Err(DeliveryError::Ambiguous) => {
+                        runtime::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    found => return found,
+                }
+            }
+        });
+        Ok(found.await??)
     }
 
     fn index(&self, peer: PeerId) -> usize {
@@ -178,20 +202,32 @@ impl Cluster {
 async fn ordered_commands_are_deduplicated_and_replay_with_their_inputs() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let mut cluster = Cluster::start(&app).await?;
-    let actor = cluster.remote();
-    assert_eq!(actor.ask(add(0, 7)).await, Err(DeliveryError::OutOfOrder));
-    assert_eq!(actor.ask(add(1, 7)).await?, (7, 4, 7));
-    assert_eq!(actor.ask(add(1, 7)).await?, (7, 4, 7));
-    assert_eq!(actor.ask(add(1, 8)).await, Err(DeliveryError::Conflict));
+    let actor = cluster.caller()?;
+    assert_eq!(
+        actor.ask(add(0, 7), WAIT).await,
+        Err(DeliveryError::OutOfOrder)
+    );
+    assert_eq!(actor.ask(add(1, 7), WAIT).await?, (7, 4, 7));
+    assert_eq!(actor.ask(add(1, 7), WAIT).await?, (7, 4, 7));
+    assert_eq!(
+        actor.ask(add(1, 8), WAIT).await,
+        Err(DeliveryError::Conflict)
+    );
     assert_eq!(
         actor
-            .ask(add(1, 7).with_input(RecordedInput::default()))
+            .ask(add(1, 7).with_input(RecordedInput::default()), WAIT)
             .await,
         Err(DeliveryError::Conflict)
     );
-    assert_eq!(actor.ask(add(3, 8)).await, Err(DeliveryError::OutOfOrder));
-    assert_eq!(actor.ask(add(2, 8)).await?, (15, 8, 14));
-    assert_eq!(actor.ask(add(1, 7)).await, Err(DeliveryError::OutOfOrder));
+    assert_eq!(
+        actor.ask(add(3, 8), WAIT).await,
+        Err(DeliveryError::OutOfOrder)
+    );
+    assert_eq!(actor.ask(add(2, 8), WAIT).await?, (15, 8, 14));
+    assert_eq!(
+        actor.ask(add(1, 7), WAIT).await,
+        Err(DeliveryError::OutOfOrder)
+    );
     cluster.synced(2).await?;
     for replica in &cluster.replicas {
         replica.shutdown().await;
@@ -202,9 +238,8 @@ async fn ordered_commands_are_deduplicated_and_replay_with_their_inputs() -> any
             .await?;
     }
     cluster.synced(2).await?;
-    actor.wait_available(WAIT).await?;
-    assert_eq!(actor.ask(add(2, 8)).await?, (15, 8, 14));
-    assert_eq!(actor.ask(add(3, 2)).await?, (17, 12, 21));
+    assert_eq!(actor.ask(add(2, 8), WAIT).await?, (15, 8, 14));
+    assert_eq!(actor.ask(add(3, 2), WAIT).await?, (17, 12, 21));
     cluster.synced(3).await?;
     for replica in &cluster.replicas {
         assert_eq!(replica.status().generation, 2);
@@ -216,15 +251,18 @@ async fn ordered_commands_are_deduplicated_and_replay_with_their_inputs() -> any
 async fn the_new_primary_restores_a_lagging_member_from_a_snapshot() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let mut cluster = Cluster::start(&app).await?;
-    let actor = cluster.remote();
-    let failed = cluster.index(actor.peer()?);
-    assert_eq!(actor.ask(add(1, 10)).await?, (10, 4, 7));
+    let actor = cluster.caller()?;
+    assert_eq!(actor.ask(add(1, 10), WAIT).await?, (10, 4, 7));
+    let failed = cluster.index(cluster.primary().await?);
     cluster.stop_node(failed).await?;
-    let successor = actor.wait_available(WAIT).await?;
+    let successor = cluster.primary().await?;
     assert_ne!(successor, cluster.nodes[failed].id());
-    assert_eq!(actor.ask(add(1, 10)).await?, (10, 4, 7));
+    assert_eq!(actor.ask(add(1, 10), WAIT).await?, (10, 4, 7));
     for seq in 2..=19 {
-        assert_eq!(actor.ask(add(seq, 1)).await?, (seq + 9, 4 * seq, 7 * seq));
+        assert_eq!(
+            actor.ask(add(seq, 1), WAIT).await?,
+            (seq + 9, 4 * seq, 7 * seq)
+        );
     }
     cluster.reconnect(&app, failed)?;
     cluster.replicas[failed] = cluster.nodes[failed]
@@ -232,8 +270,7 @@ async fn the_new_primary_restores_a_lagging_member_from_a_snapshot() -> anyhow::
         .await?;
     cluster.synced(19).await?;
     assert!(cluster.replicas[failed].status().snapshot_through >= 16);
-    actor.wait_available(WAIT).await?;
-    assert_eq!(actor.ask(add(20, 1)).await?, (29, 80, 140));
+    assert_eq!(actor.ask(add(20, 1), WAIT).await?, (29, 80, 140));
     cluster.synced(20).await?;
     app.shutdown_all().await
 }
@@ -242,15 +279,18 @@ async fn the_new_primary_restores_a_lagging_member_from_a_snapshot() -> anyhow::
 async fn an_isolated_primary_cannot_ack_a_new_command() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let mut cluster = Cluster::start(&app).await?;
-    let actor = cluster.remote();
-    assert_eq!(actor.ask(add(1, 4)).await?, (4, 4, 7));
+    let actor = cluster.caller()?;
+    assert_eq!(actor.ask(add(1, 4), WAIT).await?, (4, 4, 7));
     cluster.synced(1).await?;
-    let primary = cluster.index(actor.peer()?);
+    let peer = cluster.primary().await?;
+    let primary = cluster.index(peer);
     let followers = [(primary + 1) % 3, (primary + 2) % 3];
     for i in followers {
         cluster.stop_node(i).await?;
     }
-    let result = actor
+    let result = cluster
+        .client
+        .actor_at(peer, &address())
         .ask_with_timeout(add(2, 3), Duration::from_millis(450))
         .await;
     assert_eq!(result, Err(DeliveryError::Timeout));
@@ -264,10 +304,7 @@ async fn an_isolated_primary_cannot_ack_a_new_command() -> anyhow::Result<()> {
     cluster.replicas[primary]
         .wait_for(WAIT, |s| s.view > 0 && s.primary.is_some())
         .await?;
-    let selected = cluster.replicas[primary].status().primary.unwrap();
-    let current = cluster.client.actor_at(selected, &address());
-    current.wait_available(WAIT).await?;
-    assert_eq!(current.ask(add(2, 3)).await?, (7, 8, 14));
+    assert_eq!(actor.ask(add(2, 3), WAIT).await?, (7, 8, 14));
     cluster.synced(2).await?;
     app.shutdown_all().await
 }
@@ -276,11 +313,11 @@ async fn an_isolated_primary_cannot_ack_a_new_command() -> anyhow::Result<()> {
 async fn a_lost_journal_requires_explicit_nonvoting_recovery() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let mut cluster = Cluster::start(&app).await?;
-    let actor = cluster.remote();
-    let lost = (cluster.index(actor.peer()?) + 1) % 3;
+    let actor = cluster.caller()?;
+    let lost = (cluster.index(cluster.primary().await?) + 1) % 3;
     cluster.stop_node(lost).await?;
     for seq in 1..=12 {
-        assert_eq!(actor.ask(add(seq, 1)).await?, (seq, 4 * seq, 7 * seq));
+        assert_eq!(actor.ask(add(seq, 1), WAIT).await?, (seq, 4 * seq, 7 * seq));
     }
     cluster.reconnect(&app, lost)?;
     let mut settings = cluster.settings[lost].clone();
@@ -303,7 +340,7 @@ async fn a_lost_journal_requires_explicit_nonvoting_recovery() -> anyhow::Result
     cluster.synced(12).await?;
     assert_eq!(cluster.replicas[lost].status().generation, 2);
     assert!(cluster.replicas[lost].status().snapshot_through >= 8);
-    assert_eq!(actor.ask(add(13, 1)).await?, (13, 52, 91));
+    assert_eq!(actor.ask(add(13, 1), WAIT).await?, (13, 52, 91));
     cluster.synced(13).await?;
     cluster.replicas[lost].shutdown().await;
     assert_eq!(
@@ -334,8 +371,7 @@ impl DurableActor for RevisedMeter {
 async fn wrong_owner_membership_schema_and_corruption_fail_closed() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let cluster = Cluster::start(&app).await?;
-    let actor = cluster.remote();
-    actor.ask(add(1, 4)).await?;
+    cluster.caller()?.ask(add(1, 4), WAIT).await?;
     cluster.synced(1).await?;
     for replica in &cluster.replicas {
         replica.shutdown().await;
@@ -383,18 +419,27 @@ async fn wrong_owner_membership_schema_and_corruption_fail_closed() -> anyhow::R
 async fn a_failed_disk_write_releases_neither_votes_nor_replies() -> anyhow::Result<()> {
     let mut app = ActonApp::launch_async().await;
     let cluster = Cluster::start(&app).await?;
-    let actor = cluster.remote();
-    let primary = cluster.index(actor.peer()?);
-    assert_eq!(actor.ask(add(1, 5)).await?, (5, 4, 7));
+    let actor = cluster.caller()?;
+    assert_eq!(actor.ask(add(1, 5), WAIT).await?, (5, 4, 7));
     cluster.synced(1).await?;
+    let peer = cluster.primary().await?;
+    let primary = cluster.index(peer);
     // A preexisting staging directory makes the next atomic replacement
     // fail even with elevated permissions. The committed image is untouched.
     let blocked = cluster.settings[primary].path.with_added_extension("tmp");
     std::fs::create_dir(&blocked)?;
-    let outcome = actor.ask(add(2, 7)).await;
+    // Ask this replica alone. The others could commit the command without it.
+    let outcome = cluster
+        .client
+        .actor_at(peer, &address())
+        .ask(add(2, 7))
+        .await;
     assert!(matches!(
         outcome,
-        Err(DeliveryError::Unavailable | DeliveryError::StaleRoute | DeliveryError::NoRoute)
+        Err(DeliveryError::Unavailable
+            | DeliveryError::StaleRoute
+            | DeliveryError::NoRoute
+            | DeliveryError::NotPrimary)
     ));
     let failed = cluster.replicas[primary]
         .wait_for(WAIT, |s| s.role == ReplicaRole::Failed)
@@ -406,9 +451,7 @@ async fn a_failed_disk_write_releases_neither_votes_nor_replies() -> anyhow::Res
         .wait_for(WAIT, |s| s.view > 0 && s.primary.is_some())
         .await?;
     assert_eq!(active.committed, 1);
-    let route = cluster.client.actor_at(active.primary.unwrap(), &address());
-    route.wait_available(WAIT).await?;
-    assert_eq!(route.ask(add(2, 1)).await?, (6, 8, 14));
+    assert_eq!(actor.ask(add(2, 1), WAIT).await?, (6, 8, 14));
     app.shutdown_all().await
 }
 
@@ -469,7 +512,7 @@ async fn a_client_reaches_the_quorum_while_the_old_primary_still_advertises() ->
     );
     assert_eq!(client.ask(add(1, 42), WAIT).await?, (42, 4, 7));
     cluster.synced(1).await?;
-    let old = cluster.remote().peer()?;
+    let old = cluster.primary().await?;
     let leader = cluster.index(old);
     for (from, to, link) in &links {
         if [*from, *to].contains(&old) {
@@ -512,7 +555,7 @@ async fn a_standby_reserves_its_public_address_before_journal_creation() -> anyh
 
     let mut app = ActonApp::launch_async().await;
     let cluster = Cluster::start(&app).await?;
-    let primary = cluster.index(cluster.remote().peer()?);
+    let primary = cluster.index(cluster.primary().await?);
     let standby = (primary + 1) % 3;
     let node = &cluster.nodes[standby];
     let collision = || {
@@ -522,7 +565,7 @@ async fn a_standby_reserves_its_public_address_before_journal_creation() -> anyh
     };
     assert_eq!(node.export(collision()?), Err(DeliveryError::Duplicate));
     assert!(!cluster.nodes[primary].withdraw(&address()));
-    assert_eq!(cluster.remote().ask(add(1, 8)).await?, (8, 4, 7));
+    assert_eq!(cluster.caller()?.ask(add(1, 8), WAIT).await?, (8, 4, 7));
 
     let mut duplicate = cluster.settings[standby].clone();
     duplicate.path.set_file_name("duplicate.journal");

@@ -204,15 +204,17 @@ async fn run() -> anyhow::Result<()> {
         harness.launch(i, false).await?;
     }
     let remote = harness.client.actor(&address());
+    // Commands that have to commit follow the group through any election.
+    let caller = harness.client.durable_actor::<Meter>(&address(), group)?;
     let primary = remote.wait_available(WAIT).await?;
     let lost = group.iter().position(|id| *id == primary).unwrap();
-    assert_eq!(remote.ask(add(1, 1)).await?, (1, 4, 7));
+    assert_eq!(caller.ask(add(1, 1), WAIT).await?, (1, 4, 7));
     harness.kill(lost).await?;
     assert_ne!(remote.wait_available(WAIT).await?, primary);
-    assert_eq!(remote.ask(add(1, 1)).await?, (1, 4, 7));
+    assert_eq!(caller.ask(add(1, 1), WAIT).await?, (1, 4, 7));
     for sequence in 2..=LAST {
         assert_eq!(
-            remote.ask(add(sequence, 1)).await?,
+            caller.ask(add(sequence, 1), WAIT).await?,
             (sequence, sequence * 4, sequence * 7)
         );
     }
@@ -242,9 +244,8 @@ async fn run() -> anyhow::Result<()> {
     for i in 0..3 {
         harness.launch(i, true).await?;
     }
-    remote.wait_available(WAIT).await?;
-    assert_eq!(remote.ask(add(13, 1)).await?, (13, 52, 91));
-    assert_eq!(remote.ask(add(14, 1)).await?, (14, 56, 98));
+    assert_eq!(caller.ask(add(13, 1), WAIT).await?, (13, 52, 91));
+    assert_eq!(caller.ask(add(14, 1), WAIT).await?, (14, 56, 98));
     drop(harness);
     app.shutdown_all().await
 }
