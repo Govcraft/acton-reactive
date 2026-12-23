@@ -412,7 +412,7 @@ Read the references relevant to the task.
 | Client journals and replicated outgoing messages | `references/transactions.md` |
 | Distributed supervision, native checkpoints and Wasm | `references/placement.md` |
 | `no_std` scheduling, typed mailboxes and device links | `references/portable.md` |
-| Upgrading from 8.x, 9.x or 10.x | `references/migration.md` |
+| Upgrading from 8.x, 9.x, 10.x or 11.x | `references/migration.md` |
 
 When ordering or failure handling matters, follow the matching source
 and regression tests. In the workspace start with

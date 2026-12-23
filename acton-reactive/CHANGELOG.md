@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Actors run in a browser and in WebAssembly modules, a supervisor names its
 strategy when you create it, and an actor takes about half the memory it
-did. The compiler finds every change that an application has to make. See
+did. The compiler finds the changes that an application has to make, except
+one: a supervisor that stops itself over a child may now start again. See
 the [upgrade guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide).
 
 ### Added

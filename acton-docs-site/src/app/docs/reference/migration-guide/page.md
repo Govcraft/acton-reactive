@@ -13,7 +13,9 @@ Two kinds of migration live here: [upgrading between Acton versions](#upgrading-
 ### 11.x → 12.0.0
 
 Run `cargo add acton-reactive@12` and `cargo add --dev acton_test@12`. The
-compiler finds every change below.
+compiler finds the changes below, except that a supervisor which
+[stops itself](#a-supervisor-that-stops-itself-starts-again) may now start
+again.
 
 An `ActorHandle` is now one pointer that all of its clones share, so its
 two public fields are gone.
@@ -60,9 +62,17 @@ Types of actors that do not supervise stay as they were.
 `start_child` is the old `supervise` under a name that says what it does. The
 child stops with its parent and is never restarted.
 
-`Escalation::StopSupervisor` now reports `TerminationReason::Escalated`, and
-the supervisor's own supervisor starts it again. Add that reason to any
-`match` that names them all.
+#### A supervisor that stops itself starts again
+
+Under `Escalation::StopSupervisor` a supervisor stops when a child uses up
+its restarts. Its own supervisor now starts it again if its restart policy
+is `Permanent` or `Transient`. It used to stay down, because it reported
+`TerminationReason::ParentShutdown`, which no policy restarts. The new
+reason is `TerminationReason::Escalated`.
+
+The compiler points at a `match` that names every reason. One with a `_`
+arm still compiles, so look for those yourself. To keep such a supervisor
+down, give it `RestartPolicy::Temporary`.
 
 #### Many actors of one kind
 

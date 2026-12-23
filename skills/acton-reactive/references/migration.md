@@ -28,6 +28,11 @@ Rename `handle.supervise(child)` to `start_child`, and write
 `SupervisedChild<Supervising>` for supervisors only. Add
 `TerminationReason::Escalated` to exhaustive matches.
 
+One change compiles silently. A supervisor that stops itself under
+`Escalation::StopSupervisor` now reports `Escalated`, and its own supervisor
+restarts it under `Permanent` and `Transient`. It used to stay down. Check
+`match` arms with `_`, and use `RestartPolicy::Temporary` to keep it down.
+
 ## From 11.0.x
 
 Existing host-initiated device streams keep their APIs. Pin a minimum of
