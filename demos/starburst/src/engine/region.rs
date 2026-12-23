@@ -457,8 +457,14 @@ impl Region {
             .map(|site| site.hub.later(age).well())
             .map(|well| (length(well.field(self.hub.body.at)), well))
             .collect();
-        others.sort_by(|(a, _), (b, _)| b.total_cmp(a));
-        others.truncate(RIVALS);
+        let harder = |(a, _): &(f64, Well), (b, _): &(f64, Well)| b.total_cmp(a);
+        // A sky can hold thousands of clusters, and each asks this at every
+        // tick. Only the few that are kept need to be put in order.
+        if others.len() > RIVALS {
+            others.select_nth_unstable_by(RIVALS, harder);
+            others.truncate(RIVALS);
+        }
+        others.sort_by(harder);
         others.into_iter().map(|(_, well)| well).collect()
     }
 
