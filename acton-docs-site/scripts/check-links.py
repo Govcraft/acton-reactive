@@ -34,8 +34,9 @@ USER_AGENT = (
     "Chrome/126.0 Safari/537.36 acton-docs-linkcheck"
 )
 SKIP_SCHEMES = ("mailto:", "tel:", "javascript:", "data:")
-# Hosts that block anonymous or scripted requests; a 403/429 from them is not a dead link.
-BOT_HOSTILE_STATUSES = {403, 429, 503, 999}
+# Hosts that block anonymous or scripted requests; these answers are not dead links.
+# eLife can answer a scripted GET with 406 and a HEAD for the same page with 200.
+BOT_HOSTILE_STATUSES = {403, 406, 429, 503, 999}
 
 
 class LinkExtractor(HTMLParser):
