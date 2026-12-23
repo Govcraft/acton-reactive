@@ -27,7 +27,7 @@ struct Onward {
     time: Duration,
 }
 
-/// Where the specks leave the ways they take, three words for each.
+/// Where the specks leave the ways they take, four words for each.
 #[derive(Debug)]
 pub struct Board {
     words: Vec<AtomicU32>,
@@ -37,7 +37,7 @@ pub struct Board {
 
 impl Board {
     fn new(specks: u32) -> Self {
-        let words = usize::try_from(specks).unwrap_or(0) * 3;
+        let words = usize::try_from(specks).unwrap_or(0) * 4;
         Self {
             words: (0..words).map(|_| AtomicU32::new(0)).collect(),
             landed: AtomicU32::new(0),
@@ -45,10 +45,10 @@ impl Board {
         }
     }
 
-    fn write(&self, number: u32, leg: [u32; 3]) {
+    fn write(&self, number: u32, leg: [u32; 4]) {
         let first = usize::try_from(number)
             .unwrap_or(usize::MAX)
-            .saturating_mul(3);
+            .saturating_mul(4);
         for (place, word) in self.words.iter().skip(first).zip(leg) {
             place.store(word, Ordering::Relaxed);
         }
@@ -59,7 +59,7 @@ impl Board {
     /// The new ways of all the specks, once each of them has left one.
     pub fn read(&self) -> Option<Vec<u32>> {
         let landed = self.landed.load(Ordering::Acquire);
-        if usize::try_from(landed).ok()? * 3 < self.words.len() || landed == 0 {
+        if usize::try_from(landed).ok()? * 4 < self.words.len() || landed == 0 {
             return None;
         }
         self.landed.store(0, Ordering::Relaxed);
@@ -119,7 +119,7 @@ impl Reach {
             drifter.model = Drifter {
                 speck: Speck {
                     at: [dice.roll(), dice.roll()],
-                    pace: [0.0; 2],
+                    ..Speck::default()
                 },
                 number,
                 board: Some(Arc::clone(&board)),
@@ -227,13 +227,13 @@ mod tests {
         let reach = Reach::open(&mut app, 500, 4).await;
         let mut last = Vec::new();
         for round in 1..=6 {
-            let flow = Flow::new(4, 4, vec![[0.1, 0.0]; 16], BEAT).expect("it fits");
+            let flow = Flow::new((4, 4), 1.0, vec![[0.1, 0.0]; 16], BEAT).expect("it fits");
             reach.carry(flow).await;
             let ways = legs(&reach).await;
-            assert_eq!(ways.len(), 1500);
+            assert_eq!(ways.len(), 2000);
             assert_eq!(reach.board().handled(), round * 501);
-            let moved = ways.iter().zip(&last).step_by(3).filter(|(a, b)| a != b);
-            assert_eq!(moved.count(), last.len() / 3, "each of them drifts");
+            let moved = ways.iter().zip(&last).step_by(4).filter(|(a, b)| a != b);
+            assert_eq!(moved.count(), last.len() / 4, "each of them drifts");
             last = ways;
         }
         app.shutdown_all().await.expect("it stops");

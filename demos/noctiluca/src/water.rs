@@ -34,9 +34,9 @@ pub struct Climate {
 impl Default for Climate {
     fn default() -> Self {
         Self {
-            viscosity: 1.0e-5,
-            bed: 0.12,
-            wind: 0.055,
+            viscosity: 5.0e-6,
+            bed: 0.2,
+            wind: 0.11,
             gusts: (2.5, 5.5),
             shifts: 2.5,
         }

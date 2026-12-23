@@ -7,9 +7,9 @@
 use core::time::Duration;
 
 /// How long the water takes to win a speck over to its own speed. A speck is
-/// a little heavier than water, so an eddy throws it out, and the specks
-/// gather in threads between the eddies.
-pub const LAG: Duration = Duration::from_millis(220);
+/// a little heavier than water, so eddies throw it out, and more of them
+/// gather between the eddies than inside.
+pub const LAG: Duration = Duration::from_millis(50);
 
 /// The largest whole number that is not above `value`, which has to be from
 /// zero to eight million.
@@ -25,12 +25,24 @@ pub fn real(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
+/// What a speck feels of the water around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Felt {
+    /// How fast the water flows, in parts of the sea a second.
+    pub speed: [f32; 2],
+    /// How much faster it flows one height of the sea further on, once what
+    /// only turns the speck is left out.
+    pub shear: f32,
+}
+
 /// The flow of the water, on a grid of points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
     across: usize,
     down: usize,
     speeds: Vec<[f32; 2]>,
+    /// How many times as wide as high the sea is.
+    pub ratio: f32,
     /// How many seconds it lasts.
     pub lasts: f32,
     /// How much of its own speed a speck has left after that.
@@ -41,10 +53,15 @@ pub struct Flow {
 
 impl Flow {
     /// A flow on so many points across and down, both powers of two, that
-    /// lasts for a while.
+    /// lasts for a while. The sea is `ratio` times as wide as it is high.
     ///
     /// Returns nothing if there are not as many speeds as points.
-    pub fn new(across: usize, down: usize, speeds: Vec<[f32; 2]>, lasts: Duration) -> Option<Self> {
+    pub fn new(
+        (across, down): (usize, usize),
+        ratio: f32,
+        speeds: Vec<[f32; 2]>,
+        lasts: Duration,
+    ) -> Option<Self> {
         let fits = across.is_power_of_two() && down.is_power_of_two();
         if !fits || speeds.len() != across * down {
             return None;
@@ -54,26 +71,38 @@ impl Flow {
             across,
             down,
             speeds,
+            ratio,
             lasts: lasts.as_secs_f32(),
             kept,
             glide: LAG.as_secs_f32() * (1.0 - kept),
         })
     }
 
-    /// The speed of the water at a place, blended from the four points
-    /// around it.
-    pub fn at(&self, place: [f32; 2]) -> [f32; 2] {
-        let x = place[0].rem_euclid(1.0) * real(self.across);
-        let y = place[1].rem_euclid(1.0) * real(self.down);
+    /// What a speck feels at a place, blended from the four points around
+    /// it.
+    pub fn at(&self, place: [f32; 2]) -> Felt {
+        let (across, down) = (real(self.across), real(self.down));
+        let x = place[0].rem_euclid(1.0) * across;
+        let y = place[1].rem_euclid(1.0) * down;
         let (left, top) = (whole(x), whole(y));
         let (along, below) = (x.fract(), y.fract());
         let point = |column: usize, row: usize| {
             let nth = (row & (self.down - 1)) * self.across + (column & (self.across - 1));
             self.speeds.get(nth).copied().unwrap_or_default()
         };
-        let upper = blend(point(left, top), point(left + 1, top), along);
-        let lower = blend(point(left, top + 1), point(left + 1, top + 1), along);
-        blend(upper, lower, below)
+        let near = [point(left, top), point(left, top + 1)];
+        let far = [point(left + 1, top), point(left + 1, top + 1)];
+        let upper = blend(near[0], far[0], along);
+        let lower = blend(near[1], far[1], along);
+        let (west, east) = (blend(near[0], near[1], below), blend(far[0], far[1], below));
+        // How the speed changes from side to side, and from top to bottom.
+        let stretch = (east[0] - west[0]) * across;
+        let slide = ((east[1] - west[1]) * across)
+            .mul_add(1.0 / self.ratio, (lower[0] - upper[0]) * down * self.ratio);
+        Felt {
+            speed: blend(upper, lower, below),
+            shear: (2.0 * stretch).hypot(slide),
+        }
     }
 }
 
@@ -106,9 +135,9 @@ mod tests {
     #[test]
     fn a_flow_is_exact_on_its_points_even_between_them_and_goes_round() {
         let speeds = (0..32).map(|nth| [real(nth % 8), real(nth / 8)]).collect();
-        let flow = Flow::new(8, 4, speeds, Duration::from_millis(125)).expect("it fits");
+        let flow = Flow::new((8, 4), 1.0, speeds, Duration::from_millis(125)).expect("it fits");
         let near = |place, expected: [f32; 2]| {
-            let found = flow.at(place);
+            let found = flow.at(place).speed;
             let off = (found[0] - expected[0]).abs() + (found[1] - expected[1]).abs();
             assert!(off < 1e-4, "{place:?}: {found:?}, not {expected:?}");
         };
@@ -122,7 +151,23 @@ mod tests {
     #[test]
     fn a_flow_needs_a_speed_for_every_point() {
         let second = Duration::from_secs(1);
-        assert_eq!(Flow::new(4, 4, vec![[0.0; 2]; 15], second), None);
-        assert_eq!(Flow::new(3, 4, vec![[0.0; 2]; 12], second), None);
+        assert_eq!(Flow::new((4, 4), 1.0, vec![[0.0; 2]; 15], second), None);
+        assert_eq!(Flow::new((3, 4), 1.0, vec![[0.0; 2]; 12], second), None);
+    }
+
+    #[test]
+    fn sliding_layers_shear_a_speck_but_turning_water_does_not() {
+        let feel = |ratio: f32, speed: fn(f32, f32) -> [f32; 2]| {
+            let speeds = (0..256)
+                .map(|nth| speed(real(nth % 16) / 16.0, real(nth / 16) / 16.0))
+                .collect();
+            let flow = Flow::new((16, 16), ratio, speeds, Duration::from_secs(1));
+            flow.expect("it fits").at([0.53, 0.47]).shear
+        };
+        // The top flows slower than the bottom, by 3 parts a second. In a
+        // sea twice as wide, that is 6 heights.
+        assert!((feel(2.0, |_, y| [3.0 * y, 0.0]) - 6.0).abs() < 1e-3);
+        assert!((feel(2.0, |x, _| [0.0, 3.0 * x]) - 1.5).abs() < 1e-3);
+        assert!(feel(1.0, |x, y| [3.0 * y, -3.0 * x]) < 1e-3);
     }
 }

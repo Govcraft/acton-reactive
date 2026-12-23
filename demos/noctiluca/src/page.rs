@@ -64,17 +64,17 @@ impl Spring {
 pub struct Shoal {
     flows: UnboundedSender<Flow>,
     board: Arc<OnceLock<Arc<Board>>>,
-    across: usize,
-    down: usize,
+    points: (usize, usize),
+    ratio: f32,
     beat: Duration,
 }
 
 #[wasm_bindgen]
 impl Shoal {
     /// Starts so many specks, which hear of water on so many points every
-    /// `beat` milliseconds.
+    /// `beat` milliseconds. The sea is `ratio` times as wide as it is high.
     #[wasm_bindgen(constructor)]
-    pub fn open(specks: u32, seed: u32, across: u32, down: u32, beat: u32) -> Self {
+    pub fn open(specks: u32, seed: u32, across: u32, down: u32, ratio: f32, beat: u32) -> Self {
         let points = |count| usize::try_from(count).unwrap_or(1);
         let (flows, mut heard) = unbounded_channel::<Flow>();
         let board = Arc::new(OnceLock::new());
@@ -90,8 +90,8 @@ impl Shoal {
         Self {
             flows,
             board,
-            across: points(across),
-            down: points(down),
+            points: (points(across), points(down)),
+            ratio,
             beat: Duration::from_millis(u64::from(beat)),
         }
     }
@@ -107,12 +107,12 @@ impl Shoal {
             [across, down] => [across, down],
             _ => [0.0; 2],
         });
-        if let Some(flow) = Flow::new(self.across, self.down, speeds.collect(), self.beat) {
+        if let Some(flow) = Flow::new(self.points, self.ratio, speeds.collect(), self.beat) {
             self.flows.send(flow).ok();
         }
     }
 
-    /// The ways all its specks take in this beat, three words each, once
+    /// The ways all its specks take in this beat, four words each, once
     /// every one of them has said so.
     pub fn legs(&self) -> Option<Vec<u32>> {
         self.board.get()?.read()

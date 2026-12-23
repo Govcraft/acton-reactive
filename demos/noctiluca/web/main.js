@@ -11,14 +11,20 @@ const BEAT = 125;
 /** How many beats to have ready before they are drawn. */
 const AHEAD = 2;
 /** The same as LAG in flow.rs, in seconds. */
-const LAG = 0.22;
+const LAG = 0.05;
 /** How many specks one worker looks after at most. */
 const SPECKS_A_WORKER = 84000;
 const SPECKS_A_GIGABYTE = 125000;
 const SPECKS_IN_HAND = 60000;
 const WORKERS = 12;
+/** How much of the speed of a hand the water takes up. */
+const GRIP = 0.35;
+/** The highest speed it takes up, in heights of the sea a second. */
+const RUSH = 1.5;
+/** How far from the pointer it does, in heights. */
+const REACH = 0.03;
 /** Bytes a speck says for each beat. */
-const LEG = 12;
+const LEG = 16;
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("sea");
@@ -37,49 +43,47 @@ const fitting = () => Math.min(matchMedia("(pointer: coarse)").matches ? SPECKS_
 
 // ---- Drawing ----
 
+// The light of all the specks is added up first, the dim and the flashing
+// apart. Then each of the two sums gets its colour.
+
 const SPECK_VERTEX = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_from;
 layout(location = 1) in vec4 a_speeds;
-uniform float u_since;
+layout(location = 2) in vec2 a_glow;
+// How many seconds' worth of the water's speed and of its own a speck has
+// covered by now, and which part of the beat is over.
+uniform vec3 u_since;
 uniform float u_ratio;
 uniform float u_size;
 uniform float u_light;
-out vec3 v_light;
-const float LAG = ${LAG};
+out vec2 v_light;
 void main() {
   // Speeds come as 0..1 for -2..2 parts of the sea a second.
   vec4 speeds = a_speeds * (65535.0 / 16383.0) - 2.0;
-  vec2 pace = speeds.xy, water = speeds.zw;
-  float kept = exp(-u_since / LAG);
-  vec2 at = fract(a_from + water * u_since + (pace - water) * LAG * (1.0 - kept));
+  vec2 at = fract(a_from + speeds.zw * u_since.x + speeds.xy * u_since.y);
   gl_Position = vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
   gl_PointSize = u_size;
-  // How hard the water pulls at it, and how fast it goes, in heights.
-  vec2 heights = vec2(u_ratio, 1.0);
-  float pull = length((water - pace) * kept * heights) / LAG;
-  float fast = length((water + (pace - water) * kept) * heights);
-  float glow = pull * pull * 5.0;
-  v_light = u_light * (vec3(0.10, 0.16, 0.20) + vec3(0.05, 0.22, 0.30) * fast * 4.0 + vec3(0.03, 0.42, 1.0) * glow);
+  vec2 fast = speeds.zw * vec2(u_ratio, 1.0);
+  // Fast water looks a little lighter than calm water.
+  v_light = u_light * vec2(0.55 + min(4.0 * dot(fast, fast), 0.9), mix(a_glow.x, a_glow.y, u_since.z));
 }`;
 const SPECK_FRAGMENT = `#version 300 es
-precision highp float;
-in vec3 v_light;
+precision mediump float;
+in vec2 v_light;
 out vec4 light;
-void main() { light = vec4(v_light, 1.0); }`;
+void main() { light = vec4(v_light, 0.0, 1.0); }`;
 const SHEET_VERTEX = `#version 300 es
-out vec2 v_at;
-void main() { v_at = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(v_at * 2.0 - 1.0, 0.0, 1.0); }`;
+void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0); }`;
 const SHEET_FRAGMENT = `#version 300 es
 precision highp float;
-in vec2 v_at;
 uniform sampler2D u_light;
 out vec4 color;
 void main() {
-  vec3 light = texture(u_light, v_at).rgb;
+  vec2 sum = texelFetch(u_light, ivec2(gl_FragCoord.xy), 0).rg;
+  vec3 light = sum.r * vec3(0.004, 0.030, 0.085) + sum.g * vec3(0.030, 0.42, 1.10);
   // Strong light turns white, as it does on film and in the eye.
-  float strength = max(light.r, max(light.g, light.b));
-  light += max(0.0, strength - 1.2) * vec3(0.35, 0.30, 0.1);
+  light += max(0.0, light.b - 1.6) * vec3(0.30, 0.25, 0.0);
   color = vec4(pow(1.0 - exp(-light), vec3(1.0 / 2.2)), 1.0);
 }`;
 
@@ -112,7 +116,7 @@ function resize() {
   sheet.texture ??= gl.createTexture();
   sheet.frame ??= gl.createFramebuffer();
   gl.bindTexture(gl.TEXTURE_2D, sheet.texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, wide, high, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, wide, high, 0, gl.RG, gl.HALF_FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.frame);
@@ -130,6 +134,8 @@ function shelf(specks) {
     gl.vertexAttribPointer(0, 2, gl.UNSIGNED_SHORT, true, LEG, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, true, LEG, 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_SHORT, true, LEG, 12);
     return { array, buffer, beat: -1 };
   });
 }
@@ -170,7 +176,7 @@ function fill() {
     const { port1, port2 } = new MessageChannel();
     ports.push(port1);
     const shoal = { worker: start(), specks: mine, shelf: shelf(mine), newest: -1, ready: false, handled: 0, memory: 0 };
-    shoal.worker.postMessage({ module, ports: [port2], shoal: [mine, (seed + nth * 7919) >>> 0, across, down, BEAT] }, [port2]);
+    shoal.worker.postMessage({ module, ports: [port2], shoal: [mine, (seed + nth * 7919) >>> 0, across, down, ratio, BEAT] }, [port2]);
     shoal.worker.onerror = trouble;
     shoal.worker.onmessage = (event) => {
       const { data } = event;
@@ -230,7 +236,10 @@ function draw(now) {
   gl.blendFunc(gl.ONE, gl.ONE);
   gl.useProgram(drawSpecks.made);
   const size = Math.max(1, Math.round(canvas.height / 1100));
-  gl.uniform1f(drawSpecks.at.u_since, sea.time - (beat * BEAT) / 1000);
+  // Drag closes the gap between a speck's speed and the water's.
+  const since = sea.time - (beat * BEAT) / 1000;
+  const glide = LAG * (1 - Math.exp(-since / LAG));
+  gl.uniform3f(drawSpecks.at.u_since, since - glide, glide, (since * 1000) / BEAT);
   gl.uniform1f(drawSpecks.at.u_ratio, sea.ratio);
   gl.uniform1f(drawSpecks.at.u_size, size);
   // As bright as a whole, however many there are and however large the page.
@@ -267,11 +276,21 @@ canvas.addEventListener("pointermove", (event) => {
   const box = canvas.getBoundingClientRect();
   const at = [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height];
   const was = hands.get(event.pointerId);
-  hands.set(event.pointerId, at);
+  hands.set(event.pointerId, { at, when: event.timeStamp });
   if (!was || !sea) return;
-  const moved = [(at[0] - was[0]) * sea.ratio, at[1] - was[1]];
-  // A hand drags along what it touches.
-  sea.pushes.push([(at[0] + was[0]) / 2, (at[1] + was[1]) / 2, moved[0] * 5, moved[1] * 5, 0.035]);
+  const seconds = (event.timeStamp - was.when) / 1000;
+  const moved = [(at[0] - was.at[0]) * sea.ratio, at[1] - was.at[1]];
+  const far = Math.hypot(...moved);
+  if (!far || seconds <= 0 || seconds > 0.2) return;
+  // A hand drags the water along on the whole way it takes. The pushes
+  // overlap, so each gets its share.
+  const steps = Math.ceil(far / REACH);
+  const share = Math.min(RUSH, (GRIP * far) / seconds) / far / REACH / 1.8;
+  const push = moved.map((way) => (way * share * far) / steps);
+  for (let step = 0.5; step < steps; step += 1) {
+    const part = step / steps;
+    sea.pushes.push([was.at[0] + (at[0] - was.at[0]) * part, was.at[1] + (at[1] - was.at[1]) * part, ...push, REACH]);
+  }
 });
 for (const gone of ["pointerleave", "pointercancel"]) canvas.addEventListener(gone, (event) => hands.delete(event.pointerId));
 slider.addEventListener("input", () => ($("specks-out").textContent = whole.format(slider.value)));

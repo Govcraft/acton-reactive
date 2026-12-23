@@ -1,17 +1,31 @@
-//! What one speck knows, and how it drifts.
+//! What one speck knows, and how it drifts and glows.
+//!
+//! The specks are Noctiluca, the sea sparkle: single cells that drift with
+//! the water and flash blue when it shears them.
 
+use crate::dice::Dice;
 use crate::flow::{whole, Flow};
 
 /// The highest speed that can be told, in parts of the sea a second.
 pub const FASTEST: f32 = 2.0;
 /// How many steps a speed is told in for one part of the sea a second.
 const FINE: f32 = 16_383.0;
+/// How strong the shear has to be for a speck to give half its light, in
+/// changes of speed a second.
+const STARTLED: f32 = 9.0;
+/// How much of its light a speck keeps over a second.
+const AFTERGLOW: f32 = 0.3;
+/// How fast eddies too small for the grid push a speck about, in heights of
+/// the sea a second.
+const JOSTLE: f32 = 0.012;
 
-/// A speck: where it is, and how fast it drifts.
+/// A speck: where it is, how fast it drifts, and how brightly it glows, from
+/// zero to one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Speck {
     pub at: [f32; 2],
     pub pace: [f32; 2],
+    pub glow: f32,
 }
 
 /// The way a speck takes until it next hears from the grid. This is all the
@@ -21,6 +35,8 @@ pub struct Leg {
     pub from: Speck,
     /// How fast the water flows that carries it.
     pub water: [f32; 2],
+    /// How brightly it glows at the end.
+    pub glow: f32,
 }
 
 impl Speck {
@@ -30,10 +46,15 @@ impl Speck {
         let from = *self;
         // It feels the water where it will be half way.
         let half = flow.lasts / 2.0;
-        let water = flow.at([
+        let felt = flow.at([
             self.pace[0].mul_add(half, self.at[0]),
             self.pace[1].mul_add(half, self.at[1]),
         ]);
+        let mut chance = self.chance();
+        let water = [
+            (chance.roll() - 0.5).mul_add(2.0 * JOSTLE / flow.ratio, felt.speed[0]),
+            (chance.roll() - 0.5).mul_add(2.0 * JOSTLE, felt.speed[1]),
+        ];
         for ((at, pace), water) in self.at.iter_mut().zip(&mut self.pace).zip(water) {
             // Drag closes the gap to the water's speed. This is the exact
             // answer for water that flows evenly.
@@ -43,21 +64,43 @@ impl Speck {
                 .rem_euclid(1.0);
             *pace = gap.mul_add(flow.kept, water);
         }
-        Leg { from, water }
+        self.glow = flash(felt.shear).max(self.glow * AFTERGLOW.powf(flow.lasts));
+        Leg {
+            from,
+            water,
+            glow: self.glow,
+        }
+    }
+
+    /// Dice of its own. No two specks are in the same state, so what a speck
+    /// knows already is as good as a random number.
+    fn chance(&self) -> Dice {
+        let bits = |value: f32| u64::from(value.to_bits());
+        Dice::new(bits(self.at[0]) << 32 ^ bits(self.at[1]) ^ bits(self.pace[0]) << 16)
     }
 }
 
+/// How brightly a speck flashes when the water shears it.
+fn flash(shear: f32) -> f32 {
+    // Weak shear leaves it dark.
+    let startled = (shear / STARTLED).powi(4);
+    startled / (1.0 + startled)
+}
+
 impl Leg {
-    /// The leg in three words: the place, the pace and the water's speed,
-    /// each as two numbers of 16 bits, the first in the lower half.
-    pub fn packed(&self) -> [u32; 3] {
+    /// The leg in four words: the place, the pace, the water's speed, and
+    /// the glow at the beginning and at the end. Each is two numbers of 16
+    /// bits, the first in the lower half.
+    pub fn packed(&self) -> [u32; 4] {
         let place = |part: f32| whole(part.mul_add(65_536.0, 0.5)) & 0xffff;
         let speed =
             |speed: f32| whole((speed.clamp(-FASTEST, FASTEST) + FASTEST).mul_add(FINE, 0.5));
+        let light = |glow: f32| whole(glow.clamp(0.0, 1.0).mul_add(65_535.0, 0.5));
         [
             word(self.from.at.map(place)),
             word(self.from.pace.map(speed)),
             word(self.water.map(speed)),
+            word([self.from.glow, self.glow].map(light)),
         ]
     }
 }
@@ -69,56 +112,69 @@ fn word([low, high]: [usize; 2]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Leg, Speck, FINE};
-    use crate::flow::{Flow, LAG};
+    use super::{flash, Leg, Speck, AFTERGLOW, FINE, JOSTLE, STARTLED};
+    use crate::flow::{real, Flow, LAG};
     use core::time::Duration;
 
     fn steady(speed: [f32; 2], lasts: Duration) -> Flow {
-        Flow::new(4, 4, vec![speed; 16], lasts).expect("it fits")
+        Flow::new((4, 4), 1.0, vec![speed; 16], lasts).expect("it fits")
     }
 
     #[test]
     fn a_speck_takes_up_the_speed_of_the_water() {
         let mut speck = Speck {
             at: [0.5, 0.5],
-            pace: [0.0, 0.0],
+            ..Speck::default()
         };
-        speck.ride(&steady([0.1, -0.2], LAG));
+        speck.ride(&steady([0.5, -1.0], LAG));
         // After one lag, all but 1/e of the gap is closed.
         let part = 1.0 - (-1.0_f32).exp();
-        assert!(
-            0.1_f32.mul_add(-part, speck.pace[0]).abs() < 1e-6,
-            "{speck:?}"
-        );
-        assert!(
-            0.2_f32.mul_add(part, speck.pace[1]).abs() < 1e-6,
-            "{speck:?}"
-        );
+        assert!((speck.pace[0] - 0.5 * part).abs() < JOSTLE, "{speck:?}");
+        assert!((speck.pace[1] + part).abs() < JOSTLE, "{speck:?}");
         for _ in 0..40 {
-            speck.ride(&steady([0.1, -0.2], LAG));
+            speck.ride(&steady([0.5, -1.0], LAG));
         }
-        assert!((speck.pace[0] - 0.1).abs() < 1e-6, "{speck:?}");
+        assert!((speck.pace[0] - 0.5).abs() < JOSTLE, "{speck:?}");
         assert!(speck.at.iter().all(|part| (0.0..1.0).contains(part)));
     }
 
     #[test]
-    fn many_short_rides_lead_where_one_long_one_does() {
-        let begun = Speck {
+    fn a_speck_goes_where_its_leg_says() {
+        let mut speck = Speck {
             at: [0.2, 0.7],
             pace: [0.4, 0.1],
+            glow: 0.0,
         };
-        let (mut once, mut often) = (begun, begun);
-        once.ride(&steady([-0.1, 0.05], Duration::from_millis(400)));
-        for _ in 0..8 {
-            often.ride(&steady([-0.1, 0.05], Duration::from_millis(50)));
-        }
+        let lasts = Duration::from_millis(125);
+        let leg = speck.ride(&steady([-0.1, 0.05], lasts));
         for axis in 0..2 {
-            assert!(
-                (once.at[axis] - often.at[axis]).abs() < 1e-5,
-                "{once:?} {often:?}"
-            );
-            assert!((once.pace[axis] - often.pace[axis]).abs() < 1e-5);
+            // The page works this out for every frame.
+            let (tau, water) = (LAG.as_secs_f32(), leg.water[axis]);
+            let kept = (-lasts.as_secs_f32() / tau).exp();
+            let glide = (leg.from.pace[axis] - water) * tau * (1.0 - kept);
+            let there = leg.from.at[axis] + water * lasts.as_secs_f32() + glide;
+            assert!((speck.at[axis] - there).abs() < 1e-6, "{speck:?}");
         }
+    }
+
+    #[test]
+    fn eddies_do_not_wring_all_specks_into_lines() {
+        // Specks that start as one drift apart, because each is jostled.
+        let begun = Speck {
+            at: [0.5, 0.5],
+            ..Speck::default()
+        };
+        let mut near = Speck {
+            at: [0.5, 0.500_01],
+            ..begun
+        };
+        let mut speck = begun;
+        for _ in 0..80 {
+            speck.ride(&steady([0.0; 2], Duration::from_millis(125)));
+            near.ride(&steady([0.0; 2], Duration::from_millis(125)));
+        }
+        let apart = (speck.at[0] - near.at[0]).hypot(speck.at[1] - near.at[1]);
+        assert!((0.001..0.1).contains(&apart), "{apart}");
     }
 
     #[test]
@@ -126,21 +182,36 @@ mod tests {
         let side = 64_usize;
         let speeds = (0..side * side)
             .map(|nth| {
-                let part = |cell: usize| crate::flow::real(cell) / 64.0 - 0.5;
+                let part = |cell: usize| real(cell) / 64.0 - 0.5;
                 let (x, y) = (part(nth % side), part(nth / side));
-                [-2.0 * y, 2.0 * x]
+                [-5.0 * y, 5.0 * x]
             })
             .collect();
-        let eddy = Flow::new(side, side, speeds, Duration::from_millis(50)).expect("it fits");
+        let eddy =
+            Flow::new((side, side), 1.0, speeds, Duration::from_millis(50)).expect("it fits");
         let mut speck = Speck {
-            at: [0.55, 0.5],
-            pace: [0.0, 0.1],
+            at: [0.6, 0.5],
+            pace: [0.0, 0.5],
+            glow: 0.0,
         };
-        for _ in 0..40 {
+        for _ in 0..30 {
             speck.ride(&eddy);
         }
         let out = (speck.at[0] - 0.5).hypot(speck.at[1] - 0.5);
-        assert!(out > 0.08, "it is {out} away");
+        assert!(out > 0.15, "it is {out} away");
+    }
+
+    #[test]
+    fn shear_lights_a_speck_and_it_fades_when_the_water_calms() {
+        assert!(flash(STARTLED / 4.0) < 0.01, "quiet water stays dark");
+        assert!((flash(STARTLED) - 0.5).abs() < 1e-6);
+        let mut speck = Speck {
+            glow: 0.8,
+            ..Speck::default()
+        };
+        let leg = speck.ride(&steady([0.0; 2], Duration::from_secs(1)));
+        assert!((leg.glow - 0.8 * AFTERGLOW).abs() < 1e-6, "{leg:?}");
+        assert!((leg.from.glow - 0.8).abs() < 1e-6, "{leg:?}");
     }
 
     #[test]
@@ -149,11 +220,14 @@ mod tests {
             from: Speck {
                 at: [0.25, 0.999_999],
                 pace: [-0.5, 9.0],
+                glow: 0.0,
             },
             water: [0.0, -2.0],
+            glow: 1.0,
         };
-        let [at, pace, water] = leg.packed();
+        let [at, pace, water, glow] = leg.packed();
         assert_eq!(at, 0x4000, "the far edge is the near one");
+        assert_eq!(glow, 0xffff_0000);
         let speed = |half: u32| f32::from(u16::try_from(half & 0xffff).unwrap_or(0)) / FINE - 2.0;
         assert!((speed(pace) + 0.5).abs() < 1e-4);
         assert!(
