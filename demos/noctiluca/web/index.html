@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Noctiluca: a sea of a million actors in a browser tab</title>
+  <meta name="description" content="A sea of Acton actors in one browser tab. Every speck is an actor that finds its own way. The water follows the Navier-Stokes equations, and glows where you stir it.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23000'/%3E%3Cpath d='M1 10c4-6 6 3 9-2s3-3 5-4' fill='none' stroke='%233db8ff' stroke-width='1.6'/%3E%3Ccircle cx='10' cy='8' r='1.8' fill='%23dff6ff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <canvas id="sea" role="img" aria-label="A dark sea seen from above. A million specks drift in it, gather in threads between slow eddies, and glow blue where the water is stirred."></canvas>
+    <header class="intro">
+      <h1>Noctiluca</h1>
+      <p class="lede">Every speck in this sea is an actor. It knows where it is, how fast it drifts and how that changes, so it finds its own way. The water sends word only to the specks it takes another way. Stir it with your pointer.</p>
+      <p class="notice" id="notice" role="status">Starting the actors.</p>
+      <dl class="note" id="note" hidden>
+        <div><dt>actors adrift</dt><dd id="adrift">0</dd></div>
+        <div><dt>messages a second</dt><dd id="rate">0</dd></div>
+        <div><dt>messages in <span id="while">0:00</span></dt><dd id="sum">0</dd></div>
+      </dl>
+    </header>
+    <label class="dial">
+      <span>Specks</span>
+      <output for="specks" id="specks-out"></output>
+      <input type="range" id="specks" min="20000" max="1000000" step="10000">
+    </label>
+    <a class="docs" hidden href="../../docs/demos/noctiluca">How this works</a>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
