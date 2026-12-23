@@ -1,27 +1,38 @@
 //! The actors: the water, the grid, and the specks.
 //!
-//! The water solves its equations and says how it flows. The grid hears that
-//! and tells every speck. A speck moves and leaves its way on a board that
-//! the page reads. In a web page the water has a worker of its own, and each
+//! The water solves its equations and says how it flows. A speck knows its
+//! speed and how that changes, so it goes on by itself. It leaves its course
+//! on a board. The grid looks there and sends a message to each speck that
+//! the water now takes another way. The page draws what is on the board. In a web page the water has a worker of its own, and each
 //! other worker has a grid with its share of the specks. A speck is the
 //! same wherever it runs, so none ever has to move to another worker.
 
 use crate::dice::Dice;
 use crate::flow::Flow;
-use crate::speck::Speck;
+use crate::speck::{Course, Current};
 use crate::water::{Stir, Water};
 use acton_reactive::prelude::*;
 use acton_reactive::runtime::mpsc::UnboundedSender;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
 /// The longest step the water takes at once.
 const STEP: Duration = Duration::from_micros(62_500);
 
-/// Tells a grid, and then each speck, how the water flows from now on.
+/// Tells a grid how the water flows from now on.
 #[derive(Clone, Debug)]
 struct Flowing(Arc<Flow>);
+
+/// Tells a speck of a current that takes it off its course.
+#[derive(Clone, Copy, Debug)]
+struct Swept {
+    current: Current,
+    /// How many seconds ago the speck set out on that course.
+    after: f32,
+    /// The beat that begins now.
+    beat: u16,
+}
 
 /// Asks the water to go on for a while, after these pushes.
 #[derive(Clone, Debug)]
@@ -30,44 +41,69 @@ struct Onward {
     time: Duration,
 }
 
-/// Where the specks leave the ways they take, four words for each.
+/// Where the specks leave the courses they take, four words for each. The
+/// grid looks there to see whom it has to tell what, and the page to see
+/// what to draw.
 #[derive(Debug)]
 pub struct Board {
-    words: Vec<AtomicU32>,
-    landed: AtomicU32,
+    words: Vec<[AtomicU32; 4]>,
+    /// Whether the grid has told everybody it has to.
+    told: AtomicBool,
+    /// How many of those have yet to turn.
+    owed: AtomicU32,
     handled: AtomicU32,
 }
 
 impl Board {
     fn new(specks: u32) -> Self {
-        let words = usize::try_from(specks).unwrap_or(0) * 4;
         Self {
-            words: (0..words).map(|_| AtomicU32::new(0)).collect(),
-            landed: AtomicU32::new(0),
+            words: (0..specks).map(|_| Default::default()).collect(),
+            told: AtomicBool::new(false),
+            owed: AtomicU32::new(0),
             handled: AtomicU32::new(0),
         }
     }
 
-    fn write(&self, number: u32, leg: [u32; 4]) {
-        let first = usize::try_from(number)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(4);
-        for (place, word) in self.words.iter().skip(first).zip(leg) {
-            place.store(word, Ordering::Relaxed);
+    /// Writes down the course of a speck.
+    fn chart(&self, number: usize, course: &Course) {
+        if let Some(words) = self.words.get(number) {
+            for (place, word) in words.iter().zip(course.packed()) {
+                place.store(word, Ordering::Relaxed);
+            }
         }
-        self.landed.fetch_add(1, Ordering::Release);
-        self.handled.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The new ways of all the specks, once each of them has left one.
+    /// The courses of all specks.
+    fn courses(&self) -> impl Iterator<Item = Course> + '_ {
+        let word = |word: &AtomicU32| word.load(Ordering::Relaxed);
+        self.words
+            .iter()
+            .map(move |words| Course::unpacked(words.each_ref().map(word)))
+    }
+
+    /// Notes that so many specks have heard something new.
+    fn owe(&self, specks: usize) {
+        let specks = u32::try_from(specks).unwrap_or(u32::MAX);
+        self.owed.store(specks, Ordering::Relaxed);
+        self.handled.fetch_add(1, Ordering::Relaxed);
+        self.told.store(true, Ordering::Release);
+    }
+
+    /// Notes that one of them has turned.
+    fn settle(&self) {
+        self.handled.fetch_add(1, Ordering::Relaxed);
+        self.owed.fetch_sub(1, Ordering::Release);
+    }
+
+    /// The courses of all specks for the beat that the grid heard of last,
+    /// once every speck that had to turn has done so.
     pub fn read(&self) -> Option<Vec<u32>> {
-        let landed = self.landed.load(Ordering::Acquire);
-        if usize::try_from(landed).ok()? * 4 < self.words.len() || landed == 0 {
+        if !self.told.load(Ordering::Acquire) || self.owed.load(Ordering::Acquire) > 0 {
             return None;
         }
-        self.landed.store(0, Ordering::Relaxed);
+        self.told.store(false, Ordering::Relaxed);
         let word = |word: &AtomicU32| word.load(Ordering::Relaxed);
-        Some(self.words.iter().map(word).collect())
+        Some(self.words.iter().flatten().map(word).collect())
     }
 
     /// Messages handled so far, wrapping at 2^32.
@@ -79,28 +115,64 @@ impl Board {
 /// A speck of the sea.
 #[derive(Debug, Default)]
 struct Drifter {
-    speck: Speck,
-    number: u32,
+    course: Course,
+    number: usize,
     board: Option<Arc<Board>>,
 }
 
 /// What every speck does. They share one table of handlers.
 fn habits() -> Behavior<Drifter> {
     Behavior::new(|drifter: &mut ManagedActor<Idle, Drifter>| {
-        drifter.mutate_on_sync::<Flowing>(|drifter, ctx| {
+        drifter.mutate_on_sync::<Swept>(|drifter, ctx| {
             let model = &mut drifter.model;
-            let leg = model.speck.ride(&ctx.message().0);
+            let Swept {
+                current,
+                after,
+                beat,
+            } = ctx.message();
+            model.course = model.course.turn(current, *after, *beat);
             if let Some(board) = &model.board {
-                board.write(model.number, leg.packed());
+                board.chart(model.number, &model.course);
+                board.settle();
             }
         });
     })
 }
 
-/// The grid: it knows the specks and tells them how the water flows.
+/// The grid: it knows how the water flows and tells a speck when that takes
+/// it off its course.
 #[derive(Debug, Default)]
 struct Grid {
     specks: Arc<[ActorHandle]>,
+    board: Option<Arc<Board>>,
+    before: Option<Arc<Flow>>,
+    beat: u16,
+}
+
+impl Grid {
+    /// Takes in how the water flows now, and says which specks have to hear
+    /// what of it.
+    fn survey(&mut self, now: &Arc<Flow>) -> Vec<(usize, Swept)> {
+        let Some(board) = &self.board else {
+            return Vec::new();
+        };
+        let before = self.before.replace(Arc::clone(now));
+        let before = before.as_ref().unwrap_or(now);
+        let beat = self.beat;
+        self.beat = beat.wrapping_add(1);
+        let swept = |(number, course): (usize, Course)| {
+            let after = f32::from(beat.wrapping_sub(course.since)) * now.lasts;
+            let felt = now.surprise(&course, after)?;
+            let current = now.current(before, course.place(after), &felt);
+            let swept = Swept {
+                current,
+                after,
+                beat,
+            };
+            Some((number, swept))
+        };
+        board.courses().enumerate().filter_map(swept).collect()
+    }
 }
 
 /// One grid with its specks.
@@ -116,14 +188,16 @@ impl Reach {
     pub async fn open(app: &mut ActorRuntime, specks: u32, seed: u64) -> Self {
         let board = Arc::new(Board::new(specks));
         let (habits, mut dice) = (habits(), Dice::new(seed));
-        let mut handles = Vec::with_capacity(usize::try_from(specks).unwrap_or(0));
-        for number in 0..specks {
+        let mut handles = Vec::with_capacity(board.words.len());
+        for number in 0..board.words.len() {
             let mut drifter = app.new_actor::<Drifter>();
+            let course = Course {
+                at: [dice.roll(), dice.roll()],
+                ..Course::default()
+            };
+            board.chart(number, &course);
             drifter.model = Drifter {
-                speck: Speck {
-                    at: [dice.roll(), dice.roll()],
-                    ..Speck::default()
-                },
+                course,
                 number,
                 board: Some(Arc::clone(&board)),
             };
@@ -132,13 +206,18 @@ impl Reach {
         }
         let mut grid = app.new_actor::<Grid>();
         grid.model.specks = handles.into();
-        let count = Arc::clone(&board);
-        grid.mutate_on::<Flowing>(move |grid, ctx| {
-            count.handled.fetch_add(1, Ordering::Relaxed);
-            let (specks, flowing) = (Arc::clone(&grid.model.specks), ctx.message().clone());
+        grid.model.board = Some(Arc::clone(&board));
+        grid.mutate_on::<Flowing>(|grid, ctx| {
+            let swept = grid.model.survey(&ctx.message().0);
+            if let Some(board) = &grid.model.board {
+                board.owe(swept.len());
+            }
+            let specks = Arc::clone(&grid.model.specks);
             Reply::pending(async move {
-                for speck in specks.iter() {
-                    speck.send(flowing.clone()).await;
+                for (number, swept) in swept {
+                    if let Some(speck) = specks.get(number) {
+                        speck.send(swept).await;
+                    }
                 }
             })
         });
@@ -153,7 +232,7 @@ impl Reach {
         self.grid.send(Flowing(Arc::new(flow))).await;
     }
 
-    /// Where its specks say which ways they take.
+    /// Where its specks say which courses they take.
     pub fn board(&self) -> Arc<Board> {
         Arc::clone(&self.board)
     }
@@ -208,6 +287,7 @@ impl Basin {
 mod tests {
     use super::{Basin, Reach};
     use crate::flow::Flow;
+    use crate::speck::Course;
     use crate::water::{Climate, Stir, Water};
     use acton_reactive::prelude::*;
     use acton_reactive::runtime::mpsc::unbounded_channel;
@@ -217,29 +297,53 @@ mod tests {
 
     const BEAT: Duration = Duration::from_millis(125);
 
-    async fn legs(reach: &Reach) -> Vec<u32> {
+    async fn courses(reach: &Reach) -> Vec<u32> {
         loop {
-            if let Some(legs) = reach.board().read() {
-                return legs;
+            if let Some(courses) = reach.board().read() {
+                return courses;
             }
             yield_now().await;
         }
     }
 
+    fn steady(speed: [f32; 2]) -> Flow {
+        Flow::new((4, 4), 1.0, vec![speed; 16], BEAT).expect("it fits")
+    }
+
     #[acton_test]
-    async fn every_speck_hears_of_every_flow_and_none_is_lost() {
+    async fn specks_hear_of_the_water_when_it_changes_and_only_then() {
         let mut app = ActonApp::launch_async().await;
         let reach = Reach::open(&mut app, 500, 4).await;
-        let mut last = Vec::new();
-        for round in 1..=6 {
-            let flow = Flow::new((4, 4), 1.0, vec![[0.1, 0.0]; 16], BEAT).expect("it fits");
-            reach.carry(flow).await;
-            let ways = legs(&reach).await;
-            assert_eq!(ways.len(), 2000);
-            assert_eq!(reach.board().handled(), round * 501);
-            let moved = ways.iter().zip(&last).step_by(4).filter(|(a, b)| a != b);
-            assert_eq!(moved.count(), last.len() / 4, "each of them drifts");
-            last = ways;
+        // Still water is what they know. Then it flows, and keeps flowing.
+        // That takes two messages, for they expect water that gets faster
+        // to go on doing so.
+        let sea = [[0.0; 2], [0.2, 0.0], [0.2, 0.0], [0.2, 0.0], [0.2, 0.0]];
+        let mut heard = Vec::new();
+        let mut last = 0;
+        for speed in sea {
+            reach.carry(steady(speed)).await;
+            assert_eq!(courses(&reach).await.len(), 2000, "none is lost");
+            let handled = reach.board().handled();
+            heard.push(handled - last - 1);
+            last = handled;
+        }
+        assert_eq!(heard, [0, 500, 500, 0, 0]);
+        app.shutdown_all().await.expect("it stops");
+    }
+
+    #[acton_test]
+    async fn the_board_shows_what_a_speck_was_told() {
+        let mut app = ActonApp::launch_async().await;
+        let reach = Reach::open(&mut app, 3, 4).await;
+        let begun: Vec<Course> = reach.board().courses().collect();
+        for _ in 0..2 {
+            reach.carry(steady([0.0, 0.4])).await;
+            courses(&reach).await;
+        }
+        for (now, then) in reach.board().courses().zip(begun) {
+            assert_eq!(now.since, 0, "it needed to hear it once");
+            assert!((now.pace[1] - 0.4).abs() < 1e-3, "{now:?}");
+            assert!((now.at[1] - then.at[1]).abs() < 1e-3, "{now:?}");
         }
         app.shutdown_all().await.expect("it stops");
     }

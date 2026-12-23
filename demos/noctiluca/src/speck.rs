@@ -2,107 +2,139 @@
 //!
 //! The specks are Noctiluca, the sea sparkle: single cells that drift with
 //! the water and flash blue when it shears them.
+//!
+//! A speck that knows its speed, and how that changes, needs no word from
+//! anybody to go on. It keeps to its [`Course`] until it hears of a
+//! [`Current`] that takes it another way.
 
-use crate::dice::Dice;
-use crate::flow::{whole, Flow};
+use crate::flow::{real, whole};
+use core::ops::Range;
 
-/// The highest speed that can be told, in parts of the sea a second.
-pub const FASTEST: f32 = 2.0;
-/// How many steps a speed is told in for one part of the sea a second.
-const FINE: f32 = 16_383.0;
+/// How many seconds the water takes to win a speck over to its own speed. A
+/// speck is a little heavier than water, so eddies throw it out, and more of
+/// them gather between the eddies than inside.
+pub const LAG: f32 = 0.05;
+/// How much of its glow a speck keeps over a second.
+pub const AFTERGLOW: f32 = 0.3;
 /// How strong the shear has to be for a speck to give half its light, in
 /// changes of speed a second.
 const STARTLED: f32 = 9.0;
-/// How far eddies too small for the grid push a speck about in a second, in
-/// heights of the sea. As with every random walk, four times as long a time
-/// takes it twice as far.
-const JOSTLE: f32 = 0.0042;
 
-/// A speck: where it is, how fast it drifts, and how brightly it glows, from
-/// zero to one.
+/// The highest speed that can be told, in parts of the sea a second.
+const FASTEST: f32 = 2.0;
+/// The quickest change of speed that can be told, in parts a second each
+/// second.
+const QUICKEST: f32 = 16.0;
+
+/// What the water does to a speck from now on.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Speck {
+pub struct Current {
+    /// How fast it flows, in parts of the sea a second.
+    pub speed: [f32; 2],
+    /// How that changes along the way, in parts a second each second.
+    pub change: [f32; 2],
+    /// How brightly its shear makes the speck flash, from zero to one.
+    pub flash: f32,
+}
+
+/// The way a speck takes for as long as it hears nothing new.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Course {
+    /// Where it began, in parts of the sea.
     pub at: [f32; 2],
+    /// How fast the speck was then, in parts of the sea a second.
     pub pace: [f32; 2],
+    /// How that changes, in parts a second each second.
+    pub change: [f32; 2],
+    /// How brightly it glowed then, from zero to one.
     pub glow: f32,
+    /// The beat in which it began, wrapping at 2^16.
+    pub since: u16,
 }
 
-/// The way a speck takes until it next hears from the grid. This is all the
-/// page needs to draw it at any moment in between.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Leg {
-    pub from: Speck,
-    /// How fast the water flows that carries it.
-    pub water: [f32; 2],
-    /// How brightly it glows at the end.
-    pub glow: f32,
-}
+impl Course {
+    /// Where the speck is after so many seconds.
+    pub fn place(&self, after: f32) -> [f32; 2] {
+        let along = |axis: usize| {
+            let (at, pace) = (self.at[axis], self.pace[axis]);
+            let mean = self.change[axis].mul_add(after / 2.0, pace);
+            mean.mul_add(after, at).rem_euclid(1.0)
+        };
+        [along(0), along(1)]
+    }
 
-impl Speck {
-    /// Lets the water carry the speck for as long as this flow lasts, and
-    /// says which way it took.
-    pub fn ride(&mut self, flow: &Flow) -> Leg {
-        let from = *self;
-        // It feels the water where it will be half way.
-        let half = flow.lasts / 2.0;
-        let felt = flow.at([
-            self.pace[0].mul_add(half, self.at[0]),
-            self.pace[1].mul_add(half, self.at[1]),
-        ]);
-        let mut chance = self.chance();
-        let jostle = 2.0 * JOSTLE / flow.lasts.sqrt();
-        let water = [
-            (chance.roll() - 0.5).mul_add(jostle / flow.ratio, felt.speed[0]),
-            (chance.roll() - 0.5).mul_add(jostle, felt.speed[1]),
-        ];
-        for ((at, pace), water) in self.at.iter_mut().zip(&mut self.pace).zip(water) {
-            // Drag closes the gap to the water's speed. This is the exact
-            // answer for water that flows evenly.
-            let gap = *pace - water;
-            *at = gap
-                .mul_add(flow.glide, water.mul_add(flow.lasts, *at))
-                .rem_euclid(1.0);
-            *pace = gap.mul_add(flow.kept, water);
-        }
-        self.glow = flash(felt.shear).max(self.glow * flow.fading);
-        Leg {
-            from,
-            water,
-            glow: self.glow,
+    /// How brightly it glows after so many seconds.
+    pub fn glow(&self, after: f32) -> f32 {
+        self.glow * AFTERGLOW.powf(after)
+    }
+
+    /// How fast the water has to flow after so many seconds for this to be
+    /// the right course still.
+    pub fn water(&self, after: f32) -> [f32; 2] {
+        let speed = |axis: usize| self.change[axis].mul_add(after + LAG, self.pace[axis]);
+        [speed(0), speed(1)]
+    }
+
+    /// The course the speck takes when it hears of a current so many seconds
+    /// after it set out on this one.
+    #[must_use]
+    pub fn turn(&self, current: &Current, after: f32, beat: u16) -> Self {
+        // It is always a little behind the water. That is the drag equation
+        // of Maxey and Riley for a speck that is hardly heavier than water.
+        let pace = |axis: usize| current.change[axis].mul_add(-LAG, current.speed[axis]);
+        Self {
+            at: self.place(after),
+            pace: [pace(0), pace(1)],
+            change: current.change,
+            glow: self.glow(after).max(current.flash),
+            since: beat,
         }
     }
 
-    /// Dice of its own. No two specks are in the same state, so what a speck
-    /// knows already is as good as a random number.
-    fn chance(&self) -> Dice {
-        let bits = |value: f32| u64::from(value.to_bits());
-        Dice::new(bits(self.at[0]) << 32 ^ bits(self.at[1]) ^ bits(self.pace[0]) << 16)
+    /// The course in four words: where it began, the speed, how that
+    /// changes, and last the glow and the beat. Each is two numbers of 16
+    /// bits, the first in the lower half.
+    pub fn packed(&self) -> [u32; 4] {
+        let place = |part: f32| whole(part.mul_add(65_536.0, 0.5)) & 0xffff;
+        let glow = whole(self.glow.clamp(0.0, 1.0).mul_add(65_535.0, 0.5));
+        [
+            word(self.at.map(place)),
+            word(self.pace.map(|pace| fine(pace / FASTEST))),
+            word(self.change.map(|change| fine(change / QUICKEST))),
+            word([glow, usize::from(self.since)]),
+        ]
+    }
+
+    /// The course that these words tell.
+    pub fn unpacked([at, pace, change, last]: [u32; 4]) -> Self {
+        let part = |word: u32, bits: Range<u32>| {
+            real(usize::try_from(word >> bits.start & 0xffff).unwrap_or(0))
+        };
+        let both = |word: u32| [part(word, 0..16), part(word, 16..32)];
+        let speed = |most: f32| move |half: f32| (half / HALF - 1.0) * most;
+        Self {
+            at: both(at).map(|half| half / 65_536.0),
+            pace: both(pace).map(speed(FASTEST)),
+            change: both(change).map(speed(QUICKEST)),
+            glow: part(last, 0..16) / 65_535.0,
+            since: u16::try_from(last >> 16).unwrap_or(0),
+        }
     }
 }
 
 /// How brightly a speck flashes when the water shears it.
-fn flash(shear: f32) -> f32 {
+pub fn flash(shear: f32) -> f32 {
     // Weak shear leaves it dark.
     let startled = (shear / STARTLED).powi(4);
     startled / (1.0 + startled)
 }
 
-impl Leg {
-    /// The leg in four words: the place, the pace, the water's speed, and
-    /// the glow at the beginning and at the end. Each is two numbers of 16
-    /// bits, the first in the lower half.
-    pub fn packed(&self) -> [u32; 4] {
-        let place = |part: f32| whole(part.mul_add(65_536.0, 0.5)) & 0xffff;
-        let speed =
-            |speed: f32| whole((speed.clamp(-FASTEST, FASTEST) + FASTEST).mul_add(FINE, 0.5));
-        let light = |glow: f32| whole(glow.clamp(0.0, 1.0).mul_add(65_535.0, 0.5));
-        [
-            word(self.from.at.map(place)),
-            word(self.from.pace.map(speed)),
-            word(self.water.map(speed)),
-            word([self.from.glow, self.glow].map(light)),
-        ]
-    }
+/// What stands for zero where a number can be negative.
+const HALF: f32 = 32_767.0;
+
+/// A number from minus one to one in 16 bits.
+fn fine(part: f32) -> usize {
+    whole((part.clamp(-1.0, 1.0) + 1.0).mul_add(HALF, 0.5))
 }
 
 /// Two numbers of 16 bits in one word.
@@ -112,135 +144,101 @@ fn word([low, high]: [usize; 2]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{flash, Leg, Speck, FINE, STARTLED};
-    use crate::flow::{real, Flow, AFTERGLOW, LAG};
-    use core::time::Duration;
+    use super::{flash, Course, Current, AFTERGLOW, LAG, STARTLED};
 
-    fn steady(speed: [f32; 2], lasts: Duration) -> Flow {
-        Flow::new((4, 4), 1.0, vec![speed; 16], lasts).expect("it fits")
+    fn close(one: [f32; 2], other: [f32; 2], by: f32) -> bool {
+        (one[0] - other[0]).abs() < by && (one[1] - other[1]).abs() < by
+    }
+
+    const BEGUN: Course = Course {
+        at: [0.25, 0.95],
+        pace: [-0.5, 0.2],
+        change: [1.0, -0.4],
+        glow: 0.8,
+        since: 65_530,
+    };
+
+    #[test]
+    fn a_speck_goes_on_by_itself_and_comes_round() {
+        assert_eq!(BEGUN.place(0.0), BEGUN.at);
+        assert!(close(BEGUN.place(0.4), [0.13, 0.998], 1e-5));
+        assert!(close(BEGUN.place(-1.0), [0.25, 0.55], 1e-5));
+        assert!((0.8_f32.mul_add(-AFTERGLOW, BEGUN.glow(1.0))).abs() < 1e-6);
     }
 
     #[test]
-    fn a_speck_takes_up_the_speed_of_the_water() {
-        let mut speck = Speck {
-            at: [0.5, 0.5],
-            ..Speck::default()
+    fn a_turn_starts_where_the_speck_is() {
+        let current = Current {
+            speed: [0.3, 0.1],
+            change: [0.0, 2.0],
+            flash: 0.1,
         };
-        speck.ride(&steady([0.5, -1.0], LAG));
-        // After one lag, all but 1/e of the gap is closed.
-        let part = 1.0 - (-1.0_f32).exp();
+        let turned = BEGUN.turn(&current, 0.2, 3);
+        assert_eq!(turned.at, BEGUN.place(0.2));
+        assert_eq!(turned.since, 3);
         assert!(
-            0.5_f32.mul_add(-part, speck.pace[0]).abs() < 0.02,
-            "{speck:?}"
+            (turned.glow - BEGUN.glow(0.2)).abs() < 1e-6,
+            "it was brighter"
         );
-        assert!((speck.pace[1] + part).abs() < 0.02, "{speck:?}");
-        for _ in 0..40 {
-            speck.ride(&steady([0.5, -1.0], LAG));
-        }
-        assert!((speck.pace[0] - 0.5).abs() < 0.02, "{speck:?}");
-        assert!(speck.at.iter().all(|part| (0.0..1.0).contains(part)));
-    }
-
-    #[test]
-    fn a_speck_goes_where_its_leg_says() {
-        let mut speck = Speck {
-            at: [0.2, 0.7],
-            pace: [0.4, 0.1],
-            glow: 0.0,
-        };
-        let lasts = Duration::from_millis(125);
-        let leg = speck.ride(&steady([-0.1, 0.05], lasts));
-        for axis in 0..2 {
-            // The page works this out for every frame.
-            let (tau, water) = (LAG.as_secs_f32(), leg.water[axis]);
-            let kept = (-lasts.as_secs_f32() / tau).exp();
-            let glide = (leg.from.pace[axis] - water) * tau * (1.0 - kept);
-            let there = water.mul_add(lasts.as_secs_f32(), leg.from.at[axis]) + glide;
-            assert!((speck.at[axis] - there).abs() < 1e-6, "{speck:?}");
-        }
-    }
-
-    #[test]
-    fn eddies_do_not_wring_all_specks_into_lines() {
-        // Specks that start as one drift apart, because each is jostled.
-        let begun = Speck {
-            at: [0.5, 0.5],
-            ..Speck::default()
-        };
-        let mut near = Speck {
-            at: [0.5, 0.500_01],
-            ..begun
-        };
-        let mut speck = begun;
-        for _ in 0..80 {
-            speck.ride(&steady([0.0; 2], Duration::from_millis(125)));
-            near.ride(&steady([0.0; 2], Duration::from_millis(125)));
-        }
-        let apart = (speck.at[0] - near.at[0]).hypot(speck.at[1] - near.at[1]);
-        assert!((0.001..0.1).contains(&apart), "{apart}");
+        // It is slower than the water where that speeds up.
+        assert!(close(turned.pace, [0.3, 2.0_f32.mul_add(-LAG, 0.1)], 1e-6));
+        // Yet it knows how fast the water is.
+        assert!(close(turned.water(0.0), [0.3, 0.1], 1e-6));
+        assert!(close(turned.water(0.1), [0.3, 0.3], 1e-6));
     }
 
     #[test]
     fn an_eddy_throws_a_speck_out() {
-        let side = 64_usize;
-        let speeds = (0..side * side)
-            .map(|nth| {
-                let part = |cell: usize| real(cell) / 64.0 - 0.5;
-                let (x, y) = (part(nth % side), part(nth / side));
-                [-5.0 * y, 5.0 * x]
-            })
-            .collect();
-        let eddy =
-            Flow::new((side, side), 1.0, speeds, Duration::from_millis(50)).expect("it fits");
-        let mut speck = Speck {
+        // Water that turns as a whole, five times its distance a second.
+        let mut course = Course {
             at: [0.6, 0.5],
-            pace: [0.0, 0.5],
-            glow: 0.0,
+            ..Course::default()
         };
-        for _ in 0..30 {
-            speck.ride(&eddy);
+        for beat in 0..60 {
+            let [x, y] = course.place(0.05).map(|part| part - 0.5);
+            let current = Current {
+                speed: [-5.0 * y, 5.0 * x],
+                change: [-25.0 * x, -25.0 * y],
+                flash: 0.0,
+            };
+            course = course.turn(&current, 0.05, beat);
         }
-        let out = (speck.at[0] - 0.5).hypot(speck.at[1] - 0.5);
-        assert!(out > 0.15, "it is {out} away");
+        let out = (course.at[0] - 0.5).hypot(course.at[1] - 0.5);
+        assert!(out > 0.2, "it is {out} away");
     }
 
     #[test]
-    fn shear_lights_a_speck_and_it_fades_when_the_water_calms() {
-        assert!(flash(STARTLED / 4.0) < 0.01, "quiet water stays dark");
+    fn weak_shear_leaves_a_speck_dark() {
+        assert!(flash(STARTLED / 4.0) < 0.01);
         assert!((flash(STARTLED) - 0.5).abs() < 1e-6);
-        let mut speck = Speck {
-            glow: 0.8,
-            ..Speck::default()
-        };
-        let leg = speck.ride(&steady([0.0; 2], Duration::from_secs(1)));
-        assert!(
-            0.8_f32.mul_add(-AFTERGLOW, leg.glow).abs() < 1e-6,
-            "{leg:?}"
-        );
-        assert!((leg.from.glow - 0.8).abs() < 1e-6, "{leg:?}");
+        assert!(flash(STARTLED * 3.0) > 0.98);
     }
 
     #[test]
-    fn a_packed_leg_says_the_same() {
-        let leg = Leg {
-            from: Speck {
-                at: [0.25, 0.999_999],
-                pace: [-0.5, 9.0],
-                glow: 0.0,
-            },
-            water: [0.0, -2.0],
-            glow: 1.0,
+    fn a_packed_course_says_the_same() {
+        let told = Course::unpacked(BEGUN.packed());
+        assert!(close(told.at, BEGUN.at, 1e-5));
+        assert!(close(told.pace, BEGUN.pace, 1e-4));
+        assert!(close(told.change, BEGUN.change, 1e-3));
+        assert!((told.glow - BEGUN.glow).abs() < 1e-4);
+        assert_eq!(told.since, BEGUN.since);
+        assert_eq!(told.packed(), BEGUN.packed());
+    }
+
+    #[test]
+    fn what_is_too_fast_to_tell_is_told_as_fast_as_can_be() {
+        let wild = Course {
+            at: [0.999_999, 0.0],
+            pace: [9.0, -9.0],
+            change: [0.0, 99.0],
+            ..Course::default()
         };
-        let [at, pace, water, glow] = leg.packed();
-        assert_eq!(at, 0x4000, "the far edge is the near one");
-        assert_eq!(glow, 0xffff_0000);
-        let speed = |half: u32| f32::from(u16::try_from(half & 0xffff).unwrap_or(0)) / FINE - 2.0;
-        assert!((speed(pace) + 0.5).abs() < 1e-4);
+        let told = Course::unpacked(wild.packed());
         assert!(
-            (speed(pace >> 16) - 2.0).abs() < 1e-4,
-            "no faster than can be told"
+            close(told.at, [0.0, 0.0], 1e-6),
+            "the far edge is the near one"
         );
-        assert!(speed(water).abs() < 1e-4);
-        assert!((speed(water >> 16) + 2.0).abs() < 1e-4);
+        assert!(close(told.pace, [2.0, -2.0], 1e-4));
+        assert!(close(told.change, [0.0, 16.0], 1e-3));
     }
 }

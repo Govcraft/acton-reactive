@@ -4,15 +4,14 @@
 //! parts of it a second. The sea has no shore: what leaves at one side comes
 //! back at the other.
 
+use crate::speck::{flash, Course, Current};
 use core::time::Duration;
 
-/// How long the water takes to win a speck over to its own speed. A speck is
-/// a little heavier than water, so eddies throw it out, and more of them
-/// gather between the eddies than inside.
-pub const LAG: Duration = Duration::from_millis(50);
-
-/// How much of its glow a speck keeps over a second.
-pub const AFTERGLOW: f32 = 0.3;
+/// How far the water may be from what a speck expects before it has to hear
+/// of it, in heights of the sea a second.
+const SLACK: f32 = 0.028;
+/// How much brighter than it glows a speck has to flash to hear of it.
+const DIM: f32 = 0.12;
 
 /// The largest whole number that is not above `value`, which has to be from
 /// zero to eight million.
@@ -48,12 +47,6 @@ pub struct Flow {
     pub ratio: f32,
     /// How many seconds it lasts.
     pub lasts: f32,
-    /// How much of its own speed a speck has left after that.
-    pub kept: f32,
-    /// How many seconds' worth of that speed it covers by then.
-    pub glide: f32,
-    /// How much of its glow a speck has left by then, if nothing shakes it.
-    pub fading: f32,
 }
 
 impl Flow {
@@ -71,17 +64,51 @@ impl Flow {
         if !fits || speeds.len() != across * down {
             return None;
         }
-        let kept = (-lasts.as_secs_f32() / LAG.as_secs_f32()).exp();
         Some(Self {
             across,
             down,
             speeds,
             ratio,
             lasts: lasts.as_secs_f32(),
-            kept,
-            glide: LAG.as_secs_f32() * (1.0 - kept),
-            fading: AFTERGLOW.powf(lasts.as_secs_f32()),
         })
+    }
+
+    /// Whether a speck that set out on this course so many seconds ago finds
+    /// the water there as it expects it. If not, says what it feels.
+    pub fn surprise(&self, course: &Course, after: f32) -> Option<Felt> {
+        let felt = self.at(course.place(after));
+        let water = course.water(after);
+        let off = [
+            (felt.speed[0] - water[0]) * self.ratio,
+            felt.speed[1] - water[1],
+        ];
+        let astray = off[0].mul_add(off[0], off[1] * off[1]) > SLACK * SLACK;
+        let flash = flash(felt.shear);
+        let brighter = flash > DIM && flash > course.glow(after) + DIM;
+        (astray || brighter).then_some(felt)
+    }
+
+    /// The current at a place where a speck feels the water like this, given
+    /// how the water flowed one beat ago.
+    pub fn current(&self, before: &Self, place: [f32; 2], felt: &Felt) -> Current {
+        // The water changes where the speck is, and the speck gets to where
+        // it flows in another way.
+        let half = self.lasts / 2.0;
+        let on = self.at([
+            felt.speed[0].mul_add(half, place[0]),
+            felt.speed[1].mul_add(half, place[1]),
+        ]);
+        let was = before.at(place);
+        let change = |axis: usize| {
+            let on = (on.speed[axis] - felt.speed[axis]) / half;
+            let here = (felt.speed[axis] - was.speed[axis]) / self.lasts;
+            on + here
+        };
+        Current {
+            speed: felt.speed,
+            change: [change(0), change(1)],
+            flash: flash(felt.shear),
+        }
     }
 
     /// What a speck feels at a place, blended from the four points around
@@ -123,6 +150,7 @@ fn blend(from: [f32; 2], to: [f32; 2], part: f32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::{real, whole, Flow};
+    use crate::speck::Course;
     use core::time::Duration;
 
     #[test]
@@ -175,5 +203,51 @@ mod tests {
         assert!((feel(2.0, |_, y| [3.0 * y, 0.0]) - 6.0).abs() < 1e-3);
         assert!((feel(2.0, |x, _| [0.0, 3.0 * x]) - 1.5).abs() < 1e-3);
         assert!(feel(1.0, |x, y| [3.0 * y, -3.0 * x]) < 1e-3);
+    }
+
+    /// Water that turns as a whole, once in about four seconds.
+    fn eddy() -> Flow {
+        let speeds = (0..4096)
+            .map(|nth| {
+                let part = |cell: usize| real(cell) / 64.0 - 0.5;
+                [-1.5 * part(nth / 64), 1.5 * part(nth % 64)]
+            })
+            .collect();
+        Flow::new((64, 64), 1.0, speeds, Duration::from_millis(125)).expect("it fits")
+    }
+
+    #[test]
+    fn a_speck_that_knows_the_current_is_left_alone_until_the_water_changes() {
+        let eddy = eddy();
+        let lost = Course {
+            at: [0.7, 0.5],
+            ..Course::default()
+        };
+        let felt = eddy.surprise(&lost, 0.0).expect("it knows nothing yet");
+        let current = eddy.current(&eddy, lost.at, &felt);
+        // The change is the pull to the middle, 1.5 squared times the way.
+        assert!((current.change[0] + 0.45).abs() < 0.05, "{current:?}");
+        assert!(current.change[1].abs() < 0.05, "{current:?}");
+        let knows = lost.turn(&current, 0.0, 0);
+        assert_eq!(eddy.surprise(&knows, 0.0), None);
+        assert_eq!(eddy.surprise(&knows, 0.125), None, "it steers by itself");
+        assert!(eddy.surprise(&knows, 1.5).is_some(), "but not for ever");
+        let still = Flow::new((4, 4), 1.0, vec![[0.0; 2]; 16], Duration::from_millis(125));
+        assert!(still.expect("it fits").surprise(&knows, 0.125).is_some());
+    }
+
+    #[test]
+    fn a_speck_hears_of_shear_that_makes_it_flash_until_it_glows() {
+        let speeds = (0..256).map(|nth| [real(nth / 16), 0.0]).collect();
+        let flow = Flow::new((16, 16), 1.0, speeds, Duration::from_millis(125));
+        let flow = flow.expect("it fits");
+        let mut course = Course {
+            at: [0.5, 0.5],
+            pace: [8.0, 0.0],
+            ..Course::default()
+        };
+        assert!(flow.surprise(&course, 0.0).is_some(), "it is dark");
+        course.glow = 1.0;
+        assert_eq!(flow.surprise(&course, 0.0), None);
     }
 }

@@ -44,12 +44,12 @@ function lookAtShoal() {
     begin();
     return;
   }
-  const legs = shoal.legs();
-  if (!legs) return;
+  const courses = shoal.courses();
+  if (!courses) return;
   const { beat, times } = working;
   times.push(clock());
   begin();
-  postMessage({ beat, times, legs, handled: shoal.handled(), memory: memory.buffer.byteLength }, [legs.buffer]);
+  postMessage({ beat, times, courses, handled: shoal.handled(), memory: memory.buffer.byteLength }, [courses.buffer]);
 }
 
 addEventListener("message", async ({ data }) => {

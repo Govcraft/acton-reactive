@@ -1,9 +1,10 @@
 // Draws a sea of actors and passes on how the visitor stirs it.
 //
-// The sea goes on in beats. For each beat every speck says where it starts,
-// how fast it is, and how fast the water flows there. Drag does the rest, so
-// the graphics card can work out where a speck is at any moment of the beat,
-// exactly as the actor itself does.
+// The sea goes on in beats. A speck sets out on a course and keeps to it
+// until the water takes it another way, and it hears of that at the start of
+// a beat. A course says where it began, the speed, and how that changes, so
+// the graphics card can work out where a speck is at any moment, exactly as
+// the actor itself does.
 
 const MOST = 1000000;
 /** How often a speck hears how the water flows, in times a second. */
@@ -12,8 +13,6 @@ const BEATS = Math.min(16, Math.max(1, Number(new URLSearchParams(location.searc
 const BEAT = Math.round(1000 / BEATS);
 /** How many beats to have ready before they are drawn: a quarter of a second's worth. */
 const AHEAD = Math.max(1, Math.round(250 / BEAT));
-/** The same as LAG in flow.rs, in seconds. */
-const LAG = 0.05;
 /** How many specks one worker looks after at most. */
 const SPECKS_A_WORKER = 84000;
 const SPECKS_A_GIGABYTE = 125000;
@@ -25,8 +24,8 @@ const GRIP = 1;
 const RUSH = 2.5;
 /** How far from the pointer it does, in heights. */
 const REACH = 0.03;
-/** Bytes a speck says for each beat. */
-const LEG = 16;
+/** Bytes that tell a speck's course. */
+const COURSE = 16;
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("sea");
@@ -52,23 +51,26 @@ const SPECK_VERTEX = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_from;
 layout(location = 1) in vec4 a_speeds;
-layout(location = 2) in vec2 a_glow;
-// How many seconds' worth of the water's speed and of its own a speck has
-// covered by now, and which part of the beat is over.
-uniform vec3 u_since;
+layout(location = 2) in vec2 a_last;
+// The beat, and which part of it is over.
+uniform vec2 u_now;
 uniform float u_ratio;
 uniform float u_size;
 uniform float u_light;
 out vec2 v_light;
 void main() {
-  // Speeds come as 0..1 for -2..2 parts of the sea a second.
-  vec4 speeds = a_speeds * (65535.0 / 16383.0) - 2.0;
-  vec2 at = fract(a_from + speeds.zw * u_since.x + speeds.xy * u_since.y);
+  // How long ago the speck set out on its course.
+  float after = (mod(u_now.x - round(a_last.y * 65535.0), 65536.0) + u_now.y) * ${BEAT / 1000};
+  // Speeds come as 0..1 for -2..2, and their changes for -16..16.
+  vec4 speeds = (a_speeds * (65535.0 / 32767.0) - 1.0) * vec4(2.0, 2.0, 16.0, 16.0);
+  vec2 pace = speeds.xy + speeds.zw * after;
+  vec2 at = fract(a_from + (speeds.xy + pace) * 0.5 * after);
   gl_Position = vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
   gl_PointSize = u_size;
-  vec2 fast = speeds.zw * vec2(u_ratio, 1.0);
-  // Fast water looks a little lighter than calm water.
-  v_light = u_light * vec2(0.55 + min(4.0 * dot(fast, fast), 0.9), mix(a_glow.x, a_glow.y, u_since.z));
+  pace.x *= u_ratio;
+  // Fast water looks a little lighter than calm water. The flash fades by
+  // the same rule as AFTERGLOW in speck.rs.
+  v_light = u_light * vec2(0.55 + min(4.0 * dot(pace, pace), 0.9), a_last.x * exp(after * ${Math.log(0.3)}));
 }`;
 const SPECK_FRAGMENT = `#version 300 es
 precision mediump float;
@@ -131,13 +133,13 @@ function shelf(specks) {
     const [array, buffer] = [gl.createVertexArray(), gl.createBuffer()];
     gl.bindVertexArray(array);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, specks * LEG, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, specks * COURSE, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.UNSIGNED_SHORT, true, LEG, 0);
+    gl.vertexAttribPointer(0, 2, gl.UNSIGNED_SHORT, true, COURSE, 0);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, true, LEG, 4);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, true, COURSE, 4);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_SHORT, true, LEG, 12);
+    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_SHORT, true, COURSE, 12);
     return { array, buffer, beat: -1 };
   });
 }
@@ -185,10 +187,10 @@ function fill() {
       trouble(event);
       shoal.ready ||= Boolean(data.ready);
       shoal.memory = data.memory ?? shoal.memory;
-      if (!data.legs || sea !== now) return;
+      if (!data.courses || sea !== now) return;
       const place = shoal.shelf[data.beat % shoal.shelf.length];
       gl.bindBuffer(gl.ARRAY_BUFFER, place.buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.legs);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.courses);
       place.beat = data.beat;
       shoal.newest = data.beat;
       timed(now, data);
@@ -244,10 +246,7 @@ function draw(now) {
   gl.blendFunc(gl.ONE, gl.ONE);
   gl.useProgram(drawSpecks.made);
   const size = Math.max(1, Math.round(canvas.height / 1100));
-  // Drag closes the gap between a speck's speed and the water's.
-  const since = sea.time - (beat * BEAT) / 1000;
-  const glide = LAG * (1 - Math.exp(-since / LAG));
-  gl.uniform3f(drawSpecks.at.u_since, since - glide, glide, (since * 1000) / BEAT);
+  gl.uniform2f(drawSpecks.at.u_now, beat % 65536, (sea.time * 1000) / BEAT - beat);
   gl.uniform1f(drawSpecks.at.u_ratio, sea.ratio);
   gl.uniform1f(drawSpecks.at.u_size, size);
   // As bright as a whole, however many there are and however large the page.

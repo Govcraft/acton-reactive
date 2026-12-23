@@ -107,9 +107,9 @@ impl Shoal {
         }
     }
 
-    /// The ways all its specks take in this beat, four words each, once
-    /// every one of them has said so.
-    pub fn legs(&self) -> Option<Vec<u32>> {
+    /// The courses all its specks take in this beat, four words each, once
+    /// every speck that had to turn has done so.
+    pub fn courses(&self) -> Option<Vec<u32>> {
         self.board.get()?.read()
     }
 
