@@ -123,6 +123,14 @@ supernova.
 make starburst
 ```
 
+[Noctiluca](../demos/noctiluca/README.md) is a glowing sea in which every
+speck is an actor. A million of them stay in one tab and handle millions
+of messages a second.
+
+```shell
+make noctiluca
+```
+
 [Regrowth](../demos/regrowth/README.md) shows the three supervision
 strategies as living tissue. Hurt a cell and see whether it alone, the
 whole group, or everything beyond it is started again.
