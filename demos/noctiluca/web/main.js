@@ -18,9 +18,9 @@ const SPECKS_A_GIGABYTE = 125000;
 const SPECKS_IN_HAND = 60000;
 const WORKERS = 12;
 /** How much of the speed of a hand the water takes up. */
-const GRIP = 0.35;
+const GRIP = 1;
 /** The highest speed it takes up, in heights of the sea a second. */
-const RUSH = 1.5;
+const RUSH = 2.5;
 /** How far from the pointer it does, in heights. */
 const REACH = 0.03;
 /** Bytes a speck says for each beat. */
