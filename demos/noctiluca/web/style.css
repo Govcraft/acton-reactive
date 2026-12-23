@@ -31,4 +31,6 @@ h1 { font-size: clamp(2.4rem, 5vw, 4.2rem); font-weight: 500; line-height: 1; le
 .dial input { grid-column: 1 / -1; width: 100%; accent-color: var(--glow); }
 #stats { position: absolute; z-index: 2; right: var(--gutter); top: var(--gutter); margin: 0; padding: .8rem 1rem; background: rgb(0 0 0 / .8); font: .75rem/1.5 ui-monospace, monospace; }
 .docs { position: absolute; right: var(--gutter); bottom: var(--gutter); color: var(--foam); }
+/* On a narrow screen the dial takes the whole foot of the page. */
+@media (max-width: 30rem) { .docs { bottom: calc(var(--gutter) + 3.8rem); right: auto; left: var(--gutter); } }
 :focus-visible { outline: 2px solid var(--glow); outline-offset: 3px; }
