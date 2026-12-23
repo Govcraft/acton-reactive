@@ -5,7 +5,7 @@ Run an async test on its own Acton runtime. The test can return `()` or a
 
 ```toml
 [dev-dependencies]
-acton_test = "11"
+acton_test = "12"
 ```
 
 ```rust

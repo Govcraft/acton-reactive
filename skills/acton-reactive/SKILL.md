@@ -1,6 +1,6 @@
 ---
 name: acton-reactive
-description: Design, review, migrate and test Rust actor systems with Acton Reactive 11. Use for state ownership, message ordering, Acton futures and timers, supervision, Unix IPC, authenticated agent-URI routing, replicated state, durable inboxes and outboxes, offline merges, distributed supervision, Wasm deployments, device-initiated calls, flash outboxes and no_std actors.
+description: Design, review, migrate and test Rust actor systems with Acton Reactive 12. Use for state ownership, message ordering, Acton futures and timers, supervision, Unix IPC, authenticated agent-URI routing, replicated state, durable inboxes and outboxes, offline merges, distributed supervision, Wasm deployments, device-initiated calls, flash outboxes and no_std actors.
 ---
 
 # Writing Acton Reactive applications
@@ -9,7 +9,7 @@ Give each changing piece of state an owner. Send that owner commands,
 let it decide the next step, and make completion observable. Use Part 1
 for design and review, and Part 4 for a runnable managed actor.
 
-Target **acton-reactive 11.1.0**. Check the application's lockfile,
+Target **acton-reactive 12.0.0**. Check the application's lockfile,
 target and enabled features before suggesting an API. A managed actor runs
 on the Acton scheduler and needs `std`. For firmware, start with
 [portable actors](references/portable.md). For an upgrade, read
@@ -215,7 +215,7 @@ of the state.
 
 ## Part 3: Choosing a handler
 
-Choose by state access and ordering. In 11.1.0 both kinds of handler
+Choose by state access and ordering. Both kinds of handler
 run their closure on the actor's mailbox loop.
 
 | | `mutate_on<M>` | `act_on<M>` |
@@ -240,9 +240,9 @@ has async work. Clone any handle or broker you need *before* the async block.
 
 ---
 
-## Part 4: A managed actor in v11
+## Part 4: A managed actor in v12
 
-This example needs `acton-reactive` 11 and `anyhow` 1. Import
+This example needs `acton-reactive` 12 and `anyhow` 1. Import
 `acton_reactive::prelude::*` and use `#[acton_main]` to drive futures
 and managed actors. The prelude includes `runtime`. See
 [the API reference](references/api.md) for additional signatures.
@@ -309,11 +309,11 @@ actor processed a message or that a detached task finished.
 | Tell many listeners | `broker.broadcast(msg).await` |
 | Receive initial broadcasts | Subscribe before producers publish, usually on the builder |
 | Wait for prior local broker fan-out | `broker.ask(FlushBroadcasts).await` |
-| A supervisor (after 11.1) | `app.new_supervisor::<T>(SupervisionStrategy::OneForOne)` |
+| A supervisor | `app.new_supervisor::<T>(SupervisionStrategy::OneForOne)` |
 | A child that restarts on failure | `supervisor.supervise_with(&runtime, config, \|a\| { .. }).await?` |
 | Stop everything | `app.shutdown_all().await?` |
 
-**Lifecycle and delivery in v11**
+**Lifecycle and delivery in v12**
 
 - A running handle can subscribe. Earlier broadcasts are never replayed.
 - `unsupervise` now **stops** the child. Use `release` to detach and keep it
@@ -361,7 +361,7 @@ actor processed a message or that a detached task finished.
   point with `acton_web::spawn`, because `block_on` cannot wait there.
   A panic aborts the whole module on both targets, so return errors from
   `try_*` handlers. `ipc` and `distributed` do not build for either.
-- In 11.1, use [`routing::ActorRef`](references/portable.md) to ask a
+- Since 11.1, use [`routing::ActorRef`](references/portable.md) to ask a
   local actor or an authorized host through one typed interface. For a
   mutation that must survive a lost reply, pair `DurableRef` with an
   [ordered device grant](references/transactions.md). Preserve its scope

@@ -27,7 +27,7 @@ even if the actor recovers from a handler panic.
 
 ```toml
 [dev-dependencies]
-acton_test = "11"
+acton_test = "12"
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 # Releasing Acton
 
-The nine workspace crates share a version and a source commit. The
+The ten workspace crates share a version and a source commit. The
 [Publish workflow](.github/workflows/publish.yml) runs on manual dispatch
 with the matching `acton-reactive-v<version>` tag. Pushing a branch or a
 tag by itself does not upload a crate.
@@ -10,8 +10,9 @@ tag by itself does not upload a crate.
 Start from a clean checkout. Update the changelog, migration guide,
 skill and examples together with the workspace version. Run the
 [Criterion comparison](scripts/criterion/README.md) on an idle machine.
-Use a separate output directory for each set of worker counts. For v11
-the target is at least 10% less median time per case and no slower pairs.
+Use a separate output directory for each set of worker counts. The
+target against v10 is at least 10% less median time per case and no
+slower pairs.
 
 Use a separate Cargo target directory for each candidate commit. When
 two commits share a version, Cargo can reuse the first commit's unpacked
@@ -42,7 +43,7 @@ Windows, bare-metal targets and emulated devices.
    workflows. Create a signed annotated tag for each package on that
    commit with `git tag -s <package>-v<version> -m "Release <package> v<version>"`.
    Use the Cargo package names, including `acton_test` and `acton_test_macro`.
-   Verify the signatures and push the nine tags together.
+   Verify the signatures and push the ten tags together.
 2. Run **Publish** from the framework tag and select `workspace`. For
    example, the command below selects every crate for a fresh release.
    Cargo orders the uploads by dependency.

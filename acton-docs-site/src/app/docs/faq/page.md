@@ -131,7 +131,7 @@ For queued requests and outgoing messages between ordered actors, see
 
 ### Does a temporary actor stay registered forever?
 
-A v11 root leaves the runtime when its task exits. Await `handle.stop().await?`
+A root leaves the runtime when its task exits. Await `handle.stop().await?`
 from outside the actor when the work is finished. Dropping a live handle
 alone leaves the actor running. Idle builders unregister on drop. Use
 `actor_count()` on a runtime clone to check that a series of temporary

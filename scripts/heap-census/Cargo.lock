@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "acton-executor"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "cocorico",
  "event-listener",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "acton-macro"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "acton-reactive"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-ern",
  "acton-executor",

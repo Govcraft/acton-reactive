@@ -6,7 +6,7 @@ on Acton's standalone scheduler or an existing async runtime. The platform
 provides I/O. On bare metal the platform must also supply
 a `critical-section` implementation appropriate for the device.
 
-This is the portable API in the 11.1 workspace. It has a different API
+This is the portable API in the Acton 12 workspace. It has a different API
 from the historical `acton-core` 5.x crate.
 
 ## Run an actor

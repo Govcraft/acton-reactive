@@ -1,11 +1,11 @@
-# Migrating to 11.1.0
+# Migrating to 12.0.0
 
 Start with the application's lockfile and targets. Upgrade `acton-reactive`
-and the `acton_test` dev dependency to 11. Align direct `acton-ern` and
+and the `acton_test` dev dependency to 12. Align direct `acton-ern` and
 `mti` dependencies with 4 and 2 when exchanging those types. Use
 `distributed::AgentUri` or `agent-uri` 0.7 for public addresses.
 
-## Unreleased changes after 11.1
+## From 11.x
 
 An `ActorHandle` is one shared pointer. Replace `handle.broker.as_ref()`
 with `handle.broker()`. The `parent` field is gone because the runtime

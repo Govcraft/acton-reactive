@@ -1,6 +1,6 @@
-# Typed network calls in Acton Reactive 11
+# Typed network calls in Acton Reactive 12
 
-Use `acton-reactive` 11 with `distributed`. The example uses `anyhow` 1
+Use `acton-reactive` 12 with `distributed`. The example uses `anyhow` 1
 and a direct `serde` 1 dependency with `derive`. Choose [Unix IPC](ipc.md)
 for local socket clients. For the runnable two-node workspace example use
 `cargo run --locked -p acton-reactive --features distributed --example distributed_counter`.

@@ -12,7 +12,7 @@ Use `acton-core` without `std` on the board. On the host, enable both
 `distributed` and `portable`.
 
 ```shell
-cargo add acton-reactive@11.1 --features distributed,portable
+cargo add acton-reactive@12 --features distributed,portable
 cargo add serde --features derive
 ```
 
@@ -38,7 +38,7 @@ feature of `acton-core` adds `link::datagram::Channel`. The
 that sends control decisions in authenticated replies to readings.
 
 ```shell
-cargo add acton-core@11.1 --no-default-features --features secure-link
+cargo add acton-core@12 --no-default-features --features secure-link
 ```
 
 Create one channel with `Role::Device` and one with `Role::Gateway`

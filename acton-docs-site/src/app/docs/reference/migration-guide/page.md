@@ -10,7 +10,10 @@ Two kinds of migration live here: [upgrading between Acton versions](#upgrading-
 
 ## Upgrading Acton Reactive
 
-### 11.1.x → next major
+### 11.x → 12.0.0
+
+Run `cargo add acton-reactive@12` and `cargo add --dev acton_test@12`. The
+compiler finds every change below.
 
 An `ActorHandle` is now one pointer that all of its clones share, so its
 two public fields are gone.

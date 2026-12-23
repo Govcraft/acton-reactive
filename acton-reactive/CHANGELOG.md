@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-22
+
+Actors run in a browser and in WebAssembly modules, a supervisor names its
+strategy when you create it, and an actor takes about half the memory it
+did. The compiler finds every change that an application has to make. See
+the [upgrade guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide).
+
 ### Added
 
 - Managed actors, timers and supervision run in a WebAssembly module on
@@ -21,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Runtime::turn` and `Runtime::on_wake` in `acton-executor` let any host
   event loop drive a current-thread runtime. `runtime::turn` and
   `runtime::on_wake` do the same for the process-wide runtime.
-
+- `runtime::sync::oneshot` carries a single value from one task to another.
 - `Behavior` declares handlers and lifecycle hooks once, and
   `ManagedActor::follow` lets any number of actors share them. An actor
   with a dozen handlers of its own spends about a kilobyte on the table.
@@ -60,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converts into an `Arc<RestartLimiterConfig>`, so that many children can
   share one, and is no longer a `const fn`. A `RestartLimiterConfig` still
   works as it is.
+- On a 64-bit machine a message of up to sixteen bytes travels inside its
+  queue slot, without an allocation of its own. Broadcasts go straight to
+  the inboxes of the subscribers and wait only for full ones.
+- The scheduler gives storage back after a burst of tasks.
 - An actor without children keeps no supervision record and no tracker for
   their starts. A supervisor keeps restart history for a child only once
   it has some, and a status channel only while somebody holds its
@@ -83,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to report `TerminationReason::ParentShutdown`, which no policy restarts.
   **Breaking:** it now reports the new `TerminationReason::Escalated`, which a
   `match` over every reason has to name.
+- A supervisor keeps nothing of a child that was released or retired. It used
+  to hold a slot, a status channel and the blueprint of each one for as long
+  as it ran.
 
 ### Removed
 
@@ -1193,6 +1207,7 @@ and every one predates this release: they reproduce unchanged on 8.2.0.
   `rgb_keyboard` claim of "request-response", which is really fire-and-forget
   with an application-level correlation ID.
 
-[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.1.0...HEAD
+[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.0...HEAD
+[12.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.1.0...acton-reactive-v12.0.0
 [11.1.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.0.0...acton-reactive-v11.1.0
 [11.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v10.0.0...acton-reactive-v11.0.0

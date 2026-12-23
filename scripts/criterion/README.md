@@ -1,4 +1,4 @@
-# Compare Acton 10 on Tokio with Acton 11
+# Compare Acton 10 on Tokio with this checkout
 
 Run this from a checkout that has the `acton-reactive-v10.0.0` tag,
 Cargo, Rust and Python 3.12 or newer. The script extracts the release in a
@@ -6,7 +6,8 @@ temporary directory, adds Criterion only to that copy's development
 dependencies and verifies the release packages still have their original
 versions. Both versions compile the same workload source with their
 default features and Cargo's optimized bench profile. Only `engine.rs`
-differs. V10 uses [the Tokio builder](tokio.rs) and v11 uses the
+differs. V10 uses [the Tokio builder](tokio.rs) and the checkout, labelled v11 in the
+results, uses the
 [native builder](../../acton-reactive/benches/scheduler/engine.rs).
 
 ```sh

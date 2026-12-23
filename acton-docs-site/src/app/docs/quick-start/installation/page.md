@@ -3,10 +3,10 @@ title: Installation
 nextjs:
   metadata:
     title: Installation
-    description: Install Acton 11, select features for your application and start the native runtime.
+    description: Install Acton 12, select features for your application and start the native runtime.
 ---
 
-Install Acton 11 from crates.io. If your application already uses Acton 10,
+Install Acton 12 from crates.io. If your application already uses Acton,
 start with the [migration guide](/docs/reference/migration-guide).
 
 ## Prerequisites
@@ -29,16 +29,16 @@ To create a new project, run
 ```shell
 cargo new my-first-actor
 cd my-first-actor
-cargo add acton-reactive@11
+cargo add acton-reactive@12
 ```
 
 In an existing project, run
 
 ```shell
-cargo add acton-reactive@11
+cargo add acton-reactive@12
 ```
 
-For asynchronous actor tests, run `cargo add --dev acton_test@11`.
+For asynchronous actor tests, run `cargo add --dev acton_test@12`.
 The [testing guide](/docs/building-apps/testing-actors) shows how to
 set up an isolated Acton runtime for each test.
 
@@ -64,7 +64,7 @@ and the prelude exposes `runtime`. For `no_std` firmware, start with
 | Firmware without `std` | `acton-core` with default features disabled |
 | Only a future scheduler | `acton-executor` with fixed storage, or with `std` for a hosted runtime |
 
-Add a feature with `cargo add acton-reactive@11 --features ordered`, for
+Add a feature with `cargo add acton-reactive@12 --features ordered`, for
 example. Both replication policies include `distributed`. The `fleet` feature
 includes `ordered` and `wasm` includes `fleet`. The built-in
 journal needs a Unix host. For `#[acton_message(wire)]` or

@@ -308,7 +308,7 @@ let handle = actor.start().await;
 handle.stop().await?;
 ```
 
-A v11 runtime tracks each idle root builder and each running root.
+The runtime tracks each idle root builder and each running root.
 Dropping an idle builder or stopping it before startup retires the
 registration. After startup, dropping your handle alone leaves the actor
 running. Await `stop` from outside the actor. Its task releases the

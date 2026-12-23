@@ -1,4 +1,4 @@
-# Distributed supervision and Wasm in Acton 11
+# Distributed supervision and Wasm in Acton 12
 
 Use `fleet` for a stable address whose owner can change machines. It
 enables `ordered` and `distributed`. Voters run on Unix and persist the

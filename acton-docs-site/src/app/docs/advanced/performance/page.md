@@ -69,7 +69,7 @@ For a production workload with well-tested handlers, you can turn it off:
 
 ```toml
 [dependencies]
-acton-reactive = { version = "11", default-features = false }
+acton-reactive = { version = "12", default-features = false }
 ```
 
 {% callout type="warning" title="Know what you're trading" %}
@@ -148,7 +148,7 @@ See [Configuration](/docs/configuration) for where the file lives and the full l
 The Criterion suite times completed requests, processed messages and
 broker deliveries alongside raw tasks and channels. Run it in the current
 checkout or use the [comparison script](https://github.com/Govcraft/acton-reactive/tree/main/scripts/criterion)
-to compare v10 on Tokio against v11 on Acton's scheduler.
+to compare v10 on Tokio against your checkout on Acton's scheduler.
 
 ```shell
 cargo bench --locked -p acton-reactive --bench scheduler

@@ -1,4 +1,4 @@
-# Runtime configuration in Acton Reactive 11.1.0
+# Runtime configuration in Acton Reactive 12.0.0
 
 ## Where the file lives
 
@@ -77,7 +77,7 @@ max_supervision_depth = 10                  # may be left out
   applies separately when stopping the broker.
 
 The `[defaults]`, `[tracing]`, `[paths]` and `[behavior]` tables deserialize
-in 11.1.0 but have no runtime consumers. Configure tracing and filesystem
+but have no runtime consumers. Configure tracing and filesystem
 paths in the application.
 
 Set `ActorConfig::with_turn_budget(TurnBudget::new(32).unwrap())`
@@ -109,7 +109,7 @@ The executable name controls lookup even if the file sets `socket.app_name`. The
 machine-wide, like a socket directory convention. Put the socket path outside
 `/tmp` for anything that should outlive a login session.
 
-### Independent IPC deadlines in 11.x
+### Independent IPC deadlines
 
 ```toml
 # ipc.toml, default values in milliseconds

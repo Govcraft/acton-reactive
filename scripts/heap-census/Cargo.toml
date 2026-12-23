@@ -7,7 +7,7 @@ description = "Heap and allocation profiles for Acton actors"
 edition = "2021"
 
 [dependencies]
-acton-reactive = { version = "11.1.0", path = "../../acton-reactive" }
+acton-reactive = { version = "12.0.0", path = "../../acton-reactive" }
 dhat = "0.3.3"
 
 # Keep allocation tracing out of the workspace and of normal timing runs.

@@ -17,11 +17,11 @@ targets = ["wasm32-unknown-unknown"]
 workspace = true
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-acton-executor = { version = "11.1.0", path = "../acton-executor", default-features = false, features = ["web"] }
+acton-executor = { version = "12.0.0", path = "../acton-executor", default-features = false, features = ["web"] }
 wasm-bindgen = "0.2.130"
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
-acton-reactive = { version = "11.1.0", path = "../acton-reactive", default-features = false, features = ["web"] }
+acton-reactive = { version = "12.0.0", path = "../acton-reactive", default-features = false, features = ["web"] }
 futures-util = "0.3.34"
 js-sys = "0.3.107"
 wasm-bindgen-test = "0.3.80"

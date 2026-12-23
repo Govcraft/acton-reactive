@@ -10,7 +10,7 @@ The [monitor example](https://github.com/Govcraft/acton-reactive/tree/main/devic
 keeps the sensor and indicator on the ESP32. A single `ActorRef` lets the
 sensor ask a local thermostat or an actor on the Linux gateway whether
 the reading exceeds the limit. A second Acton process can set the limit.
-Build the 11.1 firmware and gateway together. The sample uses route 254
+Build the firmware and gateway from the same release. The sample uses route 254
 for readings and separate routes for the thermostat.
 
 ## Run the firmware without USB

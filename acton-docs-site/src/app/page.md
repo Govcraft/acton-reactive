@@ -6,7 +6,7 @@ nextjs:
     description: Run typed actors on Acton's scheduler, connect trusted peers, and replicate state or work offline.
 ---
 
-Acton 11 runs actors and ordinary Rust futures on its own scheduler. {% .lead %}
+Acton 12 runs actors and ordinary Rust futures on its own scheduler. {% .lead %}
 
 Each actor owns its state and communicates through messages. Run managed
 actors on a worker pool or a single thread. Use `acton-core` and the
@@ -134,10 +134,10 @@ See [Messages & Handlers](/docs/core-concepts/messages-and-handlers) for the com
 
 ---
 
-## Moving to Acton 11
+## Moving to Acton 12
 
-Start a managed program with `#[acton_main]`. The runtime drives actor
-turns, timers and ordinary futures. For an existing service, follow the
+A supervisor now names its strategy when you create it, and the compiler
+checks that. For an existing service, follow the
 [migration guide](/docs/reference/migration-guide) and check your
 [client libraries](/docs/advanced/integration) for runtime requirements.
 

@@ -6,11 +6,11 @@ sleep has a barrier that replaces it.
 
 ```toml
 [dependencies]
-acton-reactive = "11"
+acton-reactive = "12"
 anyhow = "1"
 
 [dev-dependencies]
-acton_test = "11"
+acton_test = "12"
 ```
 
 `#[acton_test]` from `acton_test::prelude` drives each test on an

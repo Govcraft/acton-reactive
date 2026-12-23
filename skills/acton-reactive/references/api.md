@@ -1,4 +1,4 @@
-# API reference (acton-reactive 11.1.0)
+# API reference (acton-reactive 12.0.0)
 
 Signatures are abbreviated. Private boxed future aliases describe the callback shape. Everything here comes from
 `acton_reactive::prelude::*` unless noted.
@@ -18,7 +18,7 @@ Signatures are abbreviated. Private boxed future aliases describe the callback s
 
 ```toml
 [dependencies]
-acton-reactive = "11"
+acton-reactive = "12"
 anyhow = "1" # examples using anyhow::Result
 ```
 
@@ -94,14 +94,15 @@ when a peer handle is initially absent, then set
 `runtime::sync::watch::Sender::new(initial)` in a manual `Default` impl
 if the model publishes snapshots.
 
-Three ways to construct, all returning `ManagedActor<Idle, State>`:
+The first three return a `ManagedActor<Idle, State>`, and the last two a
+`ManagedActor<Idle, State, Supervising>`:
 
 ```rust
 app.new_actor::<MyState>()
 app.new_actor_with_name::<MyState>("worker".to_string())
 app.new_actor_with_config::<MyState>(config)
-app.new_supervisor::<MyState>(SupervisionStrategy::OneForOne)   // after 11.1
-app.new_supervisor_with_config::<MyState>(supervisor_config)     // after 11.1
+app.new_supervisor::<MyState>(SupervisionStrategy::OneForOne)
+app.new_supervisor_with_config::<MyState>(supervisor_config)
 ```
 
 Configure handlers on the `Idle` builder, then consume it:
@@ -133,7 +134,7 @@ builder.handle().subscribe::<SomeBroadcast>().await;
 
 ## Handlers
 
-In 11.1.0, boxed handler futures require `Send + 'static`, without `Sync`.
+Boxed handler futures require `Send + 'static`, without `Sync`.
 Closures and messages keep their existing `Send + Sync` bounds. Await Send-only
 I/O directly in `Reply::pending`; `mutate_on` waits for completion before the
 next mailbox message. Runtime clones share the root registry, so shutdown from
@@ -174,7 +175,7 @@ Return `Reply::ready()` for synchronous completion, or
 *before* the async block; the closure is `Fn`, so it cannot move captured
 values out.
 
-After 11.1, actors of one kind can share a table of handlers and hooks.
+Actors of one kind can share a table of handlers and hooks.
 Without it each actor builds its own, about a kilobyte for a dozen handlers.
 
 ```rust
@@ -213,7 +214,7 @@ cancellation when the actor drops, and report outcomes by message.
 
 ### Sharing handlers between many actors
 
-Unreleased, after 11.1.0. Registering handlers builds a table for one actor.
+Registering handlers builds a table for one actor.
 For thousands of actors of one kind, declare the table once:
 
 ```rust
@@ -439,7 +440,7 @@ ActorConfig::new_with_name(name: impl Into<String>) -> anyhow::Result<Self>
 ActorConfig::for_supervised_child(name, parent: ParentRef, broker: Option<BrokerRef>) -> anyhow::Result<Self>
 ```
 
-`new` takes **two** arguments in v11. The 8.x three-argument form
+`new` takes **two** arguments. The 8.x three-argument form
 `ActorConfig::new(id, Some(parent), broker)` no longer exists.
 
 `for_supervised_child` enforces `limits.max_supervision_depth` from
@@ -452,8 +453,8 @@ Const builders, all chainable:
 .with_inbox_capacity(usize)
 .with_turn_budget(TurnBudget)
 .with_restart_policy(RestartPolicy)
-.with_supervision_strategy(SupervisionStrategy) // after 11.1: gives a SupervisorConfig
-.with_escalation(Escalation)                    // after 11.1: only on a SupervisorConfig
+.with_supervision_strategy(SupervisionStrategy) // gives a SupervisorConfig
+.with_escalation(Escalation)                    // only on a SupervisorConfig
 .with_restart_limiter(RestartLimiterConfig)
 ```
 

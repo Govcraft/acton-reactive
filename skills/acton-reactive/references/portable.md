@@ -1,6 +1,6 @@
-# Portable actors and device links in Acton 11
+# Portable actors and device links in Acton 12
 
-Choose `acton-core` 11 directly for `no_std` firmware. Its default
+Choose `acton-core` 12 directly for `no_std` firmware. Its default
 bounded mailbox and the `acton-executor` scheduler need no allocator.
 `acton_core::executor` re-exports the scheduler. On bare metal provide a
 `critical-section` implementation for the target. A managed host can
@@ -67,7 +67,7 @@ fn main() {
 
 ## Ask a host actor from firmware
 
-Use `acton-core` 11.1 and enable `distributed,portable` on the host.
+Use `acton-core` and enable `distributed,portable` on the host.
 Keep the decision about location outside the calling actor.
 
 1. Implement `acton_core::Request` and `routing::Rpc` on the operation.
@@ -157,7 +157,7 @@ authenticity and the packet counter. Retry a logical request with a new
 provision a fresh key before reconnecting. Keep credentials out of source,
 firmware images, logs and diagnostics.
 
-See `devices/monitor/README.md` in the Acton workspace. The 11.1 sample
+See `devices/monitor/README.md` in the Acton workspace. The sample
 calls the same thermostat on the board and through the gateway. The CSV
 records where each decision ran. A pure check can safely fall back to the
 local mailbox when the host response is lost. The gateway

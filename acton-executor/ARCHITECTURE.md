@@ -1,4 +1,4 @@
-# Acton 11 execution architecture
+# Acton execution architecture
 
 Acton owns the scheduler on both the managed and portable paths. The
 application chooses how much storage and operating system support it can

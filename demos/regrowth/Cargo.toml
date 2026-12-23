@@ -19,7 +19,7 @@ lto = true
 codegen-units = 1
 
 [dependencies]
-acton-reactive = { version = "11.1.0", path = "../../acton-reactive", default-features = false, features = ["web"] }
+acton-reactive = { version = "12.0.0", path = "../../acton-reactive", default-features = false, features = ["web"] }
 
 [lints.rust]
 warnings = "deny"
@@ -41,7 +41,7 @@ must_use_candidate = "allow"
 acton_test = { path = "../../acton-test" }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-acton-web = { version = "11.1.0", path = "../../acton-web" }
+acton-web = { version = "12.0.0", path = "../../acton-web" }
 wasm-bindgen = "0.2.130"
 
 # Rust emits these WebAssembly features by default, and every current

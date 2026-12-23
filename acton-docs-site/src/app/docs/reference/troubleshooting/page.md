@@ -101,7 +101,7 @@ let data = Arc::new(value);
 
 ### A library reports a missing Tokio reactor
 
-Acton 11 schedules its own tasks. Check whether the failing HTTP,
+Acton schedules its own tasks. Check whether the failing HTTP,
 database or networking client requires a Tokio driver. Enter that
 driver through [`TokioContext`](/docs/advanced/integration) on the
 Acton worker threads that poll the client. Simply adding Tokio to
@@ -122,7 +122,7 @@ If you want a panicking handler to bring the actor down instead — or you've me
 
 ```toml
 [dependencies]
-acton-reactive = { version = "11", default-features = false }
+acton-reactive = { version = "12", default-features = false }
 ```
 
 A WebAssembly module is the exception. Its targets abort on a panic, so `catch_unwind` cannot catch one and a panicking handler stops the whole module.
@@ -262,7 +262,7 @@ builder.act_on::<HeavyWork>(|actor, envelope| {
 First check whether `runtime.actor_count()` grows across repeated work.
 It includes idle builders and running roots across clones. Drop unused
 builders and await `handle.stop().await?` from outside each temporary
-actor. A finished v11 root unregisters even with a handle retained. If
+actor. A finished root unregisters even with a handle retained. If
 the count returns to its baseline, check application caches, retained
 handles and queues separately.
 

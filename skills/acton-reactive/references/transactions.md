@@ -1,4 +1,4 @@
-# Recover requests and outgoing messages in Acton 11
+# Recover requests and outgoing messages in Acton 12
 
 Use `ordered` on Unix. Read [ordered actors](durability.md) for wire
 types, journal ownership and retry identity. A client inbox protects work

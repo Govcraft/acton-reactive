@@ -31,10 +31,10 @@ async fn main() {
 }
 ```
 
-## Try Acton 11
+## Try Acton 12
 
-Run `cargo add acton-reactive@11` in your project. For actor tests, add
-`cargo add --dev acton_test@11`.
+Run `cargo add acton-reactive@12` in your project. For actor tests, add
+`cargo add --dev acton_test@12`.
 
 Run these examples from the Acton workspace root.
 The first supervises a sensor, schedules a reading and asks for the peak.
@@ -45,11 +45,11 @@ cargo run --locked -p acton-reactive --example standalone_managed
 cargo run --locked -p acton-core --no-default-features --example standalone
 ```
 
-Upgrading an application? See the [v10 to v11 migration guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide)
-for changes to the runtime, test harness and IPC.
+Upgrading an application? See the [migration guide](https://govcraft.github.io/acton-reactive/docs/reference/migration-guide)
+for each version. Version 12 changes supervisors and actor handles.
 
 The [Acton skill](skills/acton-reactive/SKILL.md) ships in the crate under
-`skills/acton-reactive`. You can also [download the 11.1.0 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v11.1.0/acton-reactive-11.1.0.skill)
+`skills/acton-reactive`. You can also [download the 12.0.0 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v12.0.0/acton-reactive-12.0.0.skill)
 from the GitHub release.
 
 ## Choose a scheduler
@@ -74,7 +74,7 @@ maps a public agent URI and a local ERN to a live portable mailbox.
 
 ## Call a host actor from a microcontroller
 
-In 11.1, a device can use `acton_core::routing::ActorRef` to ask the same
+Since 11.1, a device can use `acton_core::routing::ActorRef` to ask the same
 question through a local mailbox or an authenticated gateway. The
 [ESP32 monitor](devices/monitor/README.md) moves a temperature check to
 the gateway when connected and keeps checking locally during an outage.
@@ -150,7 +150,7 @@ both schedulers and a fresh application with only `acton-reactive`.
 
 Run `cargo bench --locked -p acton-reactive --bench scheduler` for the
 current checkout. The [Criterion comparison](scripts/criterion/README.md)
-runs the same workloads on v10 with Tokio and v11 with Acton. It reports
+runs the same workloads on v10 with Tokio and the checkout with Acton. It reports
 time per completed operation on a single thread and a four-worker pool.
 Use `--min-improvement 10` to check for at least 10% lower median time on
 each workload and flag any slower pair.

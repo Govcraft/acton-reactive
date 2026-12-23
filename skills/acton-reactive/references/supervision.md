@@ -1,4 +1,4 @@
-# Supervision and restarts in Acton Reactive 11.1.0
+# Supervision and restarts in Acton Reactive 12.0.0
 
 Blueprint supervision has restarted actors since 9.0. Remove application
 restart loops when adopting it. By default Acton catches handler panics
@@ -7,7 +7,7 @@ the actor running. Plan recovery around actual termination.
 
 ## Making a supervisor
 
-After 11.1 a supervisor is a type of its own, and its strategy is required.
+A supervisor is a type of its own, and its strategy is required.
 
 ```rust
 let pool = runtime
@@ -23,7 +23,7 @@ supervisor, for `supervise_with`. An actor from `new_actor` has neither
 `supervise_with` nor `supervise_deferred`. Outside handlers a
 `SupervisorHandle` dereferences to an `ActorHandle`, and `.into()` converts it.
 
-In 11.1.0 and earlier any actor supervises. Set the strategy with
+Before 12.0 any actor supervises. Set the strategy with
 `new_actor_with_config`, because leaving it out silently means `OneForOne`.
 
 ## Building a restartable child
@@ -46,8 +46,8 @@ let mut child = parent_handle
 
 Construct each incarnation's initial state and handlers inside the closure.
 Immutable configuration captured by the blueprint can live for the full
-supervision lifetime. Avoid capturing transient request payloads. Retired
-child slots persist in the supervisor in 11.1.0.
+supervision lifetime. Avoid capturing transient request payloads. A
+retired or released child leaves nothing behind in the supervisor.
 
 ```rust
 // on SupervisorHandle
@@ -170,13 +170,13 @@ parent receives `SupervisionEscalated` directly. Guard on
 `TerminationReason::ParentShutdown` for planned cascade shutdowns.
 
 A replacement can exit before its startup report reaches the supervisor.
-The v11 engine keeps an early termination notice and processes it for
+The engine keeps an early termination notice and processes it for
 the matching incarnation after the report. The configured restart policy
 and limit still apply. A generation change alone cannot confirm that a
 client has reconnected. Wait for a successful operation or explicit
 readiness signal from the current generation.
 
-In 11.1.0 the existence of the `ChildSupervised` and `ChildRestarted` types
+The existence of the `ChildSupervised` and `ChildRestarted` types
 does not mean the restart engine publishes them through the broker.
 Rebuild state or connections inside the child blueprint. For network
 access use `Export::supervised`. For recovery of acknowledged state
@@ -198,6 +198,6 @@ actor now kills it, and nothing warns you.
 ## Children that are never restarted
 
 `start_child(child)` works on every handle. It accepts an idle actor, starts
-it and stops it with its parent. It cannot recreate that child. Through
-11.1 it was called `supervise`. Use
+it and stops it with its parent. It cannot recreate that child. Before
+12.0 it was called `supervise`. Use
 `supervise_with` or `supervise_deferred` for restartable children.

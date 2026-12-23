@@ -39,14 +39,14 @@
     {
       "id": 5,
       "name": "standalone-runtime",
-      "prompt": "I am moving a service from Acton 10 to 11. It uses tokio::spawn, a watch sender initialized via Default and a test with a two-second sleep. I have no external I/O clients. How do I port it and test a scheduled send?",
-      "expected_output": "Use the native runtime from the prelude with acton_main and acton_test 11. Initialize a runtime::sync::watch::Sender explicitly. Use ManualClock on the scheduled handle and a delivery outcome followed by a barrier for processing. The app can omit adapters.",
+      "prompt": "I am moving a service from Acton 10 to 12. It uses tokio::spawn, a watch sender initialized via Default and a test with a two-second sleep. I have no external I/O clients. How do I port it and test a scheduled send?",
+      "expected_output": "Use the native runtime from the prelude with acton_main and acton_test 12. Initialize a runtime::sync::watch::Sender explicitly. Use ManualClock on the scheduled handle and a delivery outcome followed by a barrier for processing. The app can omit adapters.",
       "files": []
     },
     {
       "id": 6,
       "name": "network-grants",
-      "prompt": "One service should expose a supervised inventory actor on another host. One authenticated client may read stock, the other may connect but must not learn that URI. What code and tests do I need on v11?",
+      "prompt": "One service should expose a supervised inventory actor on another host. One authenticated client may read stock, the other may connect but must not learn that URI. What code and tests do I need on v12?",
       "expected_output": "Use distributed, direct mutual TLS identity pins, separate node and export permissions, an agent URI, Export::supervised, a wire request and typed reply. Use a direct serde dependency. Verify discovery for the allowed peer, denial for the other and recovery after a generation change.",
       "files": []
     },
@@ -60,7 +60,7 @@
     {
       "id": 8,
       "name": "offline-counter",
-      "prompt": "Two field offices using Acton 11 must count local events during a WAN outage. What should the UI claim after a write and how do I prove reconnection will not double the count?",
+      "prompt": "Two field offices using Acton 12 must count local events during a WAN outage. What should the UI claim after a write and how do I prove reconnection will not double the count?",
       "expected_output": "Use crdt and a GrowOnlyCounter with a distinct persistent identity and journal per host. Report a local commit. Distinguish retrying an increment from receiving duplicate state. Test a partition, local resume, repeated merges and convergence.",
       "files": []
     },
@@ -81,7 +81,7 @@
     {
       "id": 11,
       "name": "root-turn-cleanup",
-      "prompt": "A session starts a root actor per turn. Which registrations remain in v11 after I drop a builder, drop a running handle or await stop? Show how to test this with runtime clones.",
+      "prompt": "A session starts a root actor per turn. Which registrations remain in v12 after I drop a builder, drop a running handle or await stop? Show how to test this with runtime clones.",
       "expected_output": "Explain that idle builders and running roots are registered across clones. Dropping an idle builder retires it, dropping a live handle alone leaves the actor running, and task exit or completed stop removes the entry even with handles retained. Verify the baseline count from another clone after stop and keep child supervision separate.",
       "files": []
     },
@@ -116,7 +116,7 @@
     {
       "id": 16,
       "name": "compare-v10",
-      "prompt": "How do I check whether v11 on its native runtime costs more time per delivered message than v10 on Tokio? Averages have hidden stalls for me before.",
+      "prompt": "How do I check whether v12 on its native runtime costs more time per delivered message than v10 on Tokio? Averages have hidden stalls for me before.",
       "expected_output": "Run the matched Criterion script with the v10 tag and consistent affinity. Count completed work, compare both runtime modes, inspect every pair and use a per-workload threshold. Distinguish time reductions from throughput and use per-request traces for tail latency.",
       "files": []
     },
@@ -124,7 +124,7 @@
       "id": 17,
       "name": "test-runtime-migration",
       "prompt": "Our v10 suite imported acton_test_macro directly. After the upgrade, #[acton_test(flavor = \"current_thread\", worker_threads = 1)] fails and another test returns a custom status. What should I change?",
-      "expected_output": "Add acton_test 11 as a dev dependency, import its prelude macro and choose either current_thread alone or a positive worker count for a pool. Each async test must return () or a Termination type. Explain the two-worker default and how to handle intentional caught panics.",
+      "expected_output": "Add acton_test 12 as a dev dependency, import its prelude macro and choose either current_thread alone or a positive worker count for a pool. Each async test must return () or a Termination type. Explain the two-worker default and how to handle intentional caught panics.",
       "files": []
     }
   ]

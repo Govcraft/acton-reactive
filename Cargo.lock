@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "acton-consensus"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "acton-core"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-ern",
  "acton-executor",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "acton-embassy"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-core",
  "acton-executor",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "acton-executor"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "cocorico",
  "event-listener",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "acton-macro"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "acton-reactive"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-consensus",
  "acton-core",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "acton-tokio"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-core",
  "acton-executor",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "acton-web"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-executor",
  "acton-reactive",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "acton_test"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "acton-executor",
  "acton_test_macro",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "acton_test_macro"
-version = "11.1.0"
+version = "12.0.0"
 dependencies = [
  "quote",
  "syn 2.0.119",

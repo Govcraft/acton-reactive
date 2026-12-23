@@ -1,4 +1,4 @@
-# Replicated state in Acton Reactive 11
+# Replicated state in Acton Reactive 12
 
 | Requirement | Feature | Success means |
 |---|---|---|
