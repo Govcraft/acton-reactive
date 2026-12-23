@@ -2,7 +2,7 @@
 """Build the demo pages and put them in the docs site.
 
 Usage:
-    scripts/build-demos.py [--no-compile] [regrowth] [starburst]
+    scripts/build-demos.py [--no-compile] [regrowth] [starburst] [noctiluca]
 
 Each demo is a page of its own in demos/<name>/web, with its actors compiled to
 WebAssembly. This compiles them with wasm-pack and copies each page to
@@ -10,8 +10,8 @@ public/demos/<name>, which Next.js serves as /demos/<name>/index.html. The
 copies are not checked in. Run this again after a change to a demo.
 
 A demo page has a link to the docs that is hidden, because it leads nowhere
-when `make regrowth` or `make starburst` serves the page alone. The copy
-shows it.
+when `make regrowth`, `make starburst` or `make noctiluca` serves the page
+alone. The copy shows it.
 """
 
 import argparse
@@ -22,7 +22,7 @@ from pathlib import Path
 
 SITE = Path(__file__).resolve().parent.parent
 REPOSITORY = SITE.parent
-DEMOS = ("regrowth", "starburst")
+DEMOS = ("regrowth", "starburst", "noctiluca")
 HIDDEN = '<a class="docs" hidden '
 SHOWN = '<a class="docs" '
 

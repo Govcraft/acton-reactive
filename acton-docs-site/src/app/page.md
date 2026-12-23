@@ -23,9 +23,10 @@ with the state change.
 [ESP32 Wi-Fi monitor](/docs/distributed/esp32-monitor) through a gateway.
 
 See it work before you install it. Hurt a cell in
-[Regrowth](/docs/demos/regrowth) to watch supervisors restart actors, or fill a
-sky with up to 500,000 of them in [Starburst](/docs/demos/starburst). Both run
-in your browser.
+[Regrowth](/docs/demos/regrowth) to watch supervisors restart actors. Fill a
+sky with up to 500,000 of them in [Starburst](/docs/demos/starburst), or stir a
+sea of a million in [Noctiluca](/docs/demos/noctiluca). All three run in your
+browser.
 
 {% quick-links %}
 

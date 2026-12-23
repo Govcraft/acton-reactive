@@ -25,6 +25,7 @@ export const navigation = [
     links: [
       { title: 'Regrowth: supervision', href: '/docs/demos/regrowth' },
       { title: 'Starburst: scale', href: '/docs/demos/starburst' },
+      { title: 'Noctiluca: steady load', href: '/docs/demos/noctiluca' },
     ],
   },
   {

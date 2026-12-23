@@ -119,11 +119,14 @@ schedule the next call from `Runtime::on_wake`.
 
 ## Watch a system run
 
-Two demos run in this site, with every actor in your browser:
+Three demos run in this site, with every actor in your browser:
 
 - In [Starburst](/docs/demos/starburst) every star of a night sky is an
   actor. Up to 500,000 of them share as many as twelve Web Workers, each
   with a runtime of its own.
+- In [Noctiluca](/docs/demos/noctiluca) every speck of a glowing sea is an
+  actor. A million of them drift for as long as the page is open, and hear
+  only of what changes their way.
 - In [Regrowth](/docs/demos/regrowth) every cell of a living tissue is an
   actor. Hurt one to see which others its supervisor restarts.
 
