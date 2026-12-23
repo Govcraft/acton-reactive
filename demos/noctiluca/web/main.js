@@ -48,7 +48,13 @@ const fitting = () => Math.min(matchMedia("(pointer: coarse)").matches ? SPECKS_
 // ---- Drawing ----
 
 // The light of all the specks is added up first, the dim and the flashing
-// apart. Then each of the two sums gets its colour.
+// apart. The water around spreads that light, which gives every flash its
+// halo. Then each of the sums gets its colour.
+
+/** How much of its glow a speck keeps over a second. The same as in speck.rs. */
+const AFTERGLOW = 0.42;
+/** How much of the light goes on to each wider halo. */
+const SPREAD = 0.85;
 
 const SPECK_VERTEX = `#version 300 es
 precision highp float;
@@ -73,7 +79,7 @@ void main() {
   pace.x *= u_ratio;
   // Fast water looks a little lighter than calm water. The flash fades by
   // the same rule as AFTERGLOW in speck.rs.
-  v_light = u_light * vec2(0.55 + min(4.0 * dot(pace, pace), 0.9), a_last.x * exp(after * ${Math.log(0.3)}));
+  v_light = u_light * vec2(0.55 + min(4.0 * dot(pace, pace), 0.9), a_last.x * exp(after * ${Math.log(AFTERGLOW)}));
 }`;
 const SPECK_FRAGMENT = `#version 300 es
 precision mediump float;
@@ -85,13 +91,35 @@ void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) *
 const SHEET_FRAGMENT = `#version 300 es
 precision highp float;
 uniform sampler2D u_light;
+uniform sampler2D u_halo;
+uniform vec2 u_whole;
 out vec4 color;
 void main() {
   vec2 sum = texelFetch(u_light, ivec2(gl_FragCoord.xy), 0).rg;
+  vec2 halo = texture(u_halo, gl_FragCoord.xy / u_whole).rg;
   vec3 light = sum.r * vec3(0.004, 0.030, 0.085) + sum.g * vec3(0.030, 0.42, 1.10);
+  // Water swallows red first and blue last.
+  light += halo.r * vec3(0.000, 0.0015, 0.006) + halo.g * vec3(0.002, 0.085, 0.30);
   // Strong light turns white, as it does on film and in the eye.
   light += max(0.0, light.b - 1.6) * vec3(0.30, 0.25, 0.0);
   color = vec4(pow(1.0 - exp(-light), vec3(1.0 / 2.2)), 1.0);
+  // A little noise hides the steps between dark shades.
+  float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  color.rgb += (grain - 0.5) / 255.0 * step(0.002, light.b);
+}`;
+// Reads a picture softly at another size.
+const HALO_FRAGMENT = `#version 300 es
+precision highp float;
+uniform sampler2D u_light;
+uniform vec2 u_whole;
+uniform float u_much;
+out vec4 light;
+void main() {
+  vec2 at = gl_FragCoord.xy / u_whole;
+  vec2 one = 1.0 / vec2(textureSize(u_light, 0));
+  vec2 sum = texture(u_light, at + one).rg + texture(u_light, at - one).rg
+    + texture(u_light, at + vec2(one.x, -one.y)).rg + texture(u_light, at + vec2(-one.x, one.y)).rg;
+  light = vec4(sum * 0.25 * u_much, 0.0, 1.0);
 }`;
 
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
@@ -112,22 +140,56 @@ function program(vertex, fragment) {
 
 let drawSpecks;
 let drawSheet;
-const sheet = {};
+let drawHalo;
+let sheet = null;
+/** The halo at a quarter of the size, and then at half of that each time. */
+let halos = [];
+
+/** A picture that light can be added up in. */
+function layer(wide, high) {
+  const [texture, frame] = [gl.createTexture(), gl.createFramebuffer()];
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, wide, high, 0, gl.RG, gl.HALF_FLOAT, null);
+  for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
+  for (const way of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, way, gl.LINEAR);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  return { texture, frame, wide, high };
+}
 
 function resize() {
   const ratio = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [canvas.clientWidth, canvas.clientHeight].map((side) => Math.max(1, Math.round(side * ratio)));
-  if (canvas.width === wide && canvas.height === high && sheet.texture) return;
+  if (canvas.width === wide && canvas.height === high && sheet) return;
   canvas.width = wide;
   canvas.height = high;
-  sheet.texture ??= gl.createTexture();
-  sheet.frame ??= gl.createFramebuffer();
-  gl.bindTexture(gl.TEXTURE_2D, sheet.texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, wide, high, 0, gl.RG, gl.HALF_FLOAT, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.frame);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet.texture, 0);
+  for (const { texture, frame } of [sheet, ...halos].filter(Boolean)) {
+    gl.deleteTexture(texture);
+    gl.deleteFramebuffer(frame);
+  }
+  sheet = layer(wide, high);
+  halos = [];
+  // The widest halo is as wide on every screen.
+  for (let part = 4; part === 4 || high / part > 24; part *= 2) halos.push(layer(Math.ceil(wide / part), Math.ceil(high / part)));
+}
+
+/** Draws one picture softly into another. */
+function soften(from, to, much) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame);
+  gl.viewport(0, 0, to.wide, to.high);
+  gl.bindTexture(gl.TEXTURE_2D, from.texture);
+  gl.uniform2f(drawHalo.at.u_whole, to.wide, to.high);
+  gl.uniform1f(drawHalo.at.u_much, much);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/** Lets the light spread through the water: ever wider, and then all of it together. */
+function glow() {
+  gl.useProgram(drawHalo.made);
+  halos.forEach((halo, nth) => soften(halos[nth - 1] ?? sheet, halo, 1));
+  gl.enable(gl.BLEND);
+  for (let nth = halos.length - 1; nth > 0; nth -= 1) soften(halos[nth], halos[nth - 1], SPREAD);
+  gl.disable(gl.BLEND);
 }
 
 /** What the graphics card keeps of one worker's specks: one buffer for each beat that may be drawn. */
@@ -266,8 +328,16 @@ function draw(now) {
   }
   gl.bindVertexArray(null);
   gl.disable(gl.BLEND);
+  glow();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
   gl.useProgram(drawSheet.made);
+  gl.uniform2f(drawSheet.at.u_whole, canvas.width, canvas.height);
+  gl.uniform1i(drawSheet.at.u_halo, 1);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, halos[0].texture);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, sheet.texture);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
@@ -362,6 +432,7 @@ try {
   gl.getExtension("EXT_float_blend");
   drawSpecks = program(SPECK_VERTEX, SPECK_FRAGMENT);
   drawSheet = program(SHEET_VERTEX, SHEET_FRAGMENT);
+  drawHalo = program(SHEET_VERTEX, HALO_FRAGMENT);
   slider.value = fitting();
   $("specks-out").textContent = whole.format(slider.value);
   module = await WebAssembly.compileStreaming(fetch(new URL("pkg/noctiluca_bg.wasm", import.meta.url)));

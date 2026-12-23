@@ -15,7 +15,7 @@ use core::ops::Range;
 /// them gather between the eddies than inside.
 pub const LAG: f32 = 0.05;
 /// How much of its glow a speck keeps over a second.
-pub const AFTERGLOW: f32 = 0.3;
+pub const AFTERGLOW: f32 = 0.42;
 /// How strong the shear has to be for a speck to give half its light, in
 /// changes of speed a second.
 const STARTLED: f32 = 9.0;
