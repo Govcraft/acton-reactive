@@ -13,10 +13,13 @@ const STARS_A_WORKER = 8500;
 // each gigabyte the computer has. They fill about a third of it.
 const STARS_A_CORE = 25000;
 const STARS_A_GIGABYTE = 125000;
+// With this many free cores it starts with all of them. Its stars then react
+// late at first, but the page still draws them moving smoothly.
+const CORES_FOR_ALL = 6;
 // How many to start with at most on a phone or a tablet, which closes a page
 // that takes much memory.
 const STARS_IN_HAND = 30000;
-const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3], [4, 4]];
+const GRIDS = [[1, 1], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [4, 3]];
 // How many words the actors say one thing in.
 const WORDS = 7;
 // How many stars fill a window, at most and by its size in pixels. A sky of
@@ -477,8 +480,11 @@ function explain(problem) {
 /** The cores that are not needed for the page and for whatever else runs. */
 const spareCores = () => Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
 
+/** How many stars the free cores can start with. */
+const workable = () => (spareCores() >= CORES_FOR_ALL ? MOST : spareCores() * STARS_A_CORE);
+
 /** How many stars to start with on this computer. Not every browser says how much memory there is. */
-const fitting = () => Math.min(matchMedia("(pointer: coarse)").matches ? STARS_IN_HAND : MOST, spareCores() * STARS_A_CORE, (navigator.deviceMemory || 8) * STARS_A_GIGABYTE);
+const fitting = () => Math.min(matchMedia("(pointer: coarse)").matches ? STARS_IN_HAND : MOST, workable(), (navigator.deviceMemory || 8) * STARS_A_GIGABYTE);
 
 /** How many workers look after a sky of so many stars, in columns and rows. */
 function grid(stars) {

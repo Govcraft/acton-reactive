@@ -12,7 +12,7 @@ Every star in this sky is an actor that runs in your browser. It owns its mass, 
 
 {% callout type="note" title="It uses a lot of your computer" %}
 The page starts with as many stars as your processor and memory allow. All
-500,000 need 22 threads, and take about 1.5 GB for the actors alone. Choose
+500,000 need 8 threads, and take about 1.5 GB for the actors alone. Choose
 fewer with the **Stars** slider. Closing the page frees everything.
 {% /callout %}
 
@@ -40,7 +40,7 @@ with the number of pairs.
 looks around rarely. Near a black hole it looks often.
 
 **The sky is split between Web Workers.** A browser gives each worker one
-core, so the page starts as many as sixteen. Each has an Acton runtime of
+core, so the page starts as many as twelve. Each has an Acton runtime of
 its own. A star that crosses an edge stops in one worker, travels as a
 message and starts again in the next with all its state.
 

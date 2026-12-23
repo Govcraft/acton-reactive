@@ -91,8 +91,9 @@ dwarf has no hydrogen left to glow red, so its gas stays gold and orange.
 ## A sky in several workers
 
 A browser gives each thread one core, and 500,000 stars need more than
-that. So the page divides the sky into as many as sixteen patches and gives
-each a Web Worker with an actor system of its own.
+that. So the page divides the sky into as many as twelve patches and gives
+each a Web Worker with an actor system of its own. Six are enough for all
+500,000. With more, the stars react sooner and the galaxies form earlier.
 
 In each of those a ferry actor stands for every other patch. A star that
 crosses the edge moves to the ferry the way it would move to a cluster,
@@ -104,7 +105,7 @@ once a second towards the busier side, so that no worker has much more to
 do than another.
 
 The page starts with fewer stars on a computer with fewer cores or less
-memory. It asks for 22 threads and 4 GB to start with all 500,000.
+memory. It asks for 8 threads and 4 GB to start with all 500,000.
 
 ## Things to try
 
@@ -167,7 +168,8 @@ cargo run --release --example observatory -- 15 4800
   left after five seconds and about 40,000 after a minute.
 - While all 500,000 are there, some of them look where they go later than
   they meant to. On a desktop with 24 cores that is over within ten
-  seconds.
+  seconds. With 8 slower ones it goes on for longer than half a minute, and
+  a star jumps now and then.
 - 500,000 stars take about 1.5 GB in the workers, some 3 KB for each star
   with its actor, and the page itself takes more. A browser never gets that back from a worker, however few stars are
   left.
