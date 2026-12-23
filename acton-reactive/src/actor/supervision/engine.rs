@@ -573,13 +573,19 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
             }
         }
 
-        let views = self.supervision.views();
         // The supervisor consults *its own* strategy, not the child's.
         // `for_supervised_child` builds a child's configuration and a reader may
         // reasonably expect the strategy set there to govern; it does not. What
         // to do about a failure is the supervising actor's policy.
         let supervising = self.role.supervision().copied();
         let strategy = supervising.as_ref().map(Supervising::strategy);
+        // A stop the supervisor expected restarts nobody, so there is nothing to
+        // plan. A group restart brings one of these for every sibling.
+        let views = if snapshot.expected.is_some() {
+            Vec::new()
+        } else {
+            self.supervision.views_for(strategy, index)
+        };
         let now = crate::runtime::time::Instant::now();
 
         let Some(slot) = self.supervision.slot_mut(index) else {

@@ -36,7 +36,9 @@ use crate::runtime::sync::watch;
 use acton_ern::Ern;
 
 use super::plan::{ExpectedTermination, SlotSnapshot, SlotView};
-use super::{ChildSpawner, SupervisionError, SupervisionState, SupervisionStatus};
+use super::{
+    ChildSpawner, SupervisionError, SupervisionState, SupervisionStatus, SupervisionStrategy,
+};
 use crate::actor::{RestartLimiter, RestartLimiterConfig, RestartPolicy};
 use crate::common::ActorHandle;
 use crate::message::ChildTerminated;
@@ -1179,12 +1181,31 @@ impl SupervisionRegistry {
         self.index_of(ern).and_then(|index| self.slot_mut(index))
     }
 
-    /// The read-only views the restart planner works from.
+    /// The read-only views the restart planner needs when `failed` terminates
+    /// under `strategy`.
+    ///
+    /// Only the children the strategy can touch are viewed. A supervisor with
+    /// very many independent children would otherwise walk all of them each
+    /// time one ends.
     ///
     /// Positions are carried on each view rather than implied, so the gaps that
     /// retired children leave do not disturb the ordering the planner relies on.
-    pub fn views(&self) -> Vec<SlotView> {
-        self.slots.values().map(|slot| slot.view()).collect()
+    pub fn views_for(
+        &self,
+        strategy: Option<SupervisionStrategy>,
+        failed: ChildIndex,
+    ) -> Vec<SlotView> {
+        let from = match strategy {
+            Some(SupervisionStrategy::OneForAll) => ChildIndex::new(0),
+            Some(SupervisionStrategy::RestForOne) => failed,
+            Some(SupervisionStrategy::OneForOne) | None => {
+                return self.slot(failed).map(ChildSlot::view).into_iter().collect();
+            }
+        };
+        self.slots
+            .range(from..)
+            .map(|(_, slot)| slot.view())
+            .collect()
     }
 
     /// Everything the planner needs about the child that just terminated.
@@ -1717,7 +1738,12 @@ mod tests {
         let registry = SupervisionRegistry::default();
         assert!(registry.is_empty());
         assert_eq!(registry.len(), 0);
-        assert_eq!(registry.views().len(), 0);
+        assert_eq!(
+            registry
+                .views_for(Some(SupervisionStrategy::OneForAll), ChildIndex::new(0))
+                .len(),
+            0
+        );
         assert_eq!(registry.live_handles().len(), 0);
         assert!(!registry.is_shutting_down());
     }
@@ -2230,7 +2256,7 @@ mod tests {
     fn views_describe_every_actively_supervised_child() {
         let (registry, _erns) = registry_with(3);
 
-        let views = registry.views();
+        let views = registry.views_for(Some(SupervisionStrategy::OneForAll), ChildIndex::new(0));
 
         assert_eq!(views.len(), 3);
         for (position, view) in views.iter().enumerate() {
@@ -2247,7 +2273,7 @@ mod tests {
         let mut registry = SupervisionRegistry::default();
         registry.register(slot).expect("registration succeeds");
 
-        let views = registry.views();
+        let views = registry.views_for(Some(SupervisionStrategy::OneForAll), ChildIndex::new(0));
         assert_eq!(views.len(), 1);
         assert!(!views[0].restartable);
         assert!(views[0].alive, "it is running, it just cannot be recreated");
@@ -2258,13 +2284,35 @@ mod tests {
         let (mut registry, erns) = registry_with(4);
         registry.retire(&erns[1]).expect("the child is supervised");
 
-        let views = registry.views();
+        let views = registry.views_for(Some(SupervisionStrategy::OneForAll), ChildIndex::new(0));
 
         let positions: Vec<usize> = views.iter().map(|view| view.index.get()).collect();
         assert_eq!(
             positions,
             vec![0, 2, 3],
             "the retired slot is gone from planning, the rest keep their indices"
+        );
+    }
+
+    #[test]
+    fn views_cover_only_the_children_a_strategy_can_touch() {
+        let (mut registry, erns) = registry_with(5);
+        registry.retire(&erns[3]).expect("the child is supervised");
+        let positions = |strategy, failed| -> Vec<usize> {
+            let views = registry.views_for(strategy, ChildIndex::new(failed));
+            views.iter().map(|view| view.index.get()).collect()
+        };
+
+        assert_eq!(positions(Some(SupervisionStrategy::OneForOne), 2), [2]);
+        assert_eq!(positions(Some(SupervisionStrategy::RestForOne), 2), [2, 4]);
+        assert_eq!(
+            positions(Some(SupervisionStrategy::OneForAll), 2),
+            [0, 1, 2, 4]
+        );
+        assert_eq!(positions(None, 2), [2]);
+        assert_eq!(
+            positions(Some(SupervisionStrategy::OneForOne), 3),
+            Vec::<usize>::new()
         );
     }
 
@@ -2277,7 +2325,7 @@ mod tests {
         slot.set_state(SlotState::Down);
         slot.set_handle(None);
 
-        let views = registry.views();
+        let views = registry.views_for(Some(SupervisionStrategy::OneForAll), ChildIndex::new(0));
         assert!(!views[0].alive);
         assert!(views[1].alive);
     }
