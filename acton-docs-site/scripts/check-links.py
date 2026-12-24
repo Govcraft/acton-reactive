@@ -12,12 +12,15 @@ Checks, per HTML file in the export:
     so build the export with the base path applied (GITHUB_ACTIONS=1 pnpm build)
     and pass --base-path /acton-reactive to catch those
   - fragment links (#section, /page#section) point at an existing id in the target page
-  - external http(s) links respond with a non-error status (deduplicated across pages)
+  - external http(s) links respond with a non-error status (deduplicated across pages),
+    except the visit tracker: the site works without it, so an outage there must
+    not hold up a deploy
 
 Exit status is non-zero when any dead link is found, so it can run as a CI gate.
 """
 
 import argparse
+import json
 import re
 import ssl
 import sys
@@ -119,6 +122,7 @@ def main() -> int:
     args = ap.parse_args()
 
     site_dir = Path(__file__).resolve().parent.parent
+    tracker = json.loads((site_dir / "src/lib/pulse.json").read_text(encoding="utf-8"))["src"]
     out_dir = Path(args.out_dir) if args.out_dir else site_dir / "out"
     if not out_dir.is_dir():
         print(f"error: export dir {out_dir} not found — run the site build first", file=sys.stderr)
@@ -134,7 +138,7 @@ def main() -> int:
     for page, doc in parsed.items():
         rel_page = page.relative_to(out_dir)
         for url, _tag in doc.links:
-            if url.startswith(SKIP_SCHEMES):
+            if url == tracker or url.startswith(SKIP_SCHEMES):
                 continue
             if url.startswith(("http://", "https://", "//")):
                 full = "https:" + url if url.startswith("//") else url

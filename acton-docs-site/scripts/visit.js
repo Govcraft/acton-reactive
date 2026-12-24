@@ -27,17 +27,14 @@ addEventListener("demo", ({ detail: { what, ...more } }) => {
     // Every worker may tell of the same trouble, again and again.
     if (!failed) send("demo-failed", { reason: String(more.reason).slice(0, 200) });
     failed = true;
+  } else if (what === "used") {
+    // Each demo knows what using it means. Once says enough.
+    if (!used) send("demo-used");
+    used = true;
   } else {
     send(`demo-${what}`, more);
   }
 });
-
-// The first click on anything but a link. Buttons also click for the keyboard.
-addEventListener("click", ({ target }) => {
-  if (used || target.closest?.("a")) return;
-  used = true;
-  send("demo-used");
-}, true);
 
 // How long the demo was in sight, each time it goes out of sight. That is the
 // last thing a browser reliably tells before it closes a page.
