@@ -117,6 +117,7 @@ const culture = (name, scope, [wide, high], free) => {
     if (n < 0) return;
     slide.poke(n);
     stage[n] = 0;
+    announce("used");
   };
   /** Hurts the cell here, and tells whether there is one. */
   const click = (x, y, coarse) => {
@@ -134,7 +135,9 @@ const culture = (name, scope, [wide, high], free) => {
       const [first, last] = takes(n);
       return stage[n] === GROWN && it.depth < 0.5 && it.x > 0 && it.x < wide && it.y > 0 && it.y < high && kind.good(last - first, total) ? [n] : [];
     });
-    if (good.length > 0) slide.poke(good[Math.floor(Math.random() * good.length)]);
+    if (good.length === 0) return;
+    slide.poke(good[Math.floor(Math.random() * good.length)]);
+    announce("used");
   };
 
   const tell = () => {

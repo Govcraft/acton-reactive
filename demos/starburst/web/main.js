@@ -862,6 +862,7 @@ async function open() {
 
   /** Pours heat into these stars: `percent` of what a star can take. */
   function heat(under, percent) {
+    announce("used");
     hosts.forEach(({ worker }, nth) => {
       const own = under.filter((star) => s.host[star] === nth);
       if (own.length > 0) worker.postMessage({ heat: { stars: Uint32Array.from(own), percent } });

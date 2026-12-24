@@ -407,6 +407,8 @@ function tell() {
 // ---- The visitor ----
 
 const hands = new Map();
+/** How far the hands have gone, in heights of the sea. */
+let stirred = 0;
 canvas.addEventListener("pointermove", (event) => {
   const box = canvas.getBoundingClientRect();
   const at = [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height];
@@ -417,6 +419,9 @@ canvas.addEventListener("pointermove", (event) => {
   const moved = [(at[0] - was.at[0]) * sea.ratio, at[1] - was.at[1]];
   const far = Math.hypot(...moved);
   if (!far || seconds <= 0 || seconds > 0.2) return;
+  // A pointer that only crosses the sea isn't stirring it yet.
+  if (stirred < 1 && stirred + far >= 1) announce("used");
+  stirred += far;
   // A hand drags the water along on the whole way it takes. The pushes
   // overlap, so each gets its share.
   const steps = Math.ceil(far / REACH);
