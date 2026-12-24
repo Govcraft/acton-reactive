@@ -1,10 +1,12 @@
 import { type Metadata } from 'next'
 import { Inter } from 'next/font/google'
 import localFont from 'next/font/local'
+import Script from 'next/script'
 import clsx from 'clsx'
 
 import { Providers } from '@/app/providers'
 import { Layout } from '@/components/Layout'
+import pulse from '@/lib/pulse.json'
 
 import '@/styles/tailwind.css'
 
@@ -45,6 +47,8 @@ export default function RootLayout({
         <Providers>
           <Layout>{children}</Layout>
         </Providers>
+        {/* Counts visits in Govcraft Pulse, without cookies. */}
+        <Script {...pulse} />
       </body>
     </html>
   )
