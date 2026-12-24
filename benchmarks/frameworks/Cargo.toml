@@ -1,8 +1,8 @@
-# A standalone workspace. Actix and Tokio stay out of the main lockfile.
+# A standalone workspace. The other frameworks and Tokio stay out of the main lockfile.
 [workspace]
 
 [package]
-name = "actix-comparison"
+name = "framework-comparison"
 version = "0.0.0"
 edition = "2021"
 publish = false
@@ -10,12 +10,15 @@ publish = false
 [features]
 default = ["catch-handler-panics"]
 catch-handler-panics = ["acton-reactive/catch-handler-panics"]
-## Count heap allocations. Slows both frameworks, so never time with it on.
+## Count heap allocations. Slows every framework, so never time with it on.
 count-alloc = []
 
 [dependencies]
 acton-reactive = { path = "../../acton-reactive", default-features = false }
 actix = "=0.13.6"
+ractor = "=0.16.6"
+kameo = "=0.22.2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 futures = "0.3"
 libc = "0.2"
 

@@ -1,12 +1,13 @@
-//! Everything both sides share: the workload list, sizes and the meter.
+//! Everything the sides share: the workload list, sizes and the meter.
 
 use std::hint::black_box;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Both mailboxes get Acton's default of 512. Actix defaults to 16.
-/// `INBOX` in the environment overrides it for both.
+/// Every bounded mailbox gets Acton's default of 512. Actix defaults to 16
+/// and Kameo to 64. Ractor's mailbox has no bound. `INBOX` in the environment
+/// overrides it for all of them.
 pub fn inbox() -> usize {
     std::env::var("INBOX").map_or(512, |s| s.parse().expect("an inbox capacity"))
 }
@@ -40,8 +41,9 @@ pub enum Workload {
     Tell,
     /// As `Tell` with a 256-byte message.
     TellLarge,
-    /// One producer sends everything at once. Acton applies backpressure at
-    /// the inbox size. Actix `do_send` ignores the bound and grows the queue.
+    /// One producer sends everything at once. Acton and Kameo apply
+    /// backpressure at the inbox size. Actix `do_send` ignores the bound and
+    /// Ractor has none, so their queues grow.
     Burst,
     /// `PRODUCERS` tasks feed one actor.
     FanIn,
@@ -193,7 +195,7 @@ pub fn resident_bytes() -> u64 {
     pages * 4096
 }
 
-/// Fixed arithmetic, so both sides do exactly the same work.
+/// Fixed arithmetic, so all sides do exactly the same work.
 pub fn compute() -> u64 {
     let mut x = black_box(0x9E37_79B9_7F4A_7C15_u64);
     for _ in 0..5_000 {
