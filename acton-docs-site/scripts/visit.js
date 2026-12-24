@@ -8,9 +8,12 @@
 const { demo } = document.currentScript.dataset;
 const tracker = document.getElementById("pulse");
 
-/** Sends it now, or once the tracker is there. If it is blocked, never. */
-const send = (name, data) => {
-  const track = () => window.umami?.track(name, { demo, ...data });
+/**
+ * Sends it now, or once the tracker is there. If it is blocked, never. The
+ * name begins with the demo, because Pulse lists events by name alone.
+ */
+const send = (what, data) => {
+  const track = () => window.umami?.track(`${demo}-${what}`, { demo, ...data });
   if (window.umami) track();
   else tracker.addEventListener("load", track, { once: true });
 };
@@ -20,19 +23,19 @@ let [started, failed, used] = [false, false, false];
 addEventListener("demo", ({ detail: { what, ...more } }) => {
   if (what === "started") {
     // Whoever chooses another number of actors starts it again.
-    if (started) send("demo-restarted", more);
-    else send("demo-started", { ...more, seconds: Math.round(performance.now() / 100) / 10 });
+    if (started) send("restarted", more);
+    else send("started", { ...more, seconds: Math.round(performance.now() / 100) / 10 });
     started = true;
   } else if (what === "failed") {
     // Every worker may tell of the same trouble, again and again.
-    if (!failed) send("demo-failed", { reason: String(more.reason).slice(0, 200) });
+    if (!failed) send("failed", { reason: String(more.reason).slice(0, 200) });
     failed = true;
   } else if (what === "used") {
     // Each demo knows what using it means. Once says enough.
-    if (!used) send("demo-used");
+    if (!used) send("used");
     used = true;
   } else {
-    send(`demo-${what}`, more);
+    send(what, more);
   }
 });
 
@@ -45,6 +48,6 @@ document.addEventListener("visibilitychange", () => {
   } else if (since !== null) {
     const seconds = Math.round((performance.now() - since) / 1000);
     since = null;
-    if (seconds > 0) send("demo-watched", { seconds });
+    if (seconds > 0) send("watched", { seconds });
   }
 });
