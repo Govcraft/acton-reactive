@@ -331,3 +331,70 @@ fn many_producers_keep_their_own_order_through_a_tiny_mailbox() {
     }))
     .unwrap();
 }
+
+#[test]
+fn a_blocked_send_uses_each_slot_before_the_next_read() {
+    const CAPACITY: usize = 4;
+    const MESSAGES: usize = 50_000;
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (tx, mut rx) = mpsc::channel(CAPACITY);
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        let writer = runtime.spawn(async move {
+            for i in 0..MESSAGES {
+                tx.send(i).await.unwrap();
+                count.fetch_add(1, Ordering::Release);
+            }
+        });
+        let reader = runtime.spawn(async move {
+            for i in 0..MESSAGES {
+                assert_eq!(rx.recv().await, Some(i));
+                // Refuse to read on until the slot just freed was used. A
+                // release held back until the end of a batch hangs here.
+                let expected = MESSAGES.min(i + 1 + CAPACITY);
+                while accepted.load(Ordering::Acquire) < expected {
+                    yield_now().await;
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), async {
+            writer.await.unwrap();
+            reader.await.unwrap();
+        })
+        .await
+        .expect("a freed slot must reach the blocked writer");
+    });
+}
+
+#[test]
+fn dropping_a_partly_read_mailbox_releases_mail_in_order() {
+    struct Mail(usize, Arc<std::sync::Mutex<Vec<usize>>>);
+    impl Drop for Mail {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+    let dropped = Arc::default();
+    let (tx, mut rx) = mpsc::channel(8);
+    for i in 0..4 {
+        assert!(tx.try_send(Mail(i, Arc::clone(&dropped))).is_ok());
+    }
+    drop(rx.try_recv().ok());
+    for i in 4..6 {
+        assert!(tx.try_send(Mail(i, Arc::clone(&dropped))).is_ok());
+    }
+    assert_eq!((rx.len(), tx.capacity()), (5, 3));
+    drop(rx);
+    assert_eq!(*dropped.lock().unwrap(), [0, 1, 2, 3, 4, 5]);
+    assert!(tx.is_closed());
+}
+
+#[test]
+fn a_receiver_can_be_shared_when_its_messages_cannot() {
+    const fn shared<T: Send + Sync + Unpin + std::panic::UnwindSafe>() {}
+    shared::<mpsc::Receiver<std::cell::Cell<u8>>>();
+}
