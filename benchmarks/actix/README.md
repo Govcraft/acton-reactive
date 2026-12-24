@@ -77,7 +77,8 @@ With fat LTO, one codegen unit and `catch-handler-panics` off, Acton gains
 - **`cpu_skewed` is a batch.** Acton's workers share one FIFO queue, so the
   hottest actor gets fair turns and its serial work is left until last. Its
   producer also blocks on the full inbox. An inbox of 200,000 messages brings
-  it to about 2,790 ns, ahead of Actix.
+  it to about 2,770 ns. Actix ranges from 2,670 to 3,110 ns, depending on which
+  arbiters the hot actors land on (`PLAN_SEED`), so that is a draw.
 - **Message rate only matters with small handlers.** With 8 us of work in each
   message the two are within about 5% (`cpu_even`).
 
@@ -86,10 +87,10 @@ With fat LTO, one codegen unit and `catch-handler-panics` off, Acton gains
 From `perf record -e cpu-clock`. The virtual machine has no hardware counters.
 
 - `tell/0`: about 28% in locking and unlocking the mailbox mutex, about 11% in
-  `Arc` reference counts, about 6% in the handler lookup by `TypeId`.
+  `Arc` reference counts, about 5% in the handler lookup by `TypeId`.
 - `tell_large/0`: about 15% in `memmove` and about 20% in the allocator.
 - `lifecycle/0`: roughly 16% in generating the actor's `Ern`, which includes a
-  UUIDv7 and a `getrandom` call, and about 25% in the allocator.
+  UUIDv7 and a `getrandom` call, and over 20% in the allocator.
 
 ## Limits
 
