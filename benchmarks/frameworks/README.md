@@ -37,37 +37,37 @@ noted. Lower is better and the best is bold. Bold does not mean significant:
 
 | | Acton | Actix | Ractor | Kameo |
 |---|--:|--:|--:|--:|
-| `ask` | 604 | **333** | 551 | 565 |
-| `tell` | 83.7 | **48.3** | 233 | 269 |
-| `tell_large`, 256 bytes | 161 | **69.1** | 257 | 321 |
-| `burst`, 1M messages | 83.4 | **69.5** | 316 | 269 |
-| `ring`, one hop | 116 | **46.2** | 170 | 277 |
-| `lifecycle` | 3,541 | **1,034** | 2,823 | 4,904 |
+| `ask` | 612 | **335** | 513 | 574 |
+| `tell` | 82.4 | **48.8** | 206 | 275 |
+| `tell_large`, 256 bytes | 165 | **69.7** | 251 | 324 |
+| `burst`, 1M messages | 82.6 | **68.9** | 218 | 268 |
+| `ring`, one hop | 117 | **46.7** | 170 | 275 |
+| `lifecycle` | 3,570 | **1,048** | 2,724 | 4,842 |
 
 ### Four actor threads
 
 | | Acton | Actix | Ractor | Kameo |
 |---|--:|--:|--:|--:|
-| `ask`, back to back | **1,626** | 25,125 | 33,483 | 33,250 |
-| `tell` | **186** | 616 | 846 | 654 |
-| `burst`, 1M messages | **247** | 559 | 906 | 760 |
-| `fan_in`, 4 producers | **220** | 268 | 361 | 568 |
-| `pairs`, Actix colocated | 25.8 | **22.0** | 202 | 120 |
-| `pairs_cross`, Actix split | **25.8** | 97.7 | 199 | 118 |
-| `ring`, one hop | **65.0** | 206 | 256 | 287 |
-| `cpu_even` | **1,949** | 2,173 | 2,105 | 2,038 |
-| `cpu_skewed` | 3,677 | 3,177 | 2,903 | **2,880** |
-| `lifecycle` | 5,964 | 25,233 | 5,423 | **4,163** |
+| `ask`, back to back | **1,580** | 25,250 | 32,861 | 32,809 |
+| `tell` | **188** | 607 | 490 | 661 |
+| `burst`, 1M messages | **244** | 511 | 360 | 771 |
+| `fan_in`, 4 producers | **221** | 277 | 308 | 562 |
+| `pairs`, Actix colocated | 25.9 | **20.6** | 96.5 | 118 |
+| `pairs_cross`, Actix split | **25.8** | 95.3 | 97.0 | 118 |
+| `ring`, one hop | **68.7** | 207 | 258 | 293 |
+| `cpu_even` | **1,998** | 2,068 | 2,060 | 2,052 |
+| `cpu_skewed` | 3,742 | 3,182 | **2,868** | 2,886 |
+| `lifecycle` | 6,086 | 25,311 | 4,559 | **4,206** |
 
 ### Latency and memory
 
 | | Acton | Actix | Ractor | Kameo |
 |---|--:|--:|--:|--:|
-| `latency_idle` p50, us | **51.9** | 52.4 | 59.1 | 58.1 |
-| `latency_busy` p50, us | **1.6** | 823 | 17.9 | 15.5 |
-| `latency_busy` p99, us | **3.7** | 59,822 | 49.3 | 48.9 |
-| Bytes for an idle actor | 2,534 | **826** | 8,266 | 7,000 |
-| Peak MiB, `burst/0` | **5.1** | 81.0 | 319 | 5.2 |
+| `latency_idle` p50, us | 51.5 | **49.0** | 59.9 | 58.4 |
+| `latency_busy` p50, us | **1.6** | 1,317 | 23.3 | 16.1 |
+| `latency_busy` p99, us | **6.7** | 59,393 | 51.7 | 48.9 |
+| Bytes for an idle actor | 2,534 | **824** | 7,752 | 7,002 |
+| Peak MiB, `burst/0` | 4.8 | 80.7 | 89.9 | **4.8** |
 
 
 ## Reading them
@@ -75,7 +75,7 @@ noted. Lower is better and the best is bold. Bold does not mean significant:
 - **The back-to-back `ask` gap is about wake-ups.** An idle Acton thread spins
   briefly before it parks. The others pay for a futex wake in each direction.
   With a 200 us pause before each request every thread has parked, and the
-  four are within 14% (`latency_idle`).
+  medians are 49 to 60 us (`latency_idle`).
 - **`latency_busy` probes light actors while two others compute without end.**
   An Actix actor stays on its arbiter. Tokio's `LocalSet` looks at wakes from
   other threads every 31 polls, and one poll can handle 256 messages of 8 us,
@@ -86,10 +86,13 @@ noted. Lower is better and the best is bold. Bold does not mean significant:
   also blocks on the full inbox. An inbox of 200,000 messages brought Acton from
   about 3,700 to 2,770 ns. Actix ranges from 2,670 to 3,110 ns, depending on
   which arbiters the hot actors land on (`PLAN_SEED`).
+- **Ractor messages share one enum.** A large inline variant makes every message
+  that large, so the benchmark boxes it. Leaving it inline doubled the time of
+  `pairs`.
 - **Message rate only matters with small handlers.** With 8 us of work in each
-  message the four are within about 11% (`cpu_even`).
+  message the four are within about 4% (`cpu_even`).
 - **Build options do not change the order.** Without their tracing features
-  Ractor gains 4 to 17% and Kameo up to 4%. With fat LTO and
+  Ractor takes 6 to 27% less time and Kameo up to 5% less. With fat LTO and
   `catch-handler-panics` off, Acton gained 10 to 15% on one thread, and Actix
   still led.
 

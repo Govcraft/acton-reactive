@@ -14,7 +14,8 @@ pub struct Counter;
 
 pub enum Msg {
     Add(u64),
-    AddLarge([u64; 32]),
+    // Boxed, or every other message would be as large as this one.
+    AddLarge(Box<[u64; 32]>),
     Work,
     Take(RpcReplyPort<u64>),
 }
@@ -105,7 +106,7 @@ impl Kit for Ractor {
     }
 
     async fn add_large(to: &ActorRef<Msg>, data: [u64; 32]) {
-        to.cast(Msg::AddLarge(data)).unwrap();
+        to.cast(Msg::AddLarge(Box::new(data))).unwrap();
     }
 
     async fn work(to: &ActorRef<Msg>) {
