@@ -11,10 +11,13 @@ copies are not checked in. Run this again after a change to a demo.
 
 A demo page has a link to the docs that is hidden, because it leads nowhere
 when `make regrowth`, `make starburst` or `make noctiluca` serves the page
-alone. The copy shows it.
+alone. The copy shows it. The copy also counts visits in Govcraft Pulse, with
+the settings in src/lib/pulse.json, which the pages of the docs site share.
 """
 
 import argparse
+import html
+import json
 import shutil
 import subprocess
 import sys
@@ -25,6 +28,9 @@ REPOSITORY = SITE.parent
 DEMOS = ("regrowth", "starburst", "noctiluca")
 HIDDEN = '<a class="docs" hidden '
 SHOWN = '<a class="docs" '
+HEAD_END = "</head>"
+PULSE = SITE / "src" / "lib" / "pulse.json"
+VISIT = SITE / "scripts" / "visit.js"
 
 
 def compile_actors(demo: Path) -> None:
@@ -42,11 +48,33 @@ def with_docs_link(page: str) -> str:
     return page.replace(HIDDEN, SHOWN)
 
 
+def with_visits(page: str, name: str, pulse: dict[str, str]) -> str:
+    """Return the page with the scripts that count its visits.
+
+    The tracker is async, so that a demo never waits for another host.
+    """
+    if page.count(HEAD_END) != 1:
+        raise ValueError(f"expected one {HEAD_END}")
+    settings = " ".join(f'{key}="{html.escape(value)}"' for key, value in pulse.items())
+    scripts = (
+        f'  <script async id="pulse" {settings}></script>\n'
+        f'  <script defer src="visit.js" data-demo="{html.escape(name)}"></script>\n'
+    )
+    return page.replace(HEAD_END, scripts + HEAD_END)
+
+
+def page_for_site(demo: Path) -> str:
+    page = (demo / "web" / "index.html").read_text(encoding="utf-8")
+    pulse = json.loads(PULSE.read_text(encoding="utf-8"))
+    return with_visits(with_docs_link(page), demo.name, pulse)
+
+
 def publish(demo: Path, target: Path) -> None:
-    page = with_docs_link((demo / "web" / "index.html").read_text(encoding="utf-8"))
+    page = page_for_site(demo)
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(demo / "web", target, ignore=shutil.ignore_patterns("*.d.ts", ".gitignore"))
     (target / "index.html").write_text(page, encoding="utf-8")
+    shutil.copy(VISIT, target)
 
 
 def main() -> int:
@@ -61,7 +89,7 @@ def main() -> int:
     for name in args.demos or DEMOS:
         demo = REPOSITORY / "demos" / name
         # Compiling is slow, so find out first whether the page is fit.
-        with_docs_link((demo / "web" / "index.html").read_text(encoding="utf-8"))
+        page_for_site(demo)
         if not args.no_compile:
             compile_actors(demo)
         if not any((demo / "web" / "pkg").glob("*.wasm")):

@@ -470,10 +470,14 @@ function drift(blast, since, across, down) {
 const BRIGHT = Float32Array.from({ length: 1025 }, (_, nth) => Math.min(1.6, 0.05 + 1.05 * Math.max(0, nth / 512 - 1 / 6) ** 2.4));
 const bright = (light) => BRIGHT[(light * 1024 + 0.5) | 0];
 
+/** Tells whoever embeds the page what happens. Served alone, nobody listens. */
+const announce = (what, more) => dispatchEvent(new CustomEvent("demo", { detail: { what, ...more } }));
+
 function explain(problem) {
   notice.hidden = false;
   notice.classList.add("trouble");
   notice.textContent = problem;
+  announce("failed", { reason: problem });
 }
 
 /** Everything the actors have reported about one sky, and what is drawn of it. */
@@ -1533,6 +1537,7 @@ async function open() {
     if (!hosts.every((host) => host.ready)) {
       notice.textContent = `Starting ${whole.format(stars)} stars. ${whole.format(sum((host) => host.started))} are waiting for first light.`;
     } else if (!notice.classList.contains("trouble")) {
+      if (!notice.hidden) announce("started", { actors: stars, workers: hosts.length });
       notice.hidden = true;
       $("note").hidden = false;
       $("free").textContent = whole.format(free);

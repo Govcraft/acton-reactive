@@ -22,6 +22,9 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 const figure = new Intl.NumberFormat("en");
 const get = (id) => document.getElementById(id);
 
+/** Tells whoever embeds the page what happens. Served alone, nobody listens. */
+const announce = (what, more) => dispatchEvent(new CustomEvent("demo", { detail: { what, ...more } }));
+
 const several = (count, one, many) => (count === 1 ? one : many(figure.format(count)));
 
 // What differs between the tissues. `takes` in a shape tells the first and
@@ -204,7 +207,7 @@ const culture = (name, scope, [wide, high], free) => {
     flashes.forEach((it, n) => scope.sparks.set([it.x, it.y, Math.max(0, (now - it.at) / FLASH), it.size], n * 4));
     scope.draw(layers, { time: still.matches ? 0 : now % 3600, focus: 0, view, sparks: flashes.length });
   };
-  return { hear, draw, click, drag, point, somewhere };
+  return { name, total, hear, draw, click, drag, point, somewhere };
 };
 
 const start = async () => {
@@ -234,7 +237,10 @@ const start = async () => {
     seen = cultures.get(name);
   };
   look();
-  addEventListener("hashchange", look);
+  addEventListener("hashchange", () => {
+    look();
+    announce("tissue", { strategy: seen.name });
+  });
 
   let view = [0, 0, 1];
   let detail = 1;
@@ -299,8 +305,11 @@ const start = async () => {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+  announce("started", { actors: seen.total, strategy: seen.name });
 };
 
 start().catch((error) => {
-  get("trouble").textContent = `The tissue can't be shown. ${error.message ?? error}`;
+  const reason = error.message ?? error;
+  get("trouble").textContent = `The tissue can't be shown. ${reason}`;
+  announce("failed", { reason });
 });

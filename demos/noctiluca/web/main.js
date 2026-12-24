@@ -36,9 +36,13 @@ const notice = $("notice");
 const slider = $("specks");
 const whole = new Intl.NumberFormat("en-US");
 
+/** Tells whoever embeds the page what happens. Served alone, nobody listens. */
+const announce = (what, more) => dispatchEvent(new CustomEvent("demo", { detail: { what, ...more } }));
+
 function explain(problem) {
   notice.hidden = false;
   notice.textContent = problem;
+  announce("failed", { reason: problem });
 }
 
 /** The cores that neither the page nor the water needs. */
@@ -290,6 +294,7 @@ function draw(now) {
     sea.begun = now;
     notice.hidden = true;
     $("note").hidden = false;
+    announce("started", { actors: sea.specks, workers: sea.shoals.length + 1 });
   } else {
     // If the actors fall behind, the sea slows down with them.
     const until = ((newest + 1) * BEAT) / 1000 - 1e-4;
