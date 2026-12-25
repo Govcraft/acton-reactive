@@ -28,8 +28,9 @@ machine idle meanwhile. `src/common.rs` describes each workload.
 
 ## Results
 
-Medians of 8 rounds on a 4-vCPU Xeon at 2.30 GHz virtual machine, Linux 6.18,
-Rust 1.97, default release profile. Nanoseconds for each operation unless
+Medians of 8 rounds on a 4-vCPU Xeon at 2.10 GHz virtual machine, Linux 6.18,
+Rust 1.97, default release profile. This machine was noisier than usual, so
+read differences under about 10% as a draw. Nanoseconds for each operation unless
 noted. Lower is better and the best is bold. Bold does not mean significant:
 `compare.py` prints a 95% interval for each ratio.
 
@@ -37,37 +38,37 @@ noted. Lower is better and the best is bold. Bold does not mean significant:
 
 | | Acton | Actix | Ractor | Kameo |
 |---|--:|--:|--:|--:|
-| `ask` | 612 | **335** | 513 | 574 |
-| `tell` | 82.4 | **48.8** | 206 | 275 |
-| `tell_large`, 256 bytes | 165 | **69.7** | 251 | 324 |
-| `burst`, 1M messages | 82.6 | **68.9** | 218 | 268 |
-| `ring`, one hop | 117 | **46.7** | 170 | 275 |
-| `lifecycle` | 3,570 | **1,048** | 2,724 | 4,842 |
+| `ask` | 974 | **571** | 811 | 1,015 |
+| `tell` | 143 | **98.3** | 318 | 470 |
+| `tell_large`, 256 bytes | 262 | **122** | 388 | 577 |
+| `burst`, 1M messages | 154 | **101** | 337 | 446 |
+| `ring`, one hop | 195 | **81.1** | 320 | 486 |
+| `lifecycle` | 6,778 | **2,008** | 5,099 | 8,716 |
 
 ### Four actor threads
 
 | | Acton | Actix | Ractor | Kameo |
 |---|--:|--:|--:|--:|
-| `ask`, back to back | **1,580** | 25,250 | 32,861 | 32,809 |
-| `tell` | **188** | 607 | 490 | 661 |
-| `burst`, 1M messages | **244** | 511 | 360 | 771 |
-| `fan_in`, 4 producers | **221** | 277 | 308 | 562 |
-| `pairs`, Actix colocated | 25.9 | **20.6** | 96.5 | 118 |
-| `pairs_cross`, Actix split | **25.8** | 95.3 | 97.0 | 118 |
-| `ring`, one hop | **68.7** | 207 | 258 | 293 |
-| `cpu_even` | **1,998** | 2,068 | 2,060 | 2,052 |
-| `cpu_skewed` | 3,742 | 3,182 | **2,868** | 2,886 |
-| `lifecycle` | 6,086 | 25,311 | 4,559 | **4,206** |
+| `ask`, back to back | **2,468** | 31,718 | 43,672 | 43,602 |
+| `tell` | **246** | 831 | 664 | 884 |
+| `burst`, 1M messages | **332** | 658 | 495 | 1,036 |
+| `fan_in`, 4 producers | 278 | **257** | 460 | 748 |
+| `pairs`, Actix colocated | 40.5 | **40.2** | 142 | 169 |
+| `pairs_cross`, Actix split | **39.8** | 117 | 140 | 165 |
+| `ring`, one hop | **95.2** | 253 | 327 | 484 |
+| `cpu_even` | **2,601** | 2,691 | 2,731 | 2,738 |
+| `cpu_skewed` | **3,702** | 4,171 | 3,791 | 3,847 |
+| `lifecycle` | 9,268 | 13,413 | 6,739 | **6,666** |
 
 ### Latency and memory
 
 | | Acton | Actix | Ractor | Kameo |
 |---|--:|--:|--:|--:|
-| `latency_idle` p50, us | 51.5 | **49.0** | 59.9 | 58.4 |
-| `latency_busy` p50, us | **1.6** | 1,317 | 23.3 | 16.1 |
-| `latency_busy` p99, us | **6.7** | 59,393 | 51.7 | 48.9 |
-| Bytes for an idle actor | 2,534 | **824** | 7,752 | 7,002 |
-| Peak MiB, `burst/0` | 4.8 | 80.7 | 89.9 | **4.8** |
+| `latency_idle` p50, us | **88.5** | 91.7 | 107 | 111 |
+| `latency_busy` p50, us | **2.1** | 1,134 | 26.9 | 21.2 |
+| `latency_busy` p99, us | **39.5** | 86,120 | 62.1 | 59.3 |
+| Bytes for an idle actor | 2,534 | **826** | 7,752 | 7,001 |
+| Peak MiB, `burst/0` | 5.2 | 81.2 | 90.3 | **5.1** |
 
 
 ## Reading them
@@ -75,31 +76,34 @@ noted. Lower is better and the best is bold. Bold does not mean significant:
 - **The back-to-back `ask` gap is about wake-ups.** An idle Acton thread spins
   briefly before it parks. The others pay for a futex wake in each direction.
   With a 200 us pause before each request every thread has parked, and the
-  medians are 49 to 60 us (`latency_idle`).
+  medians are 89 to 111 us (`latency_idle`).
 - **`latency_busy` probes light actors while two others compute without end.**
   An Actix actor stays on its arbiter. Tokio's `LocalSet` looks at wakes from
   other threads every 31 polls, and one poll can handle 256 messages of 8 us,
-  which gives about 60 ms. Actix guidance is to move such work to
+  which gives about 60 ms on an idle machine and 86 ms here. Actix guidance is to move such work to
   `SyncArbiter`. The other three run a light actor on any free worker.
-- **`cpu_skewed` is a batch, and Acton is last.** Its workers share one FIFO
-  queue, so the hottest actor's serial work is left until the end. Its producer
-  also blocks on the full inbox. An inbox of 200,000 messages brought Acton from
-  about 3,700 to 2,770 ns. Actix ranges from 2,670 to 3,110 ns, depending on
+- **`cpu_skewed` is a batch with Zipf-distributed load.** Every framework gives
+  its actors fair turns, so the hottest actor's serial work is left until the
+  end. Acton, Ractor and Kameo finish within 4% of each other. Actix depends on
   which arbiters the hot actors land on (`PLAN_SEED`).
 - **Ractor messages share one enum.** A large inline variant makes every message
   that large, so the benchmark boxes it. Leaving it inline doubled the time of
   `pairs`.
 - **Message rate only matters with small handlers.** With 8 us of work in each
-  message the four are within about 4% (`cpu_even`).
+  message the four are within about 5% (`cpu_even`).
 - **Build options do not change the order.** Without their tracing features
   Ractor takes 6 to 27% less time and Kameo up to 5% less. With fat LTO and
   `catch-handler-panics` off, Acton gained 10 to 15% on one thread, and Actix
   still led.
 
-## Batched mailbox receives
+## Changes to Acton measured here
 
-Acton takes a whole mailbox backlog under one lock. Before and after that
-change, medians of 7 alternating rounds:
+Each table compares Acton before and after one change, over alternating
+rounds. The first was measured on a 2.30 GHz machine and the second on this one.
+
+**Batched mailbox receives.** The actor takes a whole mailbox backlog under one
+lock. The receiver's progress needs its own cache line. Without it, `tell`
+across threads was 7% slower than before the change.
 
 | | Before | After | Speed-up | Interval |
 |---|--:|--:|--:|--:|
@@ -112,12 +116,26 @@ change, medians of 7 alternating rounds:
 | `ask`, four threads | 1,631 | 1,654 | 0.99 | 0.96-1.02 |
 | Bytes for an idle actor | 2,357 | 2,534 | 0.93 | 0.93-0.93 |
 
-The receiver's progress needs its own cache line. Without it, `tell` across
-threads was 7% slower than before the change.
+**Patient wakes for blocked senders.** Once a hot actor's inbox filled, each
+message it handled woke a sleeping worker to run the blocked sender, which
+added one message and slept again. That was about 9,200 context switches in
+one `cpu_skewed` run. While the reader holds more mail, the sender is now
+queued without that wake, and the reading worker takes it when its own poll
+ends. The same run then makes about 740.
+
+| | Before | After | Speed-up | Interval |
+|---|--:|--:|--:|--:|
+| `cpu_skewed` | 4,738 | 3,679 | 1.29 | 1.25-1.33 |
+| `fan_in`, four threads | 292 | 285 | 1.02 | 1.00-1.06 |
+| `pairs`, four threads | 40.9 | 41.5 | 0.99 | 0.94-1.05 |
+| `burst`, four threads | 302 | 306 | 0.99 | 0.90-1.07 |
+| `ring`, four threads | 92.0 | 96.3 | 0.96 | 0.89-1.08 |
+| `lifecycle`, four threads | 9,101 | 9,069 | 1.00 | 0.95-1.09 |
+| `ask`, four threads | 2,586 | 2,646 | 0.98 | 0.83-1.12 |
 
 ## Where Acton spends the time
 
-From `perf record -e cpu-clock`, before the change above. The virtual machine
+From `perf record -e cpu-clock`, before the changes above. The virtual machine
 has no hardware counters.
 
 - `tell/0`: about 28% in locking and unlocking the mailbox mutex, about 11% in
