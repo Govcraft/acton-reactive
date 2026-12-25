@@ -160,8 +160,17 @@ has no hardware counters.
 - `tell_large/0`: about 15% in `memmove` and about 20% in the allocator.
 - `lifecycle/0`: roughly 16% in generating the actor's `Ern`, which includes a
   UUIDv7 and a `getrandom` call, and over 20% in the allocator. With the
-  cheaper identifier, an actor's start and stop still make about 23
-  allocations, against 15 for Actix, 19 for Ractor and 20 for Kameo.
+  cheaper identifier, one `lifecycle` round makes 22 allocations for each
+  actor, against 15 for Actix, 19 for Ractor and 20 for Kameo. From
+  `valgrind --tool=dhat`: six build the `Ern`, all inside `acton-ern`. Nine
+  build the actor: the mailbox, the handler table, the handle, its address,
+  its task tracker, the root registration, a cancellation token, the task and
+  its join state. Four serve the `ask`, one the wait in `stop`, and two are
+  the benchmark's own `join_all`.
+- The mailbox is the one allocation with 64-byte alignment, which takes the
+  allocator's slow path. Padding the receiver's counter instead made
+  `lifecycle` 1.05 to 1.08 times faster and `fan_in` 0.97 (0.96-0.97), so it
+  was left as it is.
 
 ## Limits
 

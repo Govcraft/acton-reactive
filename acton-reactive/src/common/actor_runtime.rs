@@ -91,8 +91,9 @@ impl std::error::Error for IpcNameInUse {}
 pub struct ActorRuntime(pub(crate) std::sync::Arc<ActonInner>);
 
 /// The configuration of a top-level actor with this name.
-fn root_config(name: String) -> ActorConfig {
-    let id = super::fresh_id::root_ern(name).expect("Failed to create root Ern for new actor");
+fn root_config(name: impl AsRef<str>) -> ActorConfig {
+    let id =
+        super::fresh_id::root_ern(name.as_ref()).expect("Failed to create root Ern for new actor");
     ActorConfig::new(id, None)
 }
 
@@ -151,7 +152,7 @@ impl ActorRuntime {
         State: Default + Send + Debug + 'static,
     {
         // Use a default name if none is provided.
-        self.new_actor_with_name("actor".to_string()) // Reuse the named version
+        self.new_root(root_config("actor"))
     }
 
     /// Returns the number of top-level actors currently registered in the runtime.
@@ -238,7 +239,7 @@ impl ActorRuntime {
     where
         State: Default + Send + Debug + 'static,
     {
-        self.new_supervisor_with_name("supervisor".to_string(), strategy)
+        self.new_root(root_config("supervisor").with_supervision_strategy(strategy))
     }
 
     /// Creates a builder for a top-level supervisor with a root name.

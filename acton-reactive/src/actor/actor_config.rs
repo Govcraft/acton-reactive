@@ -146,7 +146,7 @@ impl ActorConfig {
     /// (e.g., if the name is invalid according to `Ern` rules).
     pub fn new_with_name(name: impl Into<String>) -> anyhow::Result<Self> {
         Ok(Self::new(
-            crate::common::fresh_id::root_ern(name.into())?,
+            crate::common::fresh_id::root_ern(&name.into())?,
             None,
         ))
     }

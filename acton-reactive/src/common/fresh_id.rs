@@ -14,8 +14,8 @@ const MAX_PREFIX: usize = 63;
 ///
 /// The result has the same form as [`Ern::with_root`] gives: a complete
 /// identifier is kept, and a bare name gets a new `UUIDv7` suffix.
-pub fn root_ern(name: String) -> Result<Ern, ErnError> {
-    if let Some(root) = plain_root(&name) {
+pub fn root_ern(name: &str) -> Result<Ern, ErnError> {
+    if let Some(root) = plain_root(name) {
         return Ok(Ern::new(
             Domain::default(),
             Category::default(),
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn a_plain_name_gets_the_same_form_as_the_general_path() {
-        let fast = root_ern("worker_pool".to_owned()).unwrap();
+        let fast = root_ern("worker_pool").unwrap();
         let general = Ern::with_root("worker_pool").unwrap();
 
         assert!(plain_root("worker_pool").is_some());
@@ -112,7 +112,7 @@ mod tests {
             let threads: [_; 4] = std::array::from_fn(|_| {
                 scope.spawn(|| {
                     (0..20_000)
-                        .map(|_| root_ern("actor".to_owned()).unwrap().to_string())
+                        .map(|_| root_ern("actor").unwrap().to_string())
                         .collect::<Vec<_>>()
                 })
             });
@@ -128,9 +128,9 @@ mod tests {
 
     #[test]
     fn a_later_identifier_never_sorts_a_millisecond_or_more_earlier() {
-        let earlier = root_ern("actor".to_owned()).unwrap();
+        let earlier = root_ern("actor").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(3));
-        let later = root_ern("actor".to_owned()).unwrap();
+        let later = root_ern("actor").unwrap();
         assert!(earlier.root() < later.root());
     }
 
@@ -142,14 +142,14 @@ mod tests {
         assert!(plain_root(&"a".repeat(MAX_PREFIX)).is_some());
         assert!(plain_root(&"a".repeat(MAX_PREFIX + 1)).is_none());
 
-        assert_eq!(root_ern("Worker-1".to_owned()).unwrap().name(), "worker");
-        assert!(root_ern(String::new()).is_err());
+        assert_eq!(root_ern("Worker-1").unwrap().name(), "worker");
+        assert!(root_ern("").is_err());
     }
 
     #[test]
     fn a_complete_identifier_is_kept() {
         let stored = "pool_01h455vb4pex5vsknk084sn02q";
         assert!(plain_root(stored).is_none());
-        assert_eq!(root_ern(stored.to_owned()).unwrap().root().as_str(), stored);
+        assert_eq!(root_ern(stored).unwrap().root().as_str(), stored);
     }
 }
