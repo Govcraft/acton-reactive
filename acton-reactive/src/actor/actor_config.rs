@@ -145,7 +145,10 @@ impl ActorConfig {
     /// Returns an error if creating the root `Ern` from the provided `name` fails
     /// (e.g., if the name is invalid according to `Ern` rules).
     pub fn new_with_name(name: impl Into<String>) -> anyhow::Result<Self> {
-        Ok(Self::new(Ern::with_root(name.into())?, None))
+        Ok(Self::new(
+            crate::common::fresh_id::root_ern(name.into())?,
+            None,
+        ))
     }
 
     /// Creates a configuration for a child whose identity is derived from its

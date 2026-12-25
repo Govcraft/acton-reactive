@@ -70,6 +70,8 @@ mod actor_handle;
 mod actor_reply;
 /// Defines the `ActorRuntime` for managing the system.
 mod actor_runtime;
+/// Builds fresh actor identifiers cheaply.
+pub mod fresh_id;
 mod roots;
 pub use roots::RootRegistration;
 /// Defines request/reply support: [`AskError`] and the machinery behind `ask`.

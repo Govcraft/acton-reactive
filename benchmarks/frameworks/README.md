@@ -99,7 +99,7 @@ noted. Lower is better and the best is bold. Bold does not mean significant:
 ## Changes to Acton measured here
 
 Each table compares Acton before and after one change, over alternating
-rounds. The first was measured on a 2.30 GHz machine and the second on this one.
+rounds. The first was measured on a 2.30 GHz machine and the others on this one.
 
 **Batched mailbox receives.** The actor takes a whole mailbox backlog under one
 lock. The receiver's progress needs its own cache line. Without it, `tell`
@@ -133,6 +133,23 @@ ends. The same run then makes about 740.
 | `lifecycle`, four threads | 9,101 | 9,069 | 1.00 | 0.95-1.09 |
 | `ask`, four threads | 2,586 | 2,646 | 0.98 | 0.83-1.12 |
 
+**Actor identifiers without a system call.** A new top-level actor's name went
+through `Ern::with_root`, which tries it as a complete identifier, rewrites it
+into a legal prefix and reads random bytes from the system: about 600 ns. A
+name that is already a legal prefix now skips the first two, and the bytes come
+from a keyed hash that each thread seeds from the system once: about 190 ns.
+Other names take the old path. Medians of 30 alternating rounds of 100,000
+actors, taken after the tables above, so compare them only with each other.
+
+| | Before | After | Speed-up | Interval |
+|---|--:|--:|--:|--:|
+| `lifecycle`, one thread | 4,235 | 3,973 | 1.07 | 1.00-1.22 |
+| `lifecycle`, four threads | 7,223 | 6,558 | 1.10 | 1.05-1.17 |
+
+In a rerun of `lifecycle` alone for all four, Ractor took 0.90 of Acton's time
+on one thread (0.72-1.15) and 0.94 on four (0.85-1.02), and Kameo 1.70 and 0.83
+(0.80-0.93).
+
 ## Where Acton spends the time
 
 From `perf record -e cpu-clock`, before the changes above. The virtual machine
@@ -142,7 +159,9 @@ has no hardware counters.
   `Arc` reference counts, about 5% in the handler lookup by `TypeId`.
 - `tell_large/0`: about 15% in `memmove` and about 20% in the allocator.
 - `lifecycle/0`: roughly 16% in generating the actor's `Ern`, which includes a
-  UUIDv7 and a `getrandom` call, and over 20% in the allocator.
+  UUIDv7 and a `getrandom` call, and over 20% in the allocator. With the
+  cheaper identifier, an actor's start and stop still make about 23
+  allocations, against 15 for Actix, 19 for Ractor and 20 for Kameo.
 
 ## Limits
 

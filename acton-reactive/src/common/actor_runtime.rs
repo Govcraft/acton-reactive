@@ -92,7 +92,7 @@ pub struct ActorRuntime(pub(crate) std::sync::Arc<ActonInner>);
 
 /// The configuration of a top-level actor with this name.
 fn root_config(name: String) -> ActorConfig {
-    let id = Ern::with_root(name).expect("Failed to create root Ern for new actor");
+    let id = super::fresh_id::root_ern(name).expect("Failed to create root Ern for new actor");
     ActorConfig::new(id, None)
 }
 
