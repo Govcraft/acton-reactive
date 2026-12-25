@@ -398,3 +398,67 @@ fn a_receiver_can_be_shared_when_its_messages_cannot() {
     const fn shared<T: Send + Sync + Unpin + std::panic::UnwindSafe>() {}
     shared::<mpsc::Receiver<std::cell::Cell<u8>>>();
 }
+
+/// Fills a mailbox, blocks one more send behind it, and has the reader wait
+/// for that send after receiving a single message.
+async fn reader_waits_for_its_blocked_sender(spawn_reader: bool) {
+    let (tx, mut rx) = mpsc::channel(4);
+    for i in 0..4 {
+        tx.try_send(i).unwrap();
+    }
+    let (sent, mut seen) = mpsc::channel(1);
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let waiting = blocked.clone();
+    let writer = acton_executor::runtime::spawn(async move {
+        let mut delivery = pin!(tx.send(4));
+        std::future::poll_fn(|cx| {
+            let outcome = delivery.as_mut().poll(cx);
+            // The send has registered by the time it reports pending.
+            waiting.fetch_add(usize::from(outcome.is_pending()), Ordering::Release);
+            outcome
+        })
+        .await
+        .unwrap();
+        sent.send(()).await.unwrap();
+    });
+    let read = async move {
+        while blocked.load(Ordering::Acquire) == 0 {
+            yield_now().await;
+        }
+        assert_eq!(rx.recv().await, Some(0));
+        // Three messages remain in hand, so the sender's wake is patient.
+        timeout(Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the freed slot must reach the blocked sender")
+            .unwrap();
+    };
+    if spawn_reader {
+        acton_executor::runtime::spawn(read).await.unwrap();
+    } else {
+        read.await;
+    }
+    writer.await.unwrap();
+}
+
+#[test]
+fn a_reader_on_the_only_worker_runs_its_blocked_sender_when_it_waits() {
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(reader_waits_for_its_blocked_sender(true));
+}
+
+#[test]
+fn a_reader_outside_the_pool_wakes_its_blocked_sender_at_once() {
+    // No worker would come back for a wake that was left in the queue.
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(reader_waits_for_its_blocked_sender(false));
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(reader_waits_for_its_blocked_sender(false));
+}

@@ -6,7 +6,8 @@
 //!
 //! The receiver takes a whole backlog under one lock and then reads it
 //! privately. Those messages keep their slots until each one is received,
-//! so batching changes neither the capacity nor when a blocked sender runs.
+//! so batching changes neither the capacity nor when a blocked sender is
+//! woken. While the reader holds more mail, that wake is a patient one.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -151,7 +152,12 @@ impl<T> Mailbox<T> {
             let writer = self.next_writer(&mut queue);
             drop(queue);
             if let Some(wake) = writer {
-                wake.wake();
+                // A reader with nothing else in hand may be about to wait.
+                if backlog.is_empty() {
+                    wake.wake();
+                } else {
+                    super::wake_patiently(wake);
+                }
             }
         }
         Ok(message)
@@ -159,14 +165,16 @@ impl<T> Mailbox<T> {
 
     /// Frees the slot of a message received from the private backlog.
     #[inline]
-    fn release(&self) {
+    fn release(&self, more: bool) {
         // Only the receiver writes this counter.
         let received = self.progress.received.load(Ordering::Relaxed) + 1;
         self.progress.received.store(received, Ordering::SeqCst);
         if self.progress.blocked.load(Ordering::SeqCst) {
             let writer = self.next_writer(&mut self.lock());
-            if let Some(wake) = writer {
-                wake.wake();
+            match writer {
+                Some(wake) if more => super::wake_patiently(wake),
+                Some(wake) => wake.wake(),
+                None => {}
             }
         }
     }
@@ -426,8 +434,9 @@ impl<T> Receiver<T> {
     /// Receives from the backlog taken earlier, without the shared lock.
     #[inline]
     fn next_taken(&mut self) -> Option<T> {
-        let message = self.backlog.get_mut().pop_front()?;
-        self.mailbox.release();
+        let backlog = self.backlog.get_mut();
+        let message = backlog.pop_front()?;
+        self.mailbox.release(!backlog.is_empty());
         Some(message)
     }
 
