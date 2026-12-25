@@ -140,6 +140,8 @@ thread_local! {
     // A hint belongs to this poll on this thread. A different driver
     // sharing the same pool must not consume it.
     static HANDOFF: Cell<bool> = const { Cell::new(false) };
+    // Set while a mailbox wakes a sender whose reader still has mail in hand.
+    static PATIENT: Cell<bool> = const { Cell::new(false) };
 }
 
 static DEFAULT: LazyLock<Runtime> = LazyLock::new(|| {
@@ -385,6 +387,25 @@ impl Drop for Runtime {
             }
         }
     }
+}
+
+/// Wakes a task that can wait for the calling worker's poll to end.
+///
+/// A sender blocked on a full mailbox only refills it. While its reader holds
+/// more mail, waking a sleeping worker for every freed slot costs a kernel
+/// round trip for each message. The task is still queued at once, so any
+/// worker that is looking for work takes it. The caller takes it itself when
+/// its own poll ends. Outside a worker this is an ordinary wake.
+fn wake_patiently(wake: Waker) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PATIENT.set(false);
+        }
+    }
+    PATIENT.set(true);
+    let _reset = Reset;
+    wake.wake();
 }
 
 // A pending join or single-slot receive and the matching delivery are

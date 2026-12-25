@@ -331,3 +331,134 @@ fn many_producers_keep_their_own_order_through_a_tiny_mailbox() {
     }))
     .unwrap();
 }
+
+#[test]
+fn a_blocked_send_uses_each_slot_before_the_next_read() {
+    const CAPACITY: usize = 4;
+    const MESSAGES: usize = 50_000;
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (tx, mut rx) = mpsc::channel(CAPACITY);
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        let writer = runtime.spawn(async move {
+            for i in 0..MESSAGES {
+                tx.send(i).await.unwrap();
+                count.fetch_add(1, Ordering::Release);
+            }
+        });
+        let reader = runtime.spawn(async move {
+            for i in 0..MESSAGES {
+                assert_eq!(rx.recv().await, Some(i));
+                // Refuse to read on until the slot just freed was used. A
+                // release held back until the end of a batch hangs here.
+                let expected = MESSAGES.min(i + 1 + CAPACITY);
+                while accepted.load(Ordering::Acquire) < expected {
+                    yield_now().await;
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), async {
+            writer.await.unwrap();
+            reader.await.unwrap();
+        })
+        .await
+        .expect("a freed slot must reach the blocked writer");
+    });
+}
+
+#[test]
+fn dropping_a_partly_read_mailbox_releases_mail_in_order() {
+    struct Mail(usize, Arc<std::sync::Mutex<Vec<usize>>>);
+    impl Drop for Mail {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+    let dropped = Arc::default();
+    let (tx, mut rx) = mpsc::channel(8);
+    for i in 0..4 {
+        assert!(tx.try_send(Mail(i, Arc::clone(&dropped))).is_ok());
+    }
+    drop(rx.try_recv().ok());
+    for i in 4..6 {
+        assert!(tx.try_send(Mail(i, Arc::clone(&dropped))).is_ok());
+    }
+    assert_eq!((rx.len(), tx.capacity()), (5, 3));
+    drop(rx);
+    assert_eq!(*dropped.lock().unwrap(), [0, 1, 2, 3, 4, 5]);
+    assert!(tx.is_closed());
+}
+
+#[test]
+fn a_receiver_can_be_shared_when_its_messages_cannot() {
+    const fn shared<T: Send + Sync + Unpin + std::panic::UnwindSafe>() {}
+    shared::<mpsc::Receiver<std::cell::Cell<u8>>>();
+}
+
+/// Fills a mailbox, blocks one more send behind it, and has the reader wait
+/// for that send after receiving a single message.
+async fn reader_waits_for_its_blocked_sender(spawn_reader: bool) {
+    let (tx, mut rx) = mpsc::channel(4);
+    for i in 0..4 {
+        tx.try_send(i).unwrap();
+    }
+    let (sent, mut seen) = mpsc::channel(1);
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let waiting = blocked.clone();
+    let writer = acton_executor::runtime::spawn(async move {
+        let mut delivery = pin!(tx.send(4));
+        std::future::poll_fn(|cx| {
+            let outcome = delivery.as_mut().poll(cx);
+            // The send has registered by the time it reports pending.
+            waiting.fetch_add(usize::from(outcome.is_pending()), Ordering::Release);
+            outcome
+        })
+        .await
+        .unwrap();
+        sent.send(()).await.unwrap();
+    });
+    let read = async move {
+        while blocked.load(Ordering::Acquire) == 0 {
+            yield_now().await;
+        }
+        assert_eq!(rx.recv().await, Some(0));
+        // Three messages remain in hand, so the sender's wake is patient.
+        timeout(Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the freed slot must reach the blocked sender")
+            .unwrap();
+    };
+    if spawn_reader {
+        acton_executor::runtime::spawn(read).await.unwrap();
+    } else {
+        read.await;
+    }
+    writer.await.unwrap();
+}
+
+#[test]
+fn a_reader_on_the_only_worker_runs_its_blocked_sender_when_it_waits() {
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(reader_waits_for_its_blocked_sender(true));
+}
+
+#[test]
+fn a_reader_outside_the_pool_wakes_its_blocked_sender_at_once() {
+    // No worker would come back for a wake that was left in the queue.
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(reader_waits_for_its_blocked_sender(false));
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(reader_waits_for_its_blocked_sender(false));
+}

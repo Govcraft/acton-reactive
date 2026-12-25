@@ -10,6 +10,12 @@ use std::thread::{self, Thread};
 use super::task::{self, Job, JoinError, JoinHandle};
 use super::{wait_for_handoff, Burst, Hook};
 
+thread_local! {
+    // The pool this thread works for. A worker always returns to its queue
+    // before it parks, so it can vouch for a job that it leaves there.
+    static WORKING_FOR: core::cell::Cell<*const Pool> = const { core::cell::Cell::new(core::ptr::null()) };
+}
+
 // Reuse storage, never an identity. A handle or waker can outlive the job
 // and must not signal the next occupant of its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +269,11 @@ impl Pool {
         entry.ready = true;
         if entry.job.is_some() {
             queue.ready.push_back(key.slot);
+            // See `wake_patiently`. This worker reaches the queue before it
+            // parks and brings up a peer then if work remains.
+            if super::PATIENT.get() && core::ptr::eq(WORKING_FOR.get(), self) {
+                return;
+            }
             self.notify(queue);
         }
     }
@@ -312,6 +323,7 @@ impl Pool {
     }
 
     pub(super) fn worker(&self, index: usize) {
+        WORKING_FOR.set(self);
         let mut burst = Burst::default();
         let mut next = self.next_turn(index, &mut burst, None);
         while let Some(turn) = next {
