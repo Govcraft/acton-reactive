@@ -1,4 +1,4 @@
-# Runtime configuration in Acton Reactive 12.0.0
+# Runtime configuration in Acton Reactive 12.0.1
 
 ## Where the file lives
 

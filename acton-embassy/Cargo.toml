@@ -10,14 +10,14 @@ keywords = ["actor", "async", "embassy", "no-std", "mailbox"]
 categories = ["asynchronous", "embedded", "no-std::no-alloc"]
 
 [dependencies]
-acton-executor = { version = "12.0.0", path = "../acton-executor", default-features = false }
+acton-executor = { version = "12.0.1", path = "../acton-executor", default-features = false }
 embassy-sync = { version = "0.9.0", default-features = false }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-acton-core = { version = "12.0.0", path = "../acton-core", default-features = false }
+acton-core = { version = "12.0.1", path = "../acton-core", default-features = false }
 embassy-futures = "0.1.2"
 static_cell = "2.1.1"
 

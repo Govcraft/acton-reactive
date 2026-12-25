@@ -1,4 +1,4 @@
-# Supervision and restarts in Acton Reactive 12.0.0
+# Supervision and restarts in Acton Reactive 12.0.1
 
 Blueprint supervision has restarted actors since 9.0. Remove application
 restart loops when adopting it. By default Acton catches handler panics

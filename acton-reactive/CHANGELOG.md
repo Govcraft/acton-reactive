@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [12.0.1] - 2026-12-24
+
+Messages cross threads faster and an uneven load finishes sooner. Nothing
+in the API changed, so no application has to change.
+
+### Changed
+
+- An actor takes its whole mailbox backlog under one lock. Sending across
+  threads takes about 14% less time and a burst about 30% less. Each actor
+  uses about 180 bytes more, for a counter that needs its own cache line.
+- A sender blocked on a full mailbox no longer wakes a sleeping worker for
+  every freed slot while its reader still has mail in hand. The reading
+  worker runs the sender when its own poll ends, or an idle worker takes it
+  sooner. A batch with a few very busy actors takes about 22% less time.
+  With every other worker asleep, the sender can now wait until the reader's
+  current handler returns.
+- A top-level actor whose name is lowercase letters and underscores gets its
+  identifier without a system call. The random part comes from a keyed hash
+  that each thread seeds from the system once. Identifiers keep their
+  format, and starting and stopping an actor takes about 7% less time. A
+  process that forks without `exec` shares the key with its child.
+
 ## [12.0.0] - 2026-12-22
 
 Actors run in a browser and in WebAssembly modules, a supervisor names its
@@ -1208,7 +1230,8 @@ and every one predates this release: they reproduce unchanged on 8.2.0.
   `rgb_keyboard` claim of "request-response", which is really fire-and-forget
   with an application-level correlation ID.
 
-[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.0...HEAD
+[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.1...HEAD
+[12.0.1]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.0...acton-reactive-v12.0.1
 [12.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.1.0...acton-reactive-v12.0.0
 [11.1.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.0.0...acton-reactive-v11.1.0
 [11.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v10.0.0...acton-reactive-v11.0.0
