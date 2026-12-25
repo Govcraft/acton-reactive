@@ -855,7 +855,7 @@ impl Drop for RegisteredConnectionGuard<'_> {
         self.context.cancel_token.cancel();
         self.context
             .subscription_manager
-            .unregister_connection(self.connection_id);
+            .close_connection(self.connection_id);
         self.context
             .stats
             .connections_active
@@ -1142,11 +1142,12 @@ async fn handle_connection(
             .unwrap_or_else(|| Err(IpcAccessDenied::new("Listener stopped")));
         match admitted {
             Ok(identity) => {
-                ctx.authenticated = Some(IpcConnectionContext::new(
-                    info,
-                    identity,
-                    ctx.cancel_token.clone(),
-                ));
+                // Closing this connection must not look like a revocation to
+                // the messages it leaves queued, so it gets a token of its own
+                // below the one that revokes the session.
+                let session = IpcConnectionContext::new(info, identity, ctx.cancel_token);
+                ctx.cancel_token = session.cancellation_token().clone();
+                ctx.authenticated = Some(session);
             }
             Err(denied) => {
                 ctx.stats.errors.fetch_add(1, Ordering::Relaxed);
@@ -1775,7 +1776,7 @@ async fn process_envelope(
     };
 
     let message = match authenticated {
-        Some(context) => wrap_message(message, context.clone()),
+        Some(context) => wrap_message(message, context.clone(), envelope.expects_reply),
         None => message,
     };
 
@@ -1957,7 +1958,7 @@ async fn process_stream_request(
     };
 
     let message = match &ctx.authenticated {
-        Some(context) => wrap_message(message, context.clone()),
+        Some(context) => wrap_message(message, context.clone(), true),
         None => message,
     };
 

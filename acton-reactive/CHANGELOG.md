@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A listener started with an `IpcSecurityPolicy` no longer drops
+  fire-and-forget messages it had accepted when the connection that sent them
+  closes. They reach the actor, as they always did on a listener without a
+  policy. A handler for such a message can now see
+  `IpcConnectionContext::is_revoked()` return `true`, because its connection
+  has closed. Requests and streams are still skipped once their caller is
+  gone. Revoking an open connection or stopping the listener still skips
+  everything the session left queued. Revoking a connection that has already
+  closed has no effect on the messages it left behind.
+
 ## [12.0.1] - 2026-12-24
 
 Messages cross threads faster and an uneven load finishes sooner. Nothing

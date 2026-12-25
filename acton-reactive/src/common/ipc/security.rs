@@ -83,6 +83,10 @@ impl IpcConnectionInfo {
 struct IpcSession {
     info: IpcConnectionInfo,
     identity: IpcIdentity,
+    /// Fires when the server withdraws the session: a revocation or a listener
+    /// stop. A connection that merely ends leaves it alone.
+    revocation: CancellationToken,
+    /// Child of `revocation` that also fires when the connection ends.
     cancellation: CancellationToken,
 }
 
@@ -98,12 +102,13 @@ impl IpcConnectionContext {
     pub(crate) fn new(
         info: IpcConnectionInfo,
         identity: IpcIdentity,
-        cancellation: CancellationToken,
+        revocation: CancellationToken,
     ) -> Self {
         Self(Arc::new(IpcSession {
             info,
             identity,
-            cancellation,
+            cancellation: revocation.child_token(),
+            revocation,
         }))
     }
 
@@ -128,6 +133,9 @@ impl IpcConnectionContext {
     /// Whether this session has been revoked or closed.
     ///
     /// Revocation does not roll back handlers that have already begun executing.
+    /// A handler can also see `true` for a fire-and-forget message that was
+    /// accepted before its connection closed, because such messages are still
+    /// delivered. Messages from a revoked session are not.
     #[must_use]
     pub fn is_revoked(&self) -> bool {
         self.0.cancellation.is_cancelled()
@@ -135,6 +143,10 @@ impl IpcConnectionContext {
 
     pub(crate) fn cancellation_token(&self) -> &CancellationToken {
         &self.0.cancellation
+    }
+
+    pub(crate) fn revocation_token(&self) -> &CancellationToken {
+        &self.0.revocation
     }
 
     pub(crate) fn same_session(&self, other: &Self) -> bool {
@@ -247,15 +259,37 @@ pub trait IpcSecurityPolicy: Send + Sync + RefUnwindSafe + 'static {
 struct RoutedIpcMessage {
     payload: Arc<dyn ActonMessage + Send + Sync>,
     context: IpcConnectionContext,
+    caller_waits: bool,
 }
 
+impl RoutedIpcMessage {
+    /// Whether to skip this message instead of dispatching it.
+    ///
+    /// A withdrawn session always loses its queued work. A closed connection
+    /// loses only the requests and streams whose caller is no longer there to
+    /// read the answer. The listener already accepted its fire-and-forget
+    /// messages, so those are still owed to the actor.
+    fn is_abandoned(&self) -> bool {
+        let session = &self.context.0;
+        if self.caller_waits {
+            session.cancellation.is_cancelled()
+        } else {
+            session.revocation.is_cancelled()
+        }
+    }
+}
+
+/// Binds a message to its session. `caller_waits` marks a request or stream,
+/// whose answer has nowhere to go once the connection closes.
 pub fn wrap_message(
     message: Box<dyn ActonMessage + Send + Sync>,
     context: IpcConnectionContext,
+    caller_waits: bool,
 ) -> Box<dyn ActonMessage + Send + Sync> {
     Box::new(RoutedIpcMessage {
         payload: Arc::from(message),
         context,
+        caller_waits,
     })
 }
 
@@ -264,6 +298,15 @@ pub fn routed_message(
 ) -> Option<(&dyn ActonMessage, &IpcConnectionContext)> {
     let routed = message.as_any().downcast_ref::<RoutedIpcMessage>()?;
     Some((routed.payload.as_ref(), &routed.context))
+}
+
+/// Whether a queued message must be skipped because its session ended.
+/// Messages that did not arrive through an admitted connection never are.
+pub fn is_abandoned(message: &dyn ActonMessage) -> bool {
+    message
+        .as_any()
+        .downcast_ref::<RoutedIpcMessage>()
+        .is_some_and(RoutedIpcMessage::is_abandoned)
 }
 
 pub fn message_context(message: &dyn ActonMessage) -> Option<&IpcConnectionContext> {
@@ -434,7 +477,7 @@ mod tests {
         ];
         for probe in probes {
             let message = if let Some(context) = context {
-                wrap_message(probe, context.clone())
+                wrap_message(probe, context.clone(), false)
             } else {
                 probe
             };
@@ -456,6 +499,7 @@ mod tests {
             .try_send_boxed(wrap_message(
                 Box::new(SystemSignal::Terminate),
                 session(1, "admitted"),
+                false,
             ))
             .unwrap();
         assert_eq!(
@@ -474,7 +518,16 @@ mod tests {
     }
 
     #[acton_test::prelude::acton_test]
-    async fn queued_revoked_messages_are_skipped_before_handler_dispatch() {
+    async fn ending_a_session_skips_only_the_queued_work_it_withdraws() {
+        // How the session ends, whether the caller waits for an answer, and
+        // whether the queued message still reaches its handler.
+        let cases = [
+            ("closed", false, true),
+            ("closed", true, false),
+            ("revoked", false, false),
+            ("revoked", true, false),
+            ("closed then revoked", false, false),
+        ];
         let mut runtime = ActonApp::launch_async().await;
         let mut actor = runtime.new_actor::<Recorder>();
         actor.mutate_on::<Hold>(|_, context| {
@@ -485,33 +538,59 @@ mod tests {
             })
         });
         actor.mutate_on_sync::<Probe<0>>(|_, context| record(context, false));
+        actor.act_on::<Probe<1>>(|_, context| {
+            record(context, false);
+            Reply::ready()
+        });
         let handle = actor.start().await;
-        let hold = Hold {
-            entered: CancellationToken::new(),
-            release: CancellationToken::new(),
-        };
-        handle.send(hold.clone()).await;
-        time::timeout(Duration::from_secs(5), hold.entered.cancelled())
-            .await
-            .unwrap();
-        let context = session(1, "revoked");
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        handle
-            .try_send_boxed(wrap_message(
-                Box::new(Probe::<0>(sender.clone())),
-                context.clone(),
-            ))
-            .unwrap();
-        context.cancellation_token().cancel();
-        handle.send(Probe::<0>(sender)).await;
-        hold.release.cancel();
-        assert_eq!(
-            time::timeout(Duration::from_secs(5), receiver.recv())
+        for (end, caller_waits, delivered) in cases {
+            let hold = Hold {
+                entered: CancellationToken::new(),
+                release: CancellationToken::new(),
+            };
+            handle.send(hold.clone()).await;
+            time::timeout(Duration::from_secs(5), hold.entered.cancelled())
                 .await
-                .unwrap(),
-            Some((0, None))
-        );
+                .unwrap();
+            let context = session(1, end);
+            let (sender, mut receiver) = mpsc::unbounded_channel();
+            let probes: [Box<dyn ActonMessage + Send + Sync>; 2] = [
+                Box::new(Probe::<0>(sender.clone())),
+                Box::new(Probe::<1>(sender.clone())),
+            ];
+            for probe in probes {
+                handle
+                    .try_send_boxed(wrap_message(probe, context.clone(), caller_waits))
+                    .unwrap();
+            }
+            if end.starts_with("closed") {
+                context.cancellation_token().cancel();
+            }
+            if end.ends_with("revoked") {
+                context.revocation_token().cancel();
+            }
+            assert!(context.is_revoked(), "{end}");
+            // Local mail behind the probes shows when the mailbox has passed them.
+            handle.send(Probe::<0>(sender)).await;
+            hold.release.cancel();
+            let mut seen = Vec::new();
+            loop {
+                let next = time::timeout(Duration::from_secs(5), receiver.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if next == (0, None) {
+                    break;
+                }
+                seen.push(next);
+            }
+            let expected = if delivered {
+                vec![(0, Some(end.to_owned())), (1, Some(end.to_owned()))]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(seen, expected, "{end}, caller waits: {caller_waits}");
+        }
         runtime.shutdown_all().await.unwrap();
-        assert!(receiver.try_recv().is_err());
     }
 }

@@ -259,6 +259,15 @@ struct DeliveryCandidate {
 }
 
 impl ConnectionInfo {
+    /// Ends the session and withdraws the work it left queued.
+    fn revoke(&self) {
+        match &self.security {
+            // The connection's own token is a child of this one.
+            Some((context, _)) => context.revocation_token().cancel(),
+            None => self.cancellation.cancel(),
+        }
+    }
+
     fn subscription_count(&self) -> usize {
         self.subscribed_types.len() + self.subscribed_patterns.len()
     }
@@ -312,9 +321,10 @@ fn remove_index<K: Eq + std::hash::Hash>(
 }
 
 impl SubscriptionState {
+    /// Removes a connection and its subscriptions. The caller ends the session,
+    /// before releasing the state lock.
     fn remove_connection(&mut self, id: ConnectionId) -> Option<ConnectionInfo> {
         let info = self.connections.remove(&id)?;
-        info.cancellation.cancel();
         for name in &info.subscribed_types {
             remove_index(&mut self.exact, name, id);
         }
@@ -418,7 +428,9 @@ impl SubscriptionManager {
 
     fn insert_connection(&self, conn_id: ConnectionId, info: ConnectionInfo) {
         let mut state = self.state.write();
-        let removed = state.remove_connection(conn_id);
+        let removed = state
+            .remove_connection(conn_id)
+            .inspect(ConnectionInfo::revoke);
         self.stats.subscriptions_removed.fetch_add(
             removed
                 .as_ref()
@@ -448,10 +460,25 @@ impl SubscriptionManager {
     /// notification can be enqueued for that connection incarnation. Notifications
     /// already queued or written cannot be recalled. Listener tasks observe the
     /// cancellation token and close the transport.
+    ///
+    /// Messages of this session that still wait in an actor's mailbox are
+    /// skipped. A connection that already closed is not found here, and the
+    /// fire-and-forget messages it had accepted are still delivered.
     pub fn revoke_connection(&self, conn_id: ConnectionId) -> bool {
+        self.end_connection(conn_id, ConnectionInfo::revoke)
+    }
+
+    /// Removes a connection whose transport ended without being revoked.
+    ///
+    /// Its requests and streams are cancelled, since nobody is left to read
+    /// their answers. Fire-and-forget messages it had accepted stay deliverable.
+    pub(crate) fn close_connection(&self, conn_id: ConnectionId) {
+        self.end_connection(conn_id, |info| info.cancellation.cancel());
+    }
+
+    fn end_connection(&self, conn_id: ConnectionId, end: impl FnOnce(&ConnectionInfo)) -> bool {
         let mut state = self.state.write();
-        let existed = state.connections.contains_key(&conn_id);
-        let removed = state.remove_connection(conn_id);
+        let removed = state.remove_connection(conn_id).inspect(end);
         self.stats.subscriptions_removed.fetch_add(
             removed
                 .as_ref()
@@ -460,8 +487,7 @@ impl SubscriptionManager {
         );
         self.routes.write().clear();
         drop(state);
-        drop(removed);
-        existed
+        removed.is_some()
     }
 
     /// Returns kernel-reported credentials, or `None` for unknown connections.
@@ -482,18 +508,9 @@ impl SubscriptionManager {
     }
 
     /// Unregisters a connection, removing all exact and pattern subscriptions.
+    /// Ends the session as [`revoke_connection`](Self::revoke_connection) does.
     pub fn unregister_connection(&self, conn_id: ConnectionId) {
-        let mut state = self.state.write();
-        let removed = state.remove_connection(conn_id);
-        self.stats.subscriptions_removed.fetch_add(
-            removed
-                .as_ref()
-                .map_or(0, ConnectionInfo::subscription_count),
-            Ordering::Relaxed,
-        );
-        self.routes.write().clear();
-        drop(state);
-        drop(removed);
+        self.revoke_connection(conn_id);
     }
 
     /// Adds literal message type names and returns the current exact subscriptions.
