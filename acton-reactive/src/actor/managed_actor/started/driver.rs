@@ -24,6 +24,8 @@ use super::{dispatch_message_payload, graceful_stop_reason, Started};
 use super::{log_lifecycle_panic, AssertUnwindSafe};
 use crate::actor::{ActorRole, ManagedActor, TerminationReason};
 use crate::common::config::CONFIG;
+#[cfg(feature = "ipc")]
+use crate::common::ipc::security::is_abandoned;
 use crate::common::Envelope;
 use crate::message::{
     BrokerRequestEnvelope, ChildTerminated, RegisterSupervisedChild, RestartDue,
@@ -107,9 +109,9 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> Driver for ManagedDr
             if writes && self.last_flush.is_some() {
                 self.flush().await;
             }
-            // A caller may have lost access while previous reads finished.
+            // A session may have ended while previous reads finished.
             #[cfg(feature = "ipc")]
-            if writes && revoked(&envelope) {
+            if writes && is_abandoned(envelope.message.as_ref()) {
                 return Turn::Continue;
             }
             if let Some(pending) = Pending::start(self.actor, reactor, type_id, envelope) {
@@ -281,18 +283,12 @@ fn delivery_type(envelope: &mut Envelope) -> Option<TypeId> {
         id = envelope.message.as_ref().type_id();
     }
     #[cfg(feature = "ipc")]
-    if let Some((payload, context)) =
+    if let Some((payload, _)) =
         crate::common::ipc::security::routed_message(envelope.message.as_ref())
     {
-        return (!context.is_revoked()).then(|| payload.type_id());
+        return (!is_abandoned(envelope.message.as_ref())).then(|| payload.type_id());
     }
     Some(id)
-}
-
-#[cfg(feature = "ipc")]
-fn revoked(envelope: &Envelope) -> bool {
-    use crate::common::ipc::security::{message_context, IpcConnectionContext};
-    message_context(envelope.message.as_ref()).is_some_and(IpcConnectionContext::is_revoked)
 }
 
 #[cfg(test)]

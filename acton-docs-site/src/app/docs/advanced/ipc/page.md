@@ -342,6 +342,8 @@ Call `listener.revoke_connection(connection_id)` or `subscription_manager.revoke
 
 Revocation prevents further notification enqueueing and skips revoked IPC messages still awaiting actor dispatch. It interrupts connection reads, response waits, streams, and socket writes. It cannot undo handler work already executing or bytes already written to the socket. Reconnecting creates a new session and requires admission again.
 
+An ordinary disconnect is not a revocation. Fire-and-forget messages that the listener accepted before the connection closed still reach their actor, and `is_revoked()` returns `true` in their handlers because the session has ended. Requests and streams still queued at that point are skipped, since nobody is left to read the answer. Revoking a connection after it has closed returns `false` and does not withdraw the messages it left queued.
+
 Applications own the policy: mapping live child processes to primitives, declared publish/subscribe capabilities, startup registration order, administrative clients, and descendant processes. Acton supplies the connection identity, enforcement hooks, and revocation mechanism.
 
 ### Connection limits

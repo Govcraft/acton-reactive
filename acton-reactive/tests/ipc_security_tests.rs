@@ -623,3 +623,122 @@ async fn admitted_publish_only_connection_survives_admission_deadline() {
     listener.stop();
     runtime.shutdown_all().await.expect("shutdown");
 }
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Numbered {
+    number: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Hold {
+    entered: CancellationToken,
+    release: CancellationToken,
+}
+
+async fn wait_until(what: &str, condition: impl Fn() -> bool + Send + Sync) {
+    runtime::time::timeout(Duration::from_secs(5), async {
+        while !condition() {
+            runtime::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// Queues ten fire-and-forget messages behind a busy handler, ends the
+/// connection, then lets the actor work through its mailbox. Returns the
+/// numbers that reached the handler.
+async fn numbers_handled_after(revoke: bool) -> Vec<usize> {
+    const LOCAL: usize = 100;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("ipc.sock");
+    let mut runtime = ActonApp::launch_async().await;
+    runtime.ipc_registry().register::<Numbered>("Numbered");
+    let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+    let mut actor = runtime.new_actor::<ProbeState>();
+    actor.mutate_on::<Hold>(|_, envelope| {
+        let hold = envelope.message().clone();
+        Reply::pending(async move {
+            hold.entered.cancel();
+            hold.release.cancelled().await;
+        })
+    });
+    actor.mutate_on_sync::<Numbered>(move |_, envelope| {
+        seen_tx.send(envelope.message().number).expect("observer");
+    });
+    let handle = actor.start().await;
+    runtime.ipc_expose("probe", handle.clone()).expect("expose");
+    let mut config = IpcConfig::default();
+    config.socket.path = Some(socket.clone());
+    let listener = runtime
+        .start_ipc_listener_with_policy(
+            config,
+            Arc::new(Policy {
+                reject_admission: false,
+                deny_operations: false,
+            }),
+        )
+        .await
+        .expect("listener");
+
+    let hold = Hold {
+        entered: CancellationToken::new(),
+        release: CancellationToken::new(),
+    };
+    handle.send(hold.clone()).await;
+    hold.entered.cancelled().await;
+
+    let mut stream = UnixStream::connect(&socket).await.expect("connect");
+    for number in 0..10 {
+        let envelope = IpcEnvelope::new("probe", "Numbered", json!({ "number": number }));
+        let accepted = send(
+            &mut stream,
+            Format::Json,
+            MSG_TYPE_REQUEST,
+            &serde_json::to_value(envelope).expect("envelope"),
+        )
+        .await;
+        assert_eq!(accepted["success"], true, "{accepted}");
+    }
+
+    let stats = &listener.stats;
+    if revoke {
+        assert!(listener.revoke_connection(1));
+    }
+    drop(stream);
+    wait_until("the connection to close", || {
+        stats.connections_active() == 0
+    })
+    .await;
+    // The connection is gone, so a late revocation finds nothing to end.
+    assert!(!listener.revoke_connection(1));
+
+    // Local mail behind the queue shows when the actor has worked through it.
+    handle.send(Numbered { number: LOCAL }).await;
+    hold.release.cancel();
+    let mut seen = Vec::new();
+    loop {
+        let number = runtime::time::timeout(Duration::from_secs(5), seen_rx.recv())
+            .await
+            .expect("dispatch deadline")
+            .expect("number");
+        if number == LOCAL {
+            break;
+        }
+        seen.push(number);
+    }
+    listener.stop();
+    runtime.shutdown_all().await.expect("shutdown");
+    seen
+}
+
+#[acton_test::prelude::acton_test]
+async fn accepted_messages_survive_their_connection_closing() {
+    let accepted: Vec<usize> = (0..10).collect();
+    assert_eq!(numbers_handled_after(false).await, accepted);
+}
+
+#[acton_test::prelude::acton_test]
+async fn revoking_a_connection_withdraws_its_queued_messages() {
+    assert_eq!(numbers_handled_after(true).await, Vec::<usize>::new());
+}
