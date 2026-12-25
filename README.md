@@ -49,7 +49,7 @@ Upgrading an application? See the [migration guide](https://govcraft.github.io/a
 for each version. Version 12 changes supervisors and actor handles.
 
 The [Acton skill](skills/acton-reactive/SKILL.md) ships in the crate under
-`skills/acton-reactive`. You can also [download the 12.0.0 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v12.0.0/acton-reactive-12.0.0.skill)
+`skills/acton-reactive`. You can also [download the 12.0.1 skill](https://github.com/Govcraft/acton-reactive/releases/download/acton-reactive-v12.0.1/acton-reactive-12.0.1.skill)
 from the GitHub release.
 
 ## Choose a scheduler

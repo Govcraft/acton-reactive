@@ -9,7 +9,7 @@ Give each changing piece of state an owner. Send that owner commands,
 let it decide the next step, and make completion observable. Use Part 1
 for design and review, and Part 4 for a runnable managed actor.
 
-Target **acton-reactive 12.0.0**. Check the application's lockfile,
+Target **acton-reactive 12.0.1**. Check the application's lockfile,
 target and enabled features before suggesting an API. A managed actor runs
 on the Acton scheduler and needs `std`. For firmware, start with
 [portable actors](references/portable.md). For an upgrade, read

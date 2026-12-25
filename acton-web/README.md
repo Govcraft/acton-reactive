@@ -12,8 +12,8 @@ identifiers from JavaScript.
 
 ```toml
 [dependencies]
-acton-reactive = { version = "12.0.0", default-features = false, features = ["web"] }
-acton-web = "12.0.0"
+acton-reactive = { version = "12.0.1", default-features = false, features = ["web"] }
+acton-web = "12.0.1"
 wasm-bindgen = "0.2"
 ```
 

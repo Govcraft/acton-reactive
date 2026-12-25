@@ -13,8 +13,8 @@ categories = ["asynchronous", "embedded", "no-std"]
 all-features = true
 
 [dependencies]
-acton-executor = { version = "12.0.0", path = "../acton-executor" }
-acton-macro = { version = "12.0.0", path = "../acton-macro" }
+acton-executor = { version = "12.0.1", path = "../acton-executor" }
+acton-macro = { version = "12.0.1", path = "../acton-macro" }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"], optional = true }
 heapless = "0.9.4"
 maitake-sync = { version = "0.3.0", default-features = false }

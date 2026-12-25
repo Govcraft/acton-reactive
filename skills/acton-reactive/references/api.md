@@ -1,4 +1,4 @@
-# API reference (acton-reactive 12.0.0)
+# API reference (acton-reactive 12.0.1)
 
 Signatures are abbreviated. Private boxed future aliases describe the callback shape. Everything here comes from
 `acton_reactive::prelude::*` unless noted.

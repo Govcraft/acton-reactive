@@ -5,7 +5,7 @@ members = ["acton-macro", "acton-test", "acton-reactive", "acton-test-macro", "a
 
 # Shared package metadata
 [workspace.package]
-version = "12.0.0"
+version = "12.0.1"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
 homepage = "https://govcraft.github.io/acton-reactive/"

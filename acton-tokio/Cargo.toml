@@ -10,12 +10,12 @@ keywords = ["actor", "async", "tokio", "executor", "mailbox"]
 categories = ["asynchronous", "concurrency"]
 
 [dependencies]
-acton-executor = { version = "12.0.0", path = "../acton-executor", default-features = false, features = ["std"] }
+acton-executor = { version = "12.0.1", path = "../acton-executor", default-features = false, features = ["std"] }
 tokio = { version = "1.55.0", default-features = false, features = ["rt", "sync"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-acton-core = { version = "12.0.0", path = "../acton-core", default-features = false }
+acton-core = { version = "12.0.1", path = "../acton-core", default-features = false }
 tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "macros", "net", "time"] }
