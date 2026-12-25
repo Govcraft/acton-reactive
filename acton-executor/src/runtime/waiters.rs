@@ -191,27 +191,60 @@ impl Waiters {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        task::Wake,
+    };
+
+    /// Identifies a waiter by the wakes it receives. `Waker::will_wake` may
+    /// return false for two clones of one waker, even of `Waker::noop()`,
+    /// because the compiler can emit their vtable more than once.
+    #[derive(Default)]
+    struct Caller(AtomicUsize);
+
+    impl Wake for Caller {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     #[test]
     fn a_queue_that_drains_releases_the_index_and_keeps_the_ticket_order() {
         let mut slots = Waiters::new();
+        let callers: [Arc<Caller>; 3] = Default::default();
+        let woken = || callers.each_ref().map(|c| c.0.load(Ordering::Relaxed));
         let (mut a, mut b, mut c) = (None, None, None);
-        let register = |slots: &mut Waiters, ticket: &mut Option<Ticket>| {
-            assert!(slots.register(ticket, Waker::noop().clone()).is_none());
+        let register = |slots: &mut Waiters, ticket: &mut Option<Ticket>, caller: usize| {
+            let wake = Waker::from(Arc::clone(&callers[caller]));
+            assert!(slots.register(ticket, wake).is_none());
         };
-        register(&mut slots, &mut a);
-        register(&mut slots, &mut b);
-        assert!(slots.pop().is_some());
+        register(&mut slots, &mut a, 0);
+        register(&mut slots, &mut b, 1);
+        slots.pop().unwrap().wake();
+        assert_eq!(woken(), [1, 0, 0]);
         assert!(slots.remove(a.unwrap()).is_none());
-        assert!(slots.remove(b.unwrap()).is_some());
+        slots.remove(b.unwrap()).unwrap().wake();
+        assert_eq!(woken(), [1, 1, 0]);
         assert!(slots.is_empty());
-        register(&mut slots, &mut c);
+        register(&mut slots, &mut c, 2);
         assert!(matches!(slots.entries, Entries::Open(Some(_))));
         // An earlier nomination lost the race for the last mailbox slot.
-        register(&mut slots, &mut a);
-        assert!(slots.pop().is_some());
-        assert!(slots.will_wake(c.unwrap(), Waker::noop()));
-        assert!(slots.pop().is_some());
+        register(&mut slots, &mut a, 0);
+        slots.pop().unwrap().wake();
+        assert_eq!(woken(), [2, 1, 0]);
+        // The later caller still waits under its own ticket. Compare its
+        // stored waker with itself, the one match that is certain.
+        let Entries::Contended(waiting) = &slots.entries else {
+            panic!("one contended caller is still waiting");
+        };
+        let stored = &waiting[&c.unwrap()];
+        assert!(slots.will_wake(c.unwrap(), stored));
+        assert!(!slots.will_wake(a.unwrap(), stored));
+        slots.pop().unwrap().wake();
+        assert_eq!(woken(), [2, 1, 1]);
         assert!(slots.is_empty());
     }
 }
