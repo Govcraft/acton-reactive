@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone. Revoking an open connection or stopping the listener still skips
   everything the session left queued. Revoking a connection that has already
   closed has no effect on the messages it left behind.
+- A supervised child that ends right after its first start is no longer
+  stopped a second time. Its termination can reach the supervisor before the
+  report that it started. The supervisor then warned that it "no longer
+  supervises" the child, and stopping it again could log
+  `Message delivery failed`.
+- Stopping an actor that is already stopping waits for it, as before, and no
+  longer logs `Message delivery failed`.
 
 ## [12.0.1] - 2026-12-24
 

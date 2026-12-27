@@ -519,7 +519,11 @@ impl ActorHandle {
         }
 
         trace!(actor = %self.0.address.id(), signal = ?signal, "Sending stop signal");
-        self.send(signal).await;
+        // An actor that is already on its way down has closed its mailbox and
+        // needs no second word. That is no failed delivery to report.
+        if self.create_envelope(None).try_send(signal).await.is_err() {
+            trace!(actor = %self.0.address.id(), "Already stopping");
+        }
 
         // Wait for the actor's main task and any tracked tasks to finish.
         tracker.wait().await;
