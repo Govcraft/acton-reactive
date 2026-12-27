@@ -90,7 +90,8 @@ pub trait ActorHandleInterface: Send + Sync + Debug + Clone + 'static {
     /// Returns a clone of the actor's [`TaskTracker`].
     ///
     /// The tracker can be used to monitor the actor's main task and potentially
-    /// other associated asynchronous operations.
+    /// other associated asynchronous operations. Work spawned on it runs on the
+    /// actor's own runtime, also when the caller is on another one or on none.
     fn tracker(&self) -> TaskTracker;
 
     /// Returns a clone of the actor's unique identifier ([`Ern`]).

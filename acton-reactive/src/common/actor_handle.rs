@@ -82,6 +82,8 @@ struct Core {
     /// One address owns both the actor identity and its mailbox sender.
     address: MessageAddress,
     /// Tracks the actor's main task and potentially other associated tasks.
+    /// It also knows the scheduler that owns this actor, so that work reaches
+    /// it from a foreign thread too.
     tracker: TaskTracker,
     /// The message broker this actor publishes through, if it has one.
     broker: Option<ActorHandle>,
@@ -96,8 +98,6 @@ struct Core {
     /// ancestor's record, or the `Arc` becomes a cycle and leaks. A record
     /// names a broker and an origin, never a supervisor, so this holds today.
     children: OnceLock<Box<Children>>,
-    /// Scheduler that owns this actor, including when called from a foreign thread.
-    executor: Option<crate::runtime::Handle>,
     /// The clock that scheduled sends made through this handle measure their
     /// deadlines against. [`SystemClock`] unless
     /// [`with_clock`](ActorHandle::with_clock) says otherwise.
@@ -133,10 +133,7 @@ impl ActorHandle {
     }
 
     pub(crate) fn executor(&self) -> crate::runtime::Handle {
-        self.0
-            .executor
-            .clone()
-            .unwrap_or_else(crate::runtime::Handle::current)
+        self.0.tracker.runtime()
     }
 
     /// Creates a handle that has neither a broker nor a scheduler of its own.
@@ -156,10 +153,9 @@ impl ActorHandle {
         Self(Arc::new(Core {
             address: MessageAddress::new(outbox, id),
             root: None,
-            tracker: TaskTracker::new(),
+            tracker: executor.map_or_else(TaskTracker::new, TaskTracker::on),
             broker,
             children: OnceLock::new(),
-            executor,
             clock: None,
             origin: None,
         }))
@@ -178,7 +174,6 @@ impl ActorHandle {
             tracker: self.0.tracker.clone(),
             broker: self.0.broker.clone(),
             children: OnceLock::new(),
-            executor: self.0.executor.clone(),
             clock: self.0.clock.clone(),
             origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
         };

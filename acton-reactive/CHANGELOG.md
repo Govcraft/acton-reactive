@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone. Revoking an open connection or stopping the listener still skips
   everything the session left queued. Revoking a connection that has already
   closed has no effect on the messages it left behind.
+- Work spawned on an actor's `tracker()` runs on the actor's own runtime,
+  whoever spawns it. From a thread outside that runtime it ran on the
+  process-wide one, which has none of the thread context an application
+  installs with `thread_context`. A client that needs Tokio panicked there
+  with "there is no reactor running", and dropping the actor's runtime did
+  not end the work.
+
+### Added
+
+- `TaskTracker::on` creates a group whose work runs on a given runtime, and
+  `TaskTracker::runtime` says which one a group uses.
 
 ## [12.0.1] - 2026-12-24
 
