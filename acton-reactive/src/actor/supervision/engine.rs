@@ -560,13 +560,15 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
             return;
         };
 
-        // The replacement is already gone, and its start has yet to be
-        // reported. Deciding now would drop the notice as a stale one, and the
-        // report would then leave a dead child recorded as running for good.
-        // `record_started_child` picks it up from here.
+        // The child is already gone, and its start has yet to be reported. A
+        // replacement's notice would be dropped as a stale one, and the report
+        // would then leave a dead child recorded as running for good. A first
+        // incarnation's would move the slot on, and the report would then be
+        // refused and the child stopped a second time.
+        // `record_started_child` picks the notice up from here.
         if let Some(slot) = self.supervision.slot_mut(index) {
-            if slot.state() == SlotState::Restarting
-                && snapshot.expected == Some(ExpectedTermination::Stale)
+            if slot.state().is_being_started()
+                && snapshot.expected != Some(ExpectedTermination::Shutdown)
             {
                 slot.hold_early_termination(notice.clone());
                 return;
@@ -1874,6 +1876,50 @@ mod tests {
             RestartGeneration::FIRST.next(),
             "the short-lived replacement still counts as an incarnation"
         );
+    }
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn a_child_that_stops_before_its_start_is_reported_was_still_supervised() {
+        // The same race on a first start. Acting on the termination at once
+        // moves the slot on, so the report finds nothing being started. The
+        // supervisor then disowns the child and stops it a second time.
+        let mut runtime = ActonApp::launch_async().await;
+        for (policy, after) in [
+            (RestartPolicy::Temporary, SlotState::Down),
+            (RestartPolicy::Permanent, SlotState::AwaitingBackoff),
+        ] {
+            let mut actor = supervisor(&mut runtime);
+            let child = queue_child(&mut actor, "worker", None);
+            let index = actor.supervision.index_of(&child).expect("a slot");
+            let slot = actor.supervision.slot_mut(index).expect("a slot");
+            slot.set_state(SlotState::Starting);
+
+            actor.record_child_terminated(&ChildTerminated::new(
+                child.clone(),
+                crate::actor::TerminationReason::Normal,
+                policy,
+            ));
+            assert_eq!(
+                actor.supervision.slot(index).map(ChildSlot::state),
+                Some(SlotState::Starting),
+                "nothing is decided before the start is known"
+            );
+            actor.record_started_child(&SupervisedChildStarted {
+                child: child.clone(),
+                index,
+                outcome: Ok(handle_for(&child)),
+            });
+
+            assert_eq!(
+                actor.supervision.slot(index).map(ChildSlot::state),
+                Some(after),
+                "{policy:?}"
+            );
+            assert!(
+                actor.start_tasks().is_empty(),
+                "a child that has stopped is not stopped again"
+            );
+        }
     }
 
     #[acton_test::prelude::acton_test(flavor = "current_thread")]

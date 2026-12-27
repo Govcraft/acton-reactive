@@ -628,14 +628,15 @@ impl ChildSlot {
         self.generation = self.generation.next();
     }
 
-    /// Keeps the notice of a replacement that stopped before its start was
-    /// reported.
+    /// Keeps the notice of a child that stopped before its start was reported.
     ///
-    /// A replacement runs from the moment it is spawned, while the start task
-    /// still has to report it, so a short-lived one can have its termination
-    /// arrive first. Only the replacement can have sent a notice that arrives
-    /// in [`SlotState::Restarting`]: the incarnation it replaces was already
-    /// recorded as down, or the restart would not have been queued.
+    /// A child runs from the moment it is spawned, while the start task still
+    /// has to report it, so a short-lived one can have its termination arrive
+    /// first. A notice that arrives in [`SlotState::Starting`] or
+    /// [`SlotState::Restarting`] can only be from the incarnation being
+    /// started: a first one replaces nothing, and any other replaces one that
+    /// was already recorded as down, or the restart would not have been
+    /// queued.
     pub fn hold_early_termination(&mut self, notice: ChildTerminated) {
         self.troubles().early_termination = Some(notice);
     }
