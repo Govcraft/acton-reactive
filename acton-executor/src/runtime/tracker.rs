@@ -75,7 +75,11 @@ impl<F: Future> Future for Tracked<F> {
 /// Closing makes the next empty group observable. A wait completes only
 /// when the group is both closed and empty. Closing never cancels work.
 #[derive(Debug, Default, Clone)]
-pub struct TaskTracker(Arc<Group>);
+pub struct TaskTracker {
+    group: Arc<Group>,
+    /// Where [`Self::spawn`] submits work, whoever calls it.
+    home: Option<Handle>,
+}
 
 impl TaskTracker {
     /// Creates an open group with no registered tasks.
@@ -83,13 +87,31 @@ impl TaskTracker {
         Self::default()
     }
 
-    /// Registers work before submitting it to the calling runtime.
+    /// Creates an open group whose work runs on `runtime`.
+    ///
+    /// Use this when the group is handed to callers that may be on another
+    /// runtime or on none. Without it their work would run wherever they are,
+    /// without the thread context that `runtime` gives its tasks.
+    pub fn on(runtime: Handle) -> Self {
+        Self {
+            group: Arc::default(),
+            home: Some(runtime),
+        }
+    }
+
+    /// Returns the runtime that [`Self::spawn`] submits work to: the group's
+    /// own, or the calling one for a group that has none.
+    pub fn runtime(&self) -> Handle {
+        self.home.clone().unwrap_or_else(Handle::current)
+    }
+
+    /// Registers work before submitting it to [the group's runtime](Self::runtime).
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawn_on(future, &Handle::current())
+        self.spawn_on(future, &self.runtime())
     }
 
     /// Registers work on a specific runtime, including from another thread.
@@ -98,7 +120,7 @@ impl TaskTracker {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.0.lock().count += 1;
+        self.group.lock().count += 1;
         self.submit(future, handle)
     }
 
@@ -113,7 +135,7 @@ impl TaskTracker {
         F::Output: Send + 'static,
     {
         {
-            let mut state = self.0.lock();
+            let mut state = self.group.lock();
             if state.closed {
                 return None;
             }
@@ -130,24 +152,24 @@ impl TaskTracker {
         // Capture the guard before submission so even an unpolled cancellation counts.
         handle.spawn(Tracked {
             future,
-            _completion: Completion(self.0.clone()),
+            _completion: Completion(Arc::clone(&self.group)),
         })
     }
 
     /// Returns true if this call changed the group from open to closed.
     pub fn close(&self) -> bool {
-        self.0
+        self.group
             .change(|state| !core::mem::replace(&mut state.closed, true))
     }
 
     /// Whether the group has been closed.
     pub fn is_closed(&self) -> bool {
-        self.0.lock().closed
+        self.group.lock().closed
     }
 
     /// The number of unfinished tasks.
     pub fn len(&self) -> usize {
-        self.0.lock().count
+        self.group.lock().count
     }
 
     /// Whether the group has no unfinished tasks.
@@ -158,7 +180,7 @@ impl TaskTracker {
     /// Waits for all tasks to have left a closed group.
     pub async fn wait(&self) {
         Wait {
-            group: &self.0,
+            group: &self.group,
             ticket: None,
         }
         .await;

@@ -2,8 +2,8 @@
 
 use acton_reactive::prelude::*;
 use acton_test::prelude::acton_test;
-use runtime::{sync::SetOnce, time::timeout, Builder};
-use std::{sync::Arc, thread, time::Duration};
+use runtime::{sync::SetOnce, time::timeout, Builder, ContextGuard, ThreadContext};
+use std::{cell::Cell, future::poll_fn, sync::Arc, task::Poll, thread, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(2);
 
@@ -48,6 +48,45 @@ fn a_builder_started_elsewhere_stays_on_the_launch_runtime() {
         owner.block_on(timeout(LIMIT, schedule.outcome())).unwrap(),
         ScheduledSendOutcome::Delivered
     );
+    owner.block_on(app.shutdown_all()).unwrap();
+}
+
+/// Stands in for a driver such as Tokio, which its clients find on the thread.
+struct Driver;
+
+thread_local! {
+    static DRIVEN: Cell<bool> = const { Cell::new(false) };
+}
+
+impl ThreadContext for Driver {
+    fn enter(&self) -> Box<dyn ContextGuard + '_> {
+        DRIVEN.set(true);
+        Box::new(scopeguard::guard((), |()| DRIVEN.set(false)))
+    }
+}
+
+#[test]
+fn work_tracked_from_elsewhere_runs_where_the_actor_does() {
+    let owner = Builder::new_multi_thread()
+        .thread_name("owner")
+        .worker_threads(1)
+        .thread_context(Driver)
+        .build()
+        .unwrap();
+    let mut app = owner.block_on(ActonApp::launch_async());
+    let handle = owner.block_on(app.new_actor::<()>().start());
+    let track = || {
+        let place = || (thread::current().name().map(str::to_owned), DRIVEN.get());
+        handle.tracker().spawn(async move { place() })
+    };
+
+    let from_no_runtime = track();
+    let other = Builder::new_current_thread().build().unwrap();
+    let from_another = other.block_on(poll_fn(|_| Poll::Ready(track())));
+    for work in [from_no_runtime, from_another] {
+        let place = other.block_on(timeout(LIMIT, work)).unwrap().unwrap();
+        assert_eq!(place, (Some("owner-0".to_owned()), true));
+    }
     owner.block_on(app.shutdown_all()).unwrap();
 }
 
