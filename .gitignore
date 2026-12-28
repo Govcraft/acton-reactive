@@ -3,6 +3,9 @@
 **/target/**
 **/mutants.out/**
 
+# Saved benchmark and heap census results
+/benchmark-results/
+
 # Cargo.lock is committed for libraries to ensure reproducible CI builds
 # More information here https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html
 

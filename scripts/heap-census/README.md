@@ -7,17 +7,17 @@ their normal allocator. Run the census separately from timing experiments.
 From the repository root, run
 
 ```sh
-python3 scripts/heap-census/census.py ../acton-reactive-benchmarks/heap-before --shutdown
+python3 scripts/heap-census/census.py benchmark-results/heap-before --shutdown
 ```
 
-Use a fresh output directory for each run, outside `target`, because
-`cargo clean` deletes everything there. The script builds a release
+Use a fresh output directory for each run. Git ignores `benchmark-results`,
+and `cargo clean` leaves it alone. The script builds a release
 executable with line numbers, runs each workload in a fresh process and
 writes `summary.csv`, a binary hash, DHAT profiles and logs. To check how the
 live heap grows with the number of actors, multiply the population.
 
 ```sh
-python3 scripts/heap-census/census.py ../acton-reactive-benchmarks/heap-larger --scale 4 --cases roots shared supervised watched
+python3 scripts/heap-census/census.py benchmark-results/heap-larger --scale 4 --cases roots shared supervised watched
 ```
 
 To profile just one workload with an exact count, run

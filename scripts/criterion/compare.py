@@ -272,8 +272,8 @@ def main():
     parser.add_argument(
         "--output",
         type=Path,
-        # Beside the checkout, where `cargo clean` cannot delete the results.
-        default=ROOT.parent / "acton-reactive-benchmarks" / f"comparison-{now}",
+        # Outside `target`, so `cargo clean` leaves the results alone.
+        default=ROOT / "benchmark-results" / f"comparison-{now}",
         help="A new directory for the measurements (default: %(default)s)",
     )
     parser.add_argument("--rounds", type=int, default=4)
