@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report that it started. The supervisor then warned that it "no longer
   supervises" the child, and stopping it again could log
   `Message delivery failed`.
+- The same warning no longer comes when the supervisor releases such a child
+  from its `ChildTerminated` handler before the report arrives. A child that
+  is released while it still runs is stopped with the warning, as before.
 - Stopping an actor that is already stopping waits for it, as before, and no
   longer logs `Message delivery failed`.
 - A supervisor that stops no longer logs `Message delivery failed` for every

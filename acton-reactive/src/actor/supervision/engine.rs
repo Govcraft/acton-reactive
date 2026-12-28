@@ -37,7 +37,7 @@
 use futures_util::FutureExt;
 use std::fmt::Debug;
 
-use tracing::{trace, warn};
+use tracing::{debug, trace, warn};
 
 use std::sync::Arc;
 
@@ -1122,11 +1122,27 @@ impl<Model: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
                     // The slot moved on while the start was in flight, so
                     // nothing is supervising this child. It must not be left
                     // running with nobody holding it.
-                    warn!(
-                        "Actor {} no longer supervises child {}; stopping the incarnation it started",
-                        self.id(),
-                        message.child
-                    );
+                    //
+                    // One that has ended is often released before this report
+                    // of its start comes in, and then there is nothing to warn
+                    // about. The mailbox tells: it belongs to this incarnation
+                    // alone, and closes when it ends. What the slot remembers
+                    // may be about an earlier one.
+                    if handle.outbox().is_closed() {
+                        debug!(
+                            "Actor {} released child {} after it had ended, before its start was reported",
+                            self.id(),
+                            message.child
+                        );
+                    } else {
+                        warn!(
+                            "Actor {} no longer supervises child {}; stopping the incarnation it started",
+                            self.id(),
+                            message.child
+                        );
+                    }
+                    // Also for one that has ended: its last work may not be
+                    // done, and a shutdown waits for that.
                     self.stop_disowned_child(handle.clone());
                 }
             }
@@ -1839,6 +1855,71 @@ mod tests {
     fn handle_for(id: &Ern) -> ActorHandle {
         let (outbox, _inbox) = crate::runtime::mpsc::channel(8);
         ActorHandle::new(id.clone(), outbox)
+    }
+
+    /// Counts what is logged as a warning or worse.
+    #[derive(Clone, Default)]
+    struct Warnings(Arc<AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() <= tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Releases a child whose start, in `state`, is not reported yet, then
+    /// reports it as `started`. Returns how many warnings that logged.
+    async fn warnings_of_a_late_report(state: SlotState, started: &ActorHandle) -> usize {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let mut runtime = ActonApp::launch_async().await;
+        let mut actor = supervisor(&mut runtime);
+        let child = queue_child(&mut actor, "worker", None);
+        let index = actor.supervision.index_of(&child).expect("a slot");
+        let slot = actor.supervision.slot_mut(index).expect("a slot");
+        slot.set_state(state);
+        // The incarnation before the reported one has ended in any case.
+        slot.set_handle(Some(handle_for(&child)));
+        actor.supervision.retire(&child).expect("it is released");
+
+        let warnings = Warnings::default();
+        let logger = tracing_subscriber::registry().with(warnings.clone());
+        let report = SupervisedChildStarted {
+            child,
+            index,
+            outcome: Ok(started.clone()),
+        };
+        tracing::subscriber::with_default(logger, || actor.record_started_child(&report));
+        actor.start_tasks().close();
+        actor.start_tasks().wait().await;
+        warnings.0.load(Ordering::SeqCst)
+    }
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn a_child_that_ended_and_was_released_before_its_report_is_no_warning() {
+        let mut runtime = ActonApp::launch_async().await;
+        for state in [SlotState::Starting, SlotState::Restarting] {
+            let child = runtime.new_actor::<Supervisor>().start().await;
+            child.stop().await.expect("it stops");
+            assert_eq!(warnings_of_a_late_report(state, &child).await, 0, "{state}");
+        }
+    }
+
+    #[acton_test::prelude::acton_test(flavor = "current_thread")]
+    async fn a_child_released_while_it_runs_is_stopped_with_a_warning() {
+        // Also as a replacement, whose earlier incarnation has ended.
+        let mut runtime = ActonApp::launch_async().await;
+        for state in [SlotState::Starting, SlotState::Restarting] {
+            let child = runtime.new_actor::<Supervisor>().start().await;
+            assert_eq!(warnings_of_a_late_report(state, &child).await, 1, "{state}");
+            assert!(child.outbox().is_closed(), "{state}: nobody holds it");
+        }
     }
 
     #[acton_test::prelude::acton_test(flavor = "current_thread")]
