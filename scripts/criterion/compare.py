@@ -270,7 +270,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     now = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     parser.add_argument(
-        "--output", type=Path, default=ROOT / "target" / f"comparison-{now}"
+        "--output",
+        type=Path,
+        # Beside the checkout, where `cargo clean` cannot delete the results.
+        default=ROOT.parent / "acton-reactive-benchmarks" / f"comparison-{now}",
+        help="A new directory for the measurements (default: %(default)s)",
     )
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--workers", type=int, nargs="+", default=[4, 0])

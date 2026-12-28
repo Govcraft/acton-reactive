@@ -20,8 +20,12 @@ consistent CPU set. For example, on a Linux host where CPUs 1 through 6
 are comparable performance cores, use the following command.
 
 ```sh
-taskset -c 1-6 python3 scripts/criterion/compare.py --output target/scheduler-study
+taskset -c 1-6 python3 scripts/criterion/compare.py --output ../acton-reactive-benchmarks/scheduler-study
 ```
+
+Results go to `acton-reactive-benchmarks` beside the checkout unless you
+pass `--output`. Keep them out of `target`, because `cargo clean` deletes
+everything there.
 
 The default comparison runs four pairs. The first pair runs v10 then v11,
 the second reverses that order. The last two repeat the pattern with the
@@ -68,7 +72,7 @@ Criterion estimates, samples and logs. To recalculate from saved rounds,
 run the following command.
 
 ```sh
-python3 scripts/criterion/compare.py --summarize target/scheduler-study
+python3 scripts/criterion/compare.py --summarize ../acton-reactive-benchmarks/scheduler-study
 ```
 
 ## Check for regressions
@@ -80,7 +84,7 @@ of `0` checks for regressions only. Both modes write the full CSV before
 reporting any time failures.
 
 ```sh
-python3 scripts/criterion/compare.py --summarize target/scheduler-study --min-improvement 10
+python3 scripts/criterion/compare.py --summarize ../acton-reactive-benchmarks/scheduler-study --min-improvement 10
 ```
 
 You can also pass the threshold when collecting a fresh comparison.
