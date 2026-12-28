@@ -323,7 +323,9 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
 
             // Clone the parent handle to avoid borrowing self across await
             let parent_clone = parent.clone();
-            parent_clone.send(notification).await;
+            // A parent that is stopping closes its mailbox before it stops its
+            // children, and it waits for them by other means.
+            parent_clone.send_while_open(notification).await;
         }
 
         trace!("Actor {} stopped.", self.id());
@@ -379,7 +381,7 @@ impl<Actor: Default + Send + Debug + 'static, R: ActorRole> ManagedActor<Started
             let unsubscription = RemoveAllSubscriptions {
                 subscriber: self.handle.clone(),
             };
-            self.broker.send(unsubscription).await;
+            self.broker.send_while_open(unsubscription).await;
         }
 
         // Nothing can be building a child by the time the inbox is drained.

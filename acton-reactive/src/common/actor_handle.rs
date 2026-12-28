@@ -515,16 +515,26 @@ impl ActorHandle {
 
         trace!(actor = %self.0.address.id(), signal = ?signal, "Sending stop signal");
         // An actor that is already on its way down has closed its mailbox and
-        // needs no second word. That is no failed delivery to report.
-        if self.create_envelope(None).try_send(signal).await.is_err() {
-            trace!(actor = %self.0.address.id(), "Already stopping");
-        }
+        // needs no second word.
+        self.send_while_open(signal).await;
 
         // Wait for the actor's main task and any tracked tasks to finish.
         tracker.wait().await;
 
         trace!(actor = %self.0.address.id(), "Actor terminated successfully.");
         Ok(())
+    }
+
+    /// Sends one of the framework's own signals, unless this actor's mailbox
+    /// has closed.
+    ///
+    /// For what only matters to an actor that is there to act on it. An actor
+    /// that is on its way down has closed its mailbox and will act on nothing
+    /// more, so that is no failed delivery to report as an error.
+    pub(crate) async fn send_while_open<M: ActonMessage + 'static>(&self, signal: M) {
+        if self.create_envelope(None).try_send(signal).await.is_err() {
+            trace!(actor = %self.0.address.id(), "Already stopping");
+        }
     }
 
     /// Stops this actor because the supervisor above it is shutting down.
