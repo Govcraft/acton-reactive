@@ -22,19 +22,17 @@ export function Mermaid({ chart }: { chart: string }) {
       if (!chart || !containerRef.current) return
 
       try {
-        // Clear previous
-        while (containerRef.current.firstChild) {
-          containerRef.current.removeChild(containerRef.current.firstChild)
-        }
-
-        // Create div for mermaid with unique ID each render
+        // The drawing needs a name of its own. `mermaid.run` takes the current
+        // millisecond as one, so two diagrams of a page that start together
+        // could draw into each other.
+        const { svg } = await mermaid.render(
+          `${idRef.current}-${++counter}`,
+          chart.trim(),
+        )
+        if (!containerRef.current) return
         const div = document.createElement('div')
-        div.id = `${idRef.current}-${Date.now()}`
-        div.textContent = chart.trim()
-        containerRef.current.appendChild(div)
-
-        // Render
-        await mermaid.run({ nodes: [div] })
+        div.innerHTML = svg
+        containerRef.current.replaceChildren(div)
         setError(null)
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Render failed')
