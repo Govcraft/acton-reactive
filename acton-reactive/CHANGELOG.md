@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Message delivery failed`.
 - Stopping an actor that is already stopping waits for it, as before, and no
   longer logs `Message delivery failed`.
+- A supervisor that stops no longer logs `Message delivery failed` for every
+  child it stops. It closes its mailbox first, and each child then told it
+  that it had ended.
+- A broadcast that finds a subscriber stopping no longer logs
+  `Message delivery failed`. The subscriber has stopped listening.
 - Work spawned on an actor's `tracker()` runs on the actor's own runtime,
   whoever spawns it. From a thread outside that runtime it ran on the
   process-wide one, which has none of the thread context an application

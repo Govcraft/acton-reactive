@@ -22,12 +22,10 @@ use std::sync::Arc;
 use acton_ern::Ern;
 use dashmap::DashMap;
 use futures_util::future::join_all;
-use tracing::{error, instrument, trace};
+use tracing::{instrument, trace};
 
 use crate::actor::{ActorConfig, Idle, ManagedActor};
-use crate::common::{
-    ActorHandle, ActorRuntime, BrokerRef, Envelope, FutureBox, MessageError, Reply,
-};
+use crate::common::{ActorHandle, ActorRuntime, BrokerRef, Envelope, FutureBox, Reply};
 use crate::message::{
     BroadcastsFlushed, BrokerRequest, BrokerRequestEnvelope, FlushBroadcasts, MessageAddress,
     RemoveAllSubscriptions, RemoveSubscription, SubscribeBroker,
@@ -304,8 +302,10 @@ impl Broker {
         .await;
     }
 
+    /// A subscriber closes its mailbox before its subscriptions end. It has
+    /// stopped listening, so the broadcast has not failed to reach anyone.
     fn log_closed(route: &MessageAddress) {
-        error!(sender = %route.id(), error = %MessageError::ChannelClosed, "Message delivery failed");
+        trace!(subscriber = %route.id(), "Subscriber is stopping");
     }
 
     fn subscribe(subscribers: &Subscribers, type_id: TypeId, subscriber: (Ern, ActorHandle)) {

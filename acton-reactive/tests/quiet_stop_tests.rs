@@ -142,6 +142,69 @@ async fn a_child_that_ends_at_once_is_not_stopped_again() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A supervisor closes its mailbox before it stops its children, so each of
+/// them ends with nobody left to tell.
+#[acton_test]
+async fn a_supervisor_that_stops_its_children_logs_no_failed_delivery() -> anyhow::Result<()> {
+    let logged = &*LOGGED;
+    let mut runtime: ActorRuntime = ActonApp::launch_async().await;
+    let parent = runtime.new_supervisor_with_name::<Parent>(
+        "stops_children".to_string(),
+        SupervisionStrategy::OneForOne,
+    );
+    let parent = parent.start().await;
+    let config = ActorConfig::for_supervised_child("kept", parent.clone(), Some(runtime.broker()))?;
+    let child = parent
+        .supervise_with::<Brief, _>(&runtime, config, |_| {})
+        .await?;
+    let child = child.current().expect("the child runs");
+
+    time::timeout(PATIENCE, parent.stop()).await??;
+
+    let to_child = child.create_envelope(None);
+    let hired = to_child.try_send(Hire { number: 1 }).await;
+    assert!(hired.is_err(), "it stopped its child");
+    runtime.shutdown_all().await?;
+    logged.none_about("stops_children");
+    Ok(())
+}
+
+/// A stopping actor is subscribed until its task ends, which its `after_stop`
+/// can put off.
+#[acton_test]
+async fn a_broadcast_to_a_stopping_subscriber_logs_no_failed_delivery() -> anyhow::Result<()> {
+    let logged = &*LOGGED;
+    let mut runtime: ActorRuntime = ActonApp::launch_async().await;
+    let (stopping, mut is_stopping) = mpsc::channel::<()>(1);
+    let (go_on, may_go_on) = runtime::sync::watch::channel(false);
+    let mut listener = runtime.new_actor_with_name::<Brief>("stops_listening".to_string());
+    listener.act_on::<Hire>(|_, _| Reply::ready());
+    listener.after_stop(move |_| {
+        let (stopping, mut may_go_on) = (stopping.clone(), may_go_on.clone());
+        Reply::pending(async move {
+            let _ = stopping.send(()).await;
+            let _ = may_go_on.wait_for(|go_on| *go_on).await;
+        })
+    });
+    listener.handle().subscribe::<Hire>().await;
+    let listener = listener.start().await;
+
+    let stop = runtime::spawn({
+        let listener = listener.clone();
+        async move { listener.stop().await }
+    });
+    time::timeout(PATIENCE, is_stopping.recv()).await?;
+    let broker = runtime.broker();
+    broker.broadcast(Hire { number: 1 }).await;
+    time::timeout(PATIENCE, broker.ask(FlushBroadcasts)).await??;
+    go_on.send_replace(true);
+    time::timeout(PATIENCE, stop).await???;
+
+    runtime.shutdown_all().await?;
+    logged.none_about("stops_listening");
+    Ok(())
+}
+
 #[acton_test]
 async fn stopping_an_actor_that_is_already_stopping_waits_for_it() -> anyhow::Result<()> {
     let logged = &*LOGGED;
