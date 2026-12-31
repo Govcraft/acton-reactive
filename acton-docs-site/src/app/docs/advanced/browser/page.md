@@ -21,8 +21,8 @@ nothing on other targets.
 
 ```toml
 [dependencies]
-acton-reactive = { version = "12.0.1", default-features = false, features = ["web"] }
-acton-web = "12.0.1"
+acton-reactive = { version = "12.1.0", default-features = false, features = ["web"] }
+acton-web = "12.1.0"
 wasm-bindgen = "0.2"
 ```
 

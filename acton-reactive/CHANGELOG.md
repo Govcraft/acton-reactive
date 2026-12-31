@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [12.1.0] - 2026-12-30
+
+Stopping actors no longer fills the log with failed deliveries. Work on an
+actor's tracker stays on that actor's runtime. A listener with a security
+policy no longer loses fire-and-forget messages when their connection
+closes. No application has to change.
+
 ### Fixed
 
 - A listener started with an `IpcSecurityPolicy` no longer drops
@@ -1268,7 +1275,8 @@ and every one predates this release: they reproduce unchanged on 8.2.0.
   `rgb_keyboard` claim of "request-response", which is really fire-and-forget
   with an application-level correlation ID.
 
-[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.1...HEAD
+[Unreleased]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.1.0...HEAD
+[12.1.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.1...acton-reactive-v12.1.0
 [12.0.1]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v12.0.0...acton-reactive-v12.0.1
 [12.0.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.1.0...acton-reactive-v12.0.0
 [11.1.0]: https://github.com/Govcraft/acton-reactive/compare/acton-reactive-v11.0.0...acton-reactive-v11.1.0
