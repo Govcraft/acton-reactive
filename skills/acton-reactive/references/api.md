@@ -1,4 +1,4 @@
-# API reference (acton-reactive 12.0.1)
+# API reference (acton-reactive 12.1.0)
 
 Signatures are abbreviated. Private boxed future aliases describe the callback shape. Everything here comes from
 `acton_reactive::prelude::*` unless noted.
@@ -205,7 +205,9 @@ A shared handler reaches what belongs to one actor through `actor.model` or
 For independent I/O that must overlap later arrivals, the public
 `ActorHandleInterface::tracker()` returns the actor's task tracker. Its
 `spawn` method can register work while the actor runs. The work runs on the
-actor's own runtime, whichever thread calls `spawn`. The actor closes its tracker immediately after submitting the main task.
+actor's own runtime, whichever thread calls `spawn`. For a group of your
+own, `TaskTracker::on(handle)` does the same for the runtime you name, and
+`runtime()` says which one a group uses. The actor closes its tracker immediately after submitting the main task.
 `spawn` still permits adding tasks to a closed group. `try_spawn_on`
 requires an open group. `stop()` waits
 for them. Never await your own `stop()` or your own tracker's `wait()` in
